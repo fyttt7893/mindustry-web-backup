@@ -738,3 +738,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 20:20:02] [I] Selected next map to be Shattered.
 [12-09-2026 20:26:46] [I] Game over! Reached wave 3 with 0 players online on map Shattered.
 [12-09-2026 20:26:46] [I] Selected next map to be Fork.
+[12-09-2026 20:33:05] [I] Game over! Reached wave 3 with 0 players online on map Fork.
+[12-09-2026 20:33:05] [I] Selected next map to be Mud Flats.
