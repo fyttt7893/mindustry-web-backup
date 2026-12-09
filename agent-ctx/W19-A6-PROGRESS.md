@@ -41,3 +41,4 @@
 - 按 A1 先例（对已死服务恢复，不 kill 任何存活进程）：`nohup bun run dev` 新实例。主控请知悉。
 - 15:39 恢复的 dev server 又被 **内核 OOM killer** 杀死（dmesg: next-server anon-rss 1.44GB）。原因：3 个残留 agent-browser 会话（A1 14:59 起 idle 37min / A8 15:28 / 我的）的 chrome 共占 ~1GB + next-server 编译峰值 1.4GB > 4GB 盒子上限。
 - 处置（浏览器纪律优先）：关闭 A1 的 idle 会话（daemon 4611/chrome 4651，progress 37 分钟无更新），保留我的（正在用）。A8 会话暂留。
+- 15:52 浏览器协调：A9 于 15:50:26 按超时规则接管了锁（我 15:30 的 epoch 已 >1200s）。为避免双游戏页 OOM（当前仅 ~700MB 可用），我**主动关闭我的浏览器会话**让 A9 先用；静态分析继续，稍后重取锁验证。锁 owner 已刷回 W19-A6（15:52 心跳）→ 若 A9 在用则以 A9 为准，我等待。
