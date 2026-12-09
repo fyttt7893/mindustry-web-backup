@@ -19,4 +19,23 @@
 ### 2025-01-30 启动
 - 读完 W19-SHARED-BRIEF.md + W19-B1.md + W19-B2.md + W19-C2.md
 - 注意: B1 报告说 LiquidRouterBuild 在 distribution.ts L3021（A2 只读！）——需 grep 确认是否 storage.ts 有独立副本，否则移交
-- 下一步: 逐文件定位 + 读 Java 参考
+- Java 参考实际路径确认: /tmp/mindustry-ref/（无 mindustry/ 中间层，直接 core/src/...）
+
+### [完成] 修复 1: blocks-def.ts rotatedOutput=false
+- Java 佐证（全部亲读）:
+  - DuctRouter.java L71-74: `rotatedOutput(x,y) → false`（rotate=true 但不旋转输出）
+  - OverflowDuct.java L58-61: 同（underflow-duct 同类继承）
+  - Blocks.java L2192/L2201/L2254: duct-router/overflow-duct/underflow-duct/surge-router(=StackRouter extends DuctRouter) 全部经这两个类
+- Port 修改 content/blocks-def.ts:
+  - DuctRouterBlock + `rotatedOutput(_x,_y){return false}`（L1506-1513）
+  - OverflowDuctBlock + 同（L1548-1553）
+  - StackRouterBlock extends DuctRouterBlock 自动继承 ✓（与 Java 一致）
+- grep 确认 port blend 逻辑尊重该标志: distribution.ts `blockRotatedOutputAt` L1037-1042 调 `oblock.rotatedOutput(ox,oy)` 方法 → 方法 override 直接生效，**distribution.ts 无需改动**（lookingAtEither L1082 / blendsArmoredBase L1093 均走此路径）
+- **顺手修复（同文件同模式，用户 #26）**: Java 4 个同类 `return false` override port 也缺:
+  - WallCrafterBlock（Java WallCrafter.java L114-117）
+  - BeamDrillBlock（Java BeamDrill.java L102-105）
+  - HeaterGeneratorBlock（Java HeaterGenerator.java L33-36）
+  - PayloadUnloaderBlock（Java PayloadUnloader.java L27-30）
+  - （GenericCrafter.java L98-105 的 3-arg override 涉及 block.ts(A4)/distribution.ts(A2) 的 3-arg 机制——见最终报告"移交/相邻发现"，不越权）
+- Java Duct.java 本身不 override（rotate=true→true 默认）——port DuctBlock 不需要 ✓
+- 下一步: 修复 2+6（三处世界文本）
