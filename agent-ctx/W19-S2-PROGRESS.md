@@ -29,3 +29,23 @@
   无残留 javaScl 死函数（D1 已清理）。**D1 三站无需小修。**
 - 待做小修（我的所有权 font.ts）：R2 按已证伪的 B2 §6-1 落的 `javaScl()` 导出 + 误导性文档 → 改写文档
   （保留函数作为 CSS→Java 物理空间换算工具，注明不可用作世界文本 Scl 除数）。
+
+## 步骤 2: A6 R2 遗留代码复核（对照 Java，全部 1:1 ✓）
+- ai/index.ts（R2 改）：六单位 F39 分队 crawler/oct/quell/disrupt/renale/latum
+  `isAI() && !rtsAi ? 专用AI : CommandAI()` ＝ Java UnitType.java L278-281 默认 controller prov ✓；
+  `'assembly-drone': () => new AssemblerAI()`（全队）＝ UnitTypes.java L4595-4596 ✓（亲读）；
+  alpha/beta/gamma isAI 分队 ✓；re-export PrebuildAI/sortPlans/AssemblerAI（L258-259）✓
+- builder-ai.ts（R2 改）：fallbackController prebuildAi → new PrebuildAI()
+  ＝ BuilderAI.java L241-246 ✓（亲读）；useFallback prebuildAi 分支 ✓
+- import 环复核：prebuild-ai→buildblock(ConstructBuild) 值导入但仅函数体内使用 + A0 bare var，
+  与 A6-R2 记录一致，风险已拆 ✓（无新增边）
+
+## 步骤 3: lint + tsc
+- `bun run lint`（eslint .）：**全仓库 0 输出 0 错误**（EXIT 0）
+- `bunx tsc --noEmit`：ai/**、widgets/element/font、production/buildblock/mapobjectives 全 0 错误
+- font.ts javaScl 文档改写完成（唯一小修，见步骤 1）
+
+## 步骤 4: 浏览器验证（等待锁）
+- 19:58 锁被 W19-S1 持有（epoch 距 320s，新鲜不可接管）；可用内存 1335MB；:3000 健康 200
+- 排队计划：#19（LoadGame 搜索框 Ctrl+A 高亮+shift+arrows）→ #20（iPhone 14 tap TextField OS bar）
+  → #6（进图挖矿光束）→ #17（指挥模式 select/command/按钮 UI）
