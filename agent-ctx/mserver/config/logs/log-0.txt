@@ -720,3 +720,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 19:07:13] [I] Selected next map to be Labyrinth.
 [12-09-2026 19:13:27] [I] Game over! Reached wave 3 with 0 players online on map Labyrinth.
 [12-09-2026 19:13:27] [I] Selected next map to be Tendrils.
+[12-09-2026 19:19:13] [I] Game over! Reached wave 2 with 0 players online on map Tendrils.
+[12-09-2026 19:19:13] [I] Selected next map to be Archipelago.
