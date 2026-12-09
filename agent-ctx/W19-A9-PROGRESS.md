@@ -32,3 +32,7 @@
 - logic.ts：L58 import 增加 saveSectorAtCapture；sectorCapture 尾部 L308-315 调用 hook。
 - 其余 W18-A10 round-5 链已在基线确认：dialogs-campaign.ts isAttacked/isCaptured L348-367、updateBaseCoverage L459-465、expandTable/rebuildList L1180-1287、findLaunchCandidate L2036-2088、sectorRect L699-755；techtree.ts L695-704 frozenForest 节点 = SerpuloTechTree.java L450-455 ✔。
 - 下一步：#21 编辑器 Java 对照（MapEditorDialog.java）。
+
+## Round 5 — #21 验证（静态）
+- W18-A9 的编辑器 WIP 持久化修复**已全部在基线**（dialogs-editor.ts L809-981：scheduleWipSnapshot/writeWipSnapshot/clearWipSnapshot/tryResumeEditorSession + pagehide flush；hooks 在 L498/514/538/607/616/670/2830/2872/2889-2907/3704/3839/4099）。Java 对照确认：编辑器无 autosave/临时文件（内存 only），唯一持久化是 save() → maps.saveMap（MapEditorDialog.java L395-448）；tryExit confirm 丢弃（L791-797）；新开编辑器 = 空白 200x200（shown L296-302）。W18-A9 的 web 适配（重载=进程被杀，快照续会话）与该语义一致。
+- #21 待办：浏览器验证（画图→reload→恢复；Quit confirm→丢弃）。#16 待浏览器 eval 探针。#24 已改完待验证。
