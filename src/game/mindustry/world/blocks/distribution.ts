@@ -192,7 +192,7 @@ function unpackTimeItem(value: bigint): { data: number; id: number; time: number
  * inline copies (W17-A11).
  */
 function drawItemSelectionAt(build: Building, item: Item | null): void {
-  if (item === null) return;
+  if (item === null || build.block === null) return;
   const dx = build.x - (build.block.size * tilesize) / 2;
   const dy = build.y + (build.block.size * tilesize) / 2;
   const h = 24 / 4; // iconSmall / 4 — Vars.java L139: iconSmall = 8*3

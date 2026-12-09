@@ -710,3 +710,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 18:23:36] [I] Selected next map to be Wasteland.
 [12-09-2026 18:30:29] [I] Game over! Reached wave 3 with 0 players online on map Wasteland.
 [12-09-2026 18:30:29] [I] Selected next map to be Archipelago.
+[12-09-2026 18:47:44] [I] Game over! Reached wave 7 with 0 players online on map Archipelago.
+[12-09-2026 18:47:44] [I] Selected next map to be Triad.
