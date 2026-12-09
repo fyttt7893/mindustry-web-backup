@@ -780,3 +780,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 22:52:12] [I] Selected next map to be Maze.
 [12-09-2026 22:58:51] [I] Game over! Reached wave 3 with 0 players online on map Maze.
 [12-09-2026 22:58:51] [I] Selected next map to be Domain.
+[12-09-2026 23:11:13] [I] Game over! Reached wave 3 with 0 players online on map Domain.
+[12-09-2026 23:11:13] [I] Selected next map to be Wasteland.
