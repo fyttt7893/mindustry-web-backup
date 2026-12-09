@@ -798,7 +798,18 @@ function shimmerBandRuns(w: number, h: number): ShimmerRun[] {
 /** inputhandler.ts registers this to re-queue a tapped site's plan (Java
  *  ConstructBuild.tapped L203-211 — the hook avoids a control import cycle). */
 export type ConstructTapFn = (site: ConstructBuild, block: Block) => void;
-let onConstructTapped: ConstructTapFn | null = null;
+// W18-A5/W19-A0 TDZ FIX (bare `var`, NO initializer): inputhandler.ts calls
+// setConstructTapHandler at MODULE SCOPE (L5555) and this file is circularly
+// imported with it (L70 `import { BuildPlan } from input/inputhandler` ↔
+// inputhandler L113-122 importing this module). When the module graph
+// evaluates inputhandler's body before this file reaches this line, a `let`
+// binding makes the early registration throw "Cannot access
+// 'onConstructTapped' before initialization" (kills boot), and an INITIALIZED
+// var/let would clobber the early registration when this body finally runs.
+// A bare var emits no assignment (hoisted to undefined); the `?.` call site
+// (L435) handles null/undefined identically. Java: ConstructBlock.java
+// L203-211 (tapped re-queue) — behavior unchanged.
+var onConstructTapped: ConstructTapFn | null;
 
 /** Registers the ConstructBuild.tapped handler (inputhandler.ts). */
 export function setConstructTapHandler(fn: ConstructTapFn | null): void {
