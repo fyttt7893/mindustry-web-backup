@@ -6,9 +6,9 @@ ID: W19-A7 | 任务号: #18 | 独占: `src/game/mindustry/net/**`, `/home/z/my-p
 ## Task list
 - [x] 1. 读 W19-SHARED-BRIEF + W18-A5-PROGRESS（MP 领域 W18 工作）
 - [x] 2. 验证 merge 回的 W18 MP 工作：net-client.ts（bridgeWsUrlCandidates/LOCAL_DEV 注释在位）+ proxy :3001 存活
-- [ ] 3. 对照原版错误文案（bundle disconnect.* / connectfail / host.invalid → 用户三连文案定位）
-- [ ] 4. 恢复丢失的 W18-A5 Fix#2：mini-services/proxy/.env LOCAL_DEV=1（.env 被 gitignore 丢失，现运行代理无私网放行）
-- [ ] 5. 重启本地 Mindustry 测试服务器（agent-ctx/mserver/server-release.jar, :6567）
+- [x] 3. 对照原版错误文案（bundle disconnect.* / connectfail / host.invalid → 用户三连文案定位）
+- [x] 4. 恢复丢失的 W18-A5 Fix#2：mini-services/proxy/.env LOCAL_DEV=1 + 重启 proxy
+- [x] 5. 重启本地 Mindustry 测试服务器（agent-ctx/mserver/server-release.jar, :6567）
 - [ ] 6. 浏览器锁协议抢锁 → 经 :81 网关路径（模拟公网部署）+ :3000 dev 路径各做一次完整 join
 - [ ] 7. 修 in-world 冻结问题（W18-A5 R4 遗留：join 成功后渲染风暴/无响应）若仍在
 - [ ] 8. bun run lint + 最终报告 W19-A7.md
