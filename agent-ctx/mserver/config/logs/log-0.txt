@@ -681,3 +681,12 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 17:10:07] [I] Player has disconnected. [wwo/tUT27QQAAAAAUfJ7Xw==] (closed)
 [12-09-2026 17:10:45] [I] Game over! Reached wave 2 with 0 players online on map Triad.
 [12-09-2026 17:10:45] [I] Selected next map to be Domain.
+[12-09-2026 17:14:27] [I] Player has connected. [wwo/tUT27QQAAAAAUfJ7Xw==]
+[12-09-2026 17:14:30] [I] Status:
+[12-09-2026 17:14:30] [I]   Playing on map Domain / Wave 1
+[12-09-2026 17:14:30] [I]   267 seconds until next wave.
+[12-09-2026 17:14:30] [I]   1 units / 0 enemies
+[12-09-2026 17:14:30] [I]   61 FPS, 41 MB used.
+[12-09-2026 17:14:30] [I]   Players: 1
+[12-09-2026 17:14:30] [I]     [P] Player / wwo/tUT27QQAAAAAUfJ7Xw==
+[12-09-2026 17:14:42] [I] Player has disconnected. [wwo/tUT27QQAAAAAUfJ7Xw==] (closed)
