@@ -15,3 +15,23 @@
 - 精读 InputHandler.java 的 command mode 段（选择/命令下发/绘制）。
 - 精读 CommandAI.java 全量。
 - 对照 port 现状做差距分析。
+
+## 步骤 1: Java 精读完成 (静态分析)
+- **v159.7 无 CommandMode.java**（任何版本都没有这个类）。command mode 全部在 InputHandler.java：
+  - 选择: selectUnitsRect L1092-1113 / selectTypedUnits L1115-1125 / tapCommandUnit L1127-1156
+  - 下令: commandTap L1158-1198 → Call.commandUnits (L309-405) → CommandAI.commandPosition/commandTarget
+  - 命令按钮: Call.setUnitCommand L410-442 / setUnitStance L444-466（UI 在 PlacementFragment.java L443-673 commandTable）
+  - 指示线: drawCommanded L1208-1348（Drawf.limitLine 单位→目标 + Drawf.square + 六边形圈选环 + 命令队列连线）; drawCommandedTargets L1222-1234（Drawf.target 红圈）; drawUnitSelection L1350-1375
+  - **挖掘光束**: UnitType.drawMining L1597-1605 → drawMiningBeam L1607-1628（Drawf.laser minelaser + 本地玩家目标处旋转方框）— 由 UnitType.draw L1477-1479 对每个 mining 单位调用；挖矿时挖掘光束 = “飞船指向目标的光”
+- CommandAI.java L1-595 全量精读完成。
+
+## 步骤 2: port 现状盘点（重要发现 — W17/W18 工作已大量在位）
+- `ai/types/command-ai.ts` (1135行): CommandAI 全量 + UnitCommand/UnitStance/ItemUnitStance/CommandGroup(UnitGroup formation solver) — 完整。
+- `input/inputhandler.ts` (5707行, A5 只读): commandMode 状态机/commandTap/commandUnits(含编队)/drawCommanded/limitLine/drawCommandedTargets/drawUnitSelection/drawMiningBeam 全在。
+- `input/commandmode.ts` (639行, A4 只读): PlacementFragment L443-673 commandTable 全量(单位列表/命令按钮/姿态按钮/rebuild diff)。
+- `game/attack-indicators.ts`: 是 minimap 攻击指示器（Control.java 接线），与 #6 无关但完整。
+- atlas sprites.aatls 有 minelaser/minelaser-end 区；units.ts drawMineBeam=true 默认。
+
+## 待验证（浏览器）
+1. 挖掘光束是否真的不渲染（可能是 atlas.opt('minelaser') 失败 / mining() false / overlay pass 问题）。
+2. 指挥模式实际功能（选择/下令/命令按钮 UI 是否出现、是否工作）。

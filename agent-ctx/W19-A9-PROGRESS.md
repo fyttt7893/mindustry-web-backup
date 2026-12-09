@@ -19,3 +19,10 @@
 - `unitCap`：teams.ts L298 getter 在位（从 cores 求和 unitCapModifier）；world.ts L106 WorldLoadEvent 里 registerCore；hud.ts L1714-1723 unitsGetCap（A4 所有，只读）。content blocks.ts L3519-3588: unitCapModifier 8/16/24/15/15/15。
 - Java 参考恢复：`/tmp/mindustry-ref`（git tag **v159.7**，工作树 sparse）。已把 Logic.java/Saves.java/MapEditorDialog.java/HudFragment.java/Units.java/Teams.java/Blocks.java/CoreBlock.java/SectorPreset.java/SerpuloTechTree.java/SerpuloPlanetGenerator.java/PlanetDialog.java/Objectives.java/Universe.java/SectorInfo.java/Control.java 提取到 agent-ctx/tmp/w19a9-ref/。
 - 下一步：逐问题 Java 对照。
+
+## Round 3 — #16 静态对照（Java）
+- Java Units.java L119-125 `getCap`: `(team==waveTeam&&!pvp) || (isCampaign&&team==waveTeam) || disableUnitCap || ignoreUnitCap → MAX`；否则 `max(0, unitCapVariable ? rules.unitCap + team.data().unitCap : rules.unitCap)`。port hud.ts L1714-1723 / production.ts L937-939 / payloads.ts L577-579 / env-binding.ts L470-479 全部同公式（env-binding 是 L470 版）。
+- Java BlockIndexer.java L216/L614：`data.unitCap ±= tile.block().unitCapModifier`（字段累加）；port 改为 getter 求和（teams.ts L298-304，cores.length 求和 unitCapModifier）——等价，已验证。
+- Java Blocks.java L3138/3150/3163/3185/3202/3220 = 8/16/24/15/15/15；CoreBlock.java L78 ctor 默认 10。port blocks.ts L3519-3588 与 blocks-def.ts L3012(=10) 一致 ✔。
+- Java HudFragment 无独立 unit cap 显示 → 用户看到的 0 就是 UnitFactory/Reconstructor 的 bar.unitcap（hud.ts L3044-3058，A4 文件只读）。
+- 数据链疑点需浏览器 eval 验证：`sharded.data().cores.length`、`.unitCap`、`cores[0].block.unitCapModifier`、`state.rules.unitCap`、`unitCapVariable`。
