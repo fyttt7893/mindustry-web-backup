@@ -678,7 +678,7 @@ function drawPlaceTextColored(text: string, block: Block, x: number, y: number, 
   const ints = font.usesIntegerPositions();
   font.setUseIntegerPositions(false);
   // Java: 1f / 4f / Scl.scl(1f) (Block.java L542) — with the port's CSS-space
-  // Scl.scl, NOT the physical sclJava (see the javaScl note above: port glyph
+  // Scl.scl, NOT the physical sclJava (see the divisor note above: port glyph
   // metrics are already ÷dpr, so the scale must equal 1/camerascale_css —
   // the world text then renders at the UI on-screen size, exactly like Java;
   // pre-fix ÷1 was 1.5× too small at dpr3). Desktop: 1/4/1 (unchanged).

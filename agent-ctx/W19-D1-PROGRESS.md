@@ -62,6 +62,16 @@
   - L2379 第二个 targetPosition（TractorBeamTurret）有意不预测（peekAmmo 恒 null）——不受影响 ✓
 - 两处调用点（updateTile L894 / Java L398+L578 同构）均经此方法，flag 内聚 ✓
 
+### [重要修正] 修复 2 公式与 B2 移交建议的偏差（实现前发现，已按 1:1 原则修正）
+- **B2 F2 建议的除数 `Scl.scl × dpr`（=font.ts sclJava）经三重推导证伪**，已改用正确公式 `÷Scl.scl`（CSS 空间）+ camerascale 项 ×dprFactor()：
+  1. **代数推导**: 世界四边形高度 = 字形度量 × scale（两系统同构，相机空间约掉相消）。Java: metrics_phys × (1/4/Scl_java)。Port: metrics_css × sx = (metrics_phys/dpr) × sx。相等 ⇒ sx = (dpr/4)/Scl_java = (1/4)/Scl.scl_css（font.ts measureMetrics L812 `s=1/rasterScale`、glyph w/h L994 `srcW*s` 证实 metrics 已 ÷dpr；loadFonts 在 boot 后调用，__mindustryMobile__ 已置位）
+  2. **不变量交叉验证**: Java 1/4/Scl_java = 1/camerascale_java（camerascale=4×Scl）——即 drawPlaceText 世界文本屏上尺寸 ≡ UI 字体屏上尺寸（Scl 补偿设计）。Port 同不变量 ⇒ sx = 1/camerascale_css = 1/(4×Scl.scl) = 1/4/Scl.scl ✓
+  3. **反证 B2**: B2 公式 sx=0.125(dpr3) ⇒ 世界高度 = 8.33×0.125 = 1.04 世界单位 vs Java 3.125 —— 3× 过小。B2 F2 表按 "port 度量=Java 物理值" 推算"2× 过大"，但其自身管线表 §1 行 2/6 明载 port 度量 = 物理/dpr，前提与结论自相矛盾
+- **实际 bug 方向修正**: production/buildblock 修复前 ÷1 在移动端是 **1.5× 过小**（非 B2 说的 2× 过大）；用户 #13 "还是字体很大" 的真正解释 = W17-A11 修复曾随 §0 灾难丢失（用户测试的是 W16 旧部署，4× 过大），镜像 merge 后桌面已正确，本次修复的是移动端残差
+- **mapobjectives**: Scl 项原代码 `÷Scl.scl` 本来就对（B2 的"非 autoscale 3× 过大"判断有误）；真正缺的是 **autoscale 分支 camerascale 未 ×dpr**（0.583 vs Java 1.65，~2.8× 过大）——已修
+- tsc: 我的 5 个文件 0 错误（src/ 唯一报错在 inputhandler.ts L937 = A5 现役文件，与本组无关）；eslint 全仓库 0 错误
+- **请主控复核此偏差**（如维持 B2 原案需回退 `1/4/Scl.scl` → `1/4/(Scl.scl*dpr)`，但那会使移动端文本 3× 过小于原版）
+
 ### [移交] 修复 3: LiquidRouterBuild.acceptLiquid（B1 P1-2）→ A2
 - grep 确认: LiquidRouterBuild **在 distribution.ts L3021（A2 独占，只读）**，不在 storage.ts——按主控预案移交
 - 佐证: Java LiquidRouter.java L40-43 `acceptLiquid → (liquids.current()==liquid || liquids.currentAmount()<0.2f)`；port 基类 building.ts L1386-1388 `hasLiquids && consumesLiquid(liquid)` → 6 块（apply.ts L383-384: liquid-router/container/tank + reinforced×3）恒拒收
