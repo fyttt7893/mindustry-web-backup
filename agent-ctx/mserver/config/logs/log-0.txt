@@ -772,3 +772,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 22:27:33] [I] Selected next map to be Fortress.
 [12-09-2026 22:33:02] [I] Game over! Reached wave 2 with 0 players online on map Fortress.
 [12-09-2026 22:33:02] [I] Selected next map to be Triad.
+[12-09-2026 22:40:39] [I] Game over! Reached wave 2 with 0 players online on map Triad.
+[12-09-2026 22:40:39] [I] Selected next map to be Ancient Caldera.
