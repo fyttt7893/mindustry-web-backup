@@ -1,0 +1,38 @@
+# W19-A7 Progress — 多人联机修复 (#18)
+
+ID: W19-A7 | 任务号: #18 | 独占: `src/game/mindustry/net/**`, `/home/z/my-project/mini-services/**`
+开始: 15:57 | 用户反馈原样: 多人游戏总是"无法连接到服务器""连接超时""连接已关闭"
+
+## Task list
+- [x] 1. 读 W19-SHARED-BRIEF + W18-A5-PROGRESS（MP 领域 W18 工作）
+- [x] 2. 验证 merge 回的 W18 MP 工作：net-client.ts（bridgeWsUrlCandidates/LOCAL_DEV 注释在位）+ proxy :3001 存活
+- [ ] 3. 对照原版错误文案（bundle disconnect.* / connectfail / host.invalid → 用户三连文案定位）
+- [ ] 4. 恢复丢失的 W18-A5 Fix#2：mini-services/proxy/.env LOCAL_DEV=1（.env 被 gitignore 丢失，现运行代理无私网放行）
+- [ ] 5. 重启本地 Mindustry 测试服务器（agent-ctx/mserver/server-release.jar, :6567）
+- [ ] 6. 浏览器锁协议抢锁 → 经 :81 网关路径（模拟公网部署）+ :3000 dev 路径各做一次完整 join
+- [ ] 7. 修 in-world 冻结问题（W18-A5 R4 遗留：join 成功后渲染风暴/无响应）若仍在
+- [ ] 8. bun run lint + 最终报告 W19-A7.md
+
+## Findings log
+- 15:58 基线验证：
+  - `net-client.ts` (1144L) = W18 最终版 ✓：`DEFAULT_PROXY_URL='/?XTransformPort=3001'`（相对），
+    `bridgeWsUrlCandidates()`（网关相对 URL 优先 + 同主机直连 ws://host:3001 兜底），
+    joinNet arcnet 握手链、classifyNetError=Net.java L108-127 顺序。
+  - proxy :3001 存活（bun --hot index.ts pid1282, /healthz=ok, /stats: 0 连接）。
+  - 网关 :81 上 XTransformPort 变换可用：`curl :81/healthz?XTransformPort=3001` → "ok"，
+    `:81/?XTransformPort=3001` → 426（proxy 的 WS upgrade required —— HTTP 层转发正常）。
+  - **W18-A5 Fix#2 丢失**：`mini-services/proxy/.env`（LOCAL_DEV=1）被 .gitignore 吞掉，
+    现运行代理进程 env 无 LOCAL_DEV → 私网/回环目标会被 proxy 安全层拒绝
+    （"127.0.0.1 is a private/loopback address - blocked by default"）。需恢复。
+  - 本地 Mindustry 测试服务器（java :6567）没在运行，jar 还在 `agent-ctx/mserver/server-release.jar`。
+  - `/home/z/mindustry-ref` 不存在（本沙箱实例无 Java 参考树）→ Java 对照用 W18 progress 里的行号记录 + jar。
+- 16:03 用户三连文案对照（port 自带 bundle 与原版同源）：
+  - "无法连接到服务器" = `host.invalid`（服务器卡片不可 ping 状态）或 `error.unreachable`
+    （connectfail 对话框正文首行）——两个来源都有此文本。
+  - "连接超时" = `disconnect.timeout`（断连对话框标题）或 `error.timedout`（connectfail 正文）。
+  - "连接已关闭" = `disconnect.closed`（断连对话框标题/正文）。
+  - 浏览器 UDP 探测不可能（原版 UDP {-2,1} ping）→ 所有社区服务器卡片必然显示
+    host.invalid"无法连接到服务器"（W17 起的 documented 行为）→ 用户三连之一固定来自卡片。
+
+## Fixes landed
+(无)
