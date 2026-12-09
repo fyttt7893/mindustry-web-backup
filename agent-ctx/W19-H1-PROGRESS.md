@@ -61,3 +61,61 @@
   G1 锁（21:47 epoch）已 >1200s 过期且 G1 已结束 → 准备接管锁跑 live 验证。
   会话脚本基于 tmp-w19g1/g1.sh 改良（修 BOOT 等待、zoom 探针防 clamp 边界假阴性、
   worldToScreen 投影替代手写 project）。
+
+## Live 验证日志（浏览器会话 8 轮，tmp-w19h1/h1*.sh + *-run.log）
+
+- [23:06 r1]（1280x577）boot OK → campaign GZ PLAY。**emoji 修复 live PASS ✓**：
+  截图 W19-H1-03-announce-a.png（VLM 确认：顶部 "Ground Zero" announce + "Resources:" 行
+  带资源图标 copper/coal），console 无 TypeError（errors=none）。
+  但 ~7s 后页面被 watchdog LOW-MEM(378MB) pkill 杀死（23:09:35）→ #6/#8 未跑成。
+
+- [23:12 r2]（800x450 降内存）页面存活整轮。发现脚本 bug：probe 输出带 JSON 引号导致
+  `^\[` 匹配失败（sweep 被跳过）；KeyboardEvent 缺 `code` 字段导致只有 Escape 被游戏收到
+  （keyCodeFromEvent 走 CODE_TO_KEY[e.code]）。**zoom 基线 PASS**：blockpane hover/leave 后
+  1.5→1.875 zoomed=YES；research/pause 对话框关闭后 zoom 恢复 YES。
+
+- [23:16 r3] playerUnit 在着陆 cutscene 期间为 null → 需等待 READY。确认 minimap-tr hover
+  时 hasScroll:true focus=Minimap（Java Minimap.java 1:1），移开后释放 ✓。
+  确认 chat 用 'c' 键无效（'c'=toggleMenus，chat=Enter/T，hud.ts L3353）。
+
+- [23:20 r4]（修正 JSON 双解码 + code 字段）**#8 CLEAN sweep 全 PASS**：
+  取消选块后 8 个位置（center/blockpane-bl/cat-area/minimap-tr/itembar-br/topleft/chat-bl/
+  back-center）全部 zoomed=YES（ts 1.5→1.875），唯一 NO = minimap-tr（hasScroll:true
+  focus=Minimap —— **Java 原版设计**：hover 小地图时滚轮给小地图，且移开即释放）。
+  minimap fullscreen：点击打开（hasScroll:true）、open 中 wheel 不动 camera（滚给全屏地图
+  = arc 路径 ✓）、Escape 关闭后 hasScroll:false + zoom 恢复 YES ✓。
+  chat（code:Enter）打开 chat:true/hasField:true ✓ Escape 关闭 ✓ 关闭后 zoom YES ✓。
+  **rotatable block 选中时 wheel = 旋转 ghost（rot 1→2）不 zoom —— Java DesktopInput
+  L477-482 原版行为 1:1**（这解释了用户"随机不能缩放"的一大半体感：选中了可旋转方块时
+  滚轮在转方块）。
+
+- [23:24 r5] **#6 部分复现**：ore tap→mining:true ✓（真实 DOM 事件）；REAL UI 菜单选
+  conveyor ✓（placing:true block:conveyor）；**采矿中点击建造点 → plans:0**。但发现点击
+  落点有投影漂移（worldToScreen→点击→游戏 cursorTile 差 +1/+1 tile，round5 ore tap 落到
+  (135,51) 而目标 (134,50)——正好还是铜矿所以采矿成功；建造点 (131,53) 落到 (132,54)——
+  未验证过的 tile）→ plans:0 可能是 tile 本身 invalid（boulder），非 mining gating。
+
+- [23:27 r6]（帧分隔 move→press→release）**关键证据**：ore tap 这次失败（漂移落点离开矿
+  区）但 **press 在采矿状态下正确进入 placing 分支**：during-hold `{mode:1(placing),
+  selectX:132, selectY:54, linePlans:1}` —— **采矿状态完全没有 block 建造输入链**（静态
+  审计的 live 佐证）。after-release plans:0 —— flush 的 placeAt 在 (132,54) 被 validPlace
+  拒绝（该 tile 未预先验证，GZ 多 boulder）。结论：#6 的"失败"是点击落在 invalid tile，
+  非采矿 gating。**待一轮 calibrated 点击（mouseWorldAt 往返校准）验证 valid tile 的完整
+  建造链。**
+  blockPane hover (120,360)：hasScroll:false —— 该点不在 pane 上，待 pane 中心实测。
+
+- [23:27-23:30 r7/r8] watchdog LOW-MEM(207/304MB) 连杀 2 轮（dev server 缓存涨满，
+  campaign 3D 星球视图/custom 对话框期内存峰值必触 400 线）。
+  **对策（F2 方案）：停止一切 :3000 访问 40 分钟 → watchdog idle-restart 释放 ~1.5-2GB
+  （预计 00:10）→ 最后一轮 calibrated 验证（h1i.sh：custom game 入口避开 3D 星球）**。
+
+### 环境坑备忘（供续作）
+- probe eval 输出是 JSON 编码字符串（带引号+反斜杠）→ 必须 `json.loads(json.loads(s))` 双解码。
+- 合成 KeyboardEvent 必须带 `code`（'KeyM'/'Enter'/'Escape'），否则游戏收不到（WebInput
+  keyCodeFromEvent 只认 e.code）。
+- worldToScreen 投影与游戏 cursorTile 有 ~1 tile 漂移 → 用 `i.mouseWorldAt(px,py)` 往返
+  校准点击坐标（h1g/h1i.sh 的 calib()）。
+- DOM pointermove+pointerdown 同 task 发送时 press 帧的 scene hover 还是旧位置（scene.act
+  在 input.update 之后）→ move 后必须 sleep ≥1 帧再 press。
+- chat=Enter/T；'c'=toggleMenus（HUD 显隐）；minimap=M；pause=Escape。
+
