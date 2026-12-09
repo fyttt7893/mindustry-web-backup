@@ -294,16 +294,26 @@ function rasterScaleDpr(): number {
 }
 
 /**
- * W19-A8 (B2 §6-1 helper): the Java PHYSICAL-space Scl factor = port Scl.scl
- * (CSS px) × dpr (desktop always 1). Java's `Scl.scl(1f)` at world-text scale
- * sites (Block.java L542 `1f/4f/Scl.scl(1f)`, WorldLabelComp.java L77
- * `0.25f*fontSize/Scl.scl(1f)`, Drawf.java L41 `0.25f/Scl.scl(1f)*scale`) is
- * a PHYSICAL-pixel factor (arc Scl.java L33: mobile dpr3→2, dpr2→1.5), while
- * this port's font layout metrics live in CSS px (= Java physical/dpr) — so
- * any world-space draw that must match Java's on-screen glyph size divides
- * by `javaScl()` where Java divides by `Scl.scl(1f)` (mobile dpr3 texts were
- * 2-3× oversized without it — B2 F2). Consumers (owner files, via handover):
- * world/production.ts, world/blocks/buildblock.ts, game/mapobjectives.ts.
+ * The Java PHYSICAL-space Scl factor = port Scl.scl (CSS px) × dpr (desktop
+ * always 1 — arc Scl.java L29 ignores density there). Converts a port
+ * CSS-space quantity into the Java physical-pixel space, e.g.
+ * `camerascale() * dprFactor()` in mapobjectives.ts is `javaScl`-style
+ * conversion applied to the camera scale (Java camerascale = port × dpr).
+ *
+ * ⚠ W19-S2 ADJUDICATION (supersedes the W19-B2 §6-1 hand-off note, which was
+ * refuted by W19-D1 and re-verified by W19-S2): do NOT use javaScl() as the
+ * world-text Scl divisor. Java's `Scl.scl(1f)` at world-text sites
+ * (Block.java L542, WorldLabelComp.java L77, Drawf.java L41) must be ported
+ * as the plain CSS-space `Scl.scl`, because this port's glyph layout metrics
+ * are ALREADY Java-physical/dpr (measureMetrics: s = 1/rasterScale). Equal
+ * world quads require sx = s_java × dpr = 1/(4×Scl.scl_css) = 1/4/Scl.scl;
+ * dividing by javaScl() instead would cancel the dpr twice → 3× too small at
+ * dpr3 (and it would break Java's invariant that world text renders at the
+ * UI on-screen size: 1/4/Scl_java = 1/camerascale_java, since camerascale =
+ * 4×Scl). Canonical sites: production.ts drawPlaceTextColored,
+ * buildblock.ts ConstructBuild.drawSelect, mapobjectives.ts worldLabelDrawAt
+ * (all `÷Scl.scl`; mapobjectives' autoscale camerascale term alone takes the
+ * ×dpr Java-space conversion).
  */
 export function javaScl(v = 1): number {
   return v * Scl.scl * rasterScaleDpr();
