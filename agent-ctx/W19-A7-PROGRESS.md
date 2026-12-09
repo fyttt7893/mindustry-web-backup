@@ -49,3 +49,20 @@
 - 排查方向（主控给的优先级）：① rAF 链断裂（webapp.ts 回调异常 kill 调度？）
   ② 渲染路径异常风暴 CPU 打满饿死 rAF ③ WebGL context lost ④ join 后 UI 状态机切换不完整。
 - 修复边界：net/net-client.ts 独占可改；webapp.ts/graphics/** 只读→移交。
+
+- 17:03 **关键新证据**：agent-browser 报 `page_wedged: the active tab (http://localhost:81/) stopped
+  responding and was replaced by a blank tab`——上轮 join 后的游戏页**主线程已彻底卡死**（eval 超时）。
+  这排除了"后台 tab rAF 节流"假说（后台 tab 的 eval 仍会即时响应）：页面主线程真的被占死。
+  演化过程：16:31 eval 可响应但 FPS:0 → 17:05 eval 超时（渐进恶化 → 疑每帧异常风暴随 CDP 错误
+  序列化累积，或软件 GL 下 MP 世界渲染极慢（>2s/帧 → Math.round(FPS)=0）→ 内存压力 → 卡死）。
+- 17:05 静态线索梳理：
+  - webapp.ts frame 循环 L87-114：rAF 重排在最前（L89），帧内异常不会杀循环但会跳过 render()；
+    posted runnables 单独 try/catch，graphics/Time/listener 无保护。
+  - FPS 标签 = Core.graphics.framesPerSecond（graphics.ts L76，在 graphics.update 内计算，
+    frame L96 调用）——FPS 显示 0 说明 graphics.update 极少跑完或 loop 未跑：若是每帧 graphics.update
+    前抛异常不可能（之前无可抛点）→ 更可能每帧耗时 >2s（fps≈0.x → round=0）或 running=false。
+  - dialogs.ts onWorldLoaded L3824-3846 上轮已完整跑完（'[join] world loaded' 是最后一行 console），
+    UI 切换（hideAll + showHUD + control.begin + camera）无异常。
+  - 疑点集中在 loadWorldFromZlib 产出的世界数据（地板/方块/实体异常 → 渲染路径爆炸）或
+    join 后每帧路径（控制/渲染）异常。
+  - 下一步：全新 tab + 预装探针（独立 rAF 计数、帧耗时分布、window.onerror 收集）→ join → 拿数据。

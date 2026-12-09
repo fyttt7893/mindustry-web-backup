@@ -663,3 +663,15 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 16:51:15] [I] Selected next map to be Fork.
 [12-09-2026 16:57:34] [I] Game over! Reached wave 3 with 0 players online on map Fork.
 [12-09-2026 16:57:34] [I] Selected next map to be Ancient Caldera.
+[12-09-2026 17:02:55] [I] Status:
+[12-09-2026 17:02:55] [I]   Playing on map Ancient Caldera / Wave 2
+[12-09-2026 17:02:55] [I]   51 seconds until next wave.
+[12-09-2026 17:02:55] [I]   2 units / 2 enemies
+[12-09-2026 17:02:55] [I]   61 FPS, 66 MB used.
+[12-09-2026 17:02:55] [I]   No players connected.
+[12-09-2026 17:02:59] [I] Status:
+[12-09-2026 17:02:59] [I]   Playing on map Ancient Caldera / Wave 2
+[12-09-2026 17:02:59] [I]   47 seconds until next wave.
+[12-09-2026 17:02:59] [I]   2 units / 2 enemies
+[12-09-2026 17:02:59] [I]   60 FPS, 66 MB used.
+[12-09-2026 17:02:59] [I]   No players connected.
