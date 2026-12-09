@@ -293,6 +293,22 @@ function rasterScaleDpr(): number {
   return 1;
 }
 
+/**
+ * W19-A8 (B2 §6-1 helper): the Java PHYSICAL-space Scl factor = port Scl.scl
+ * (CSS px) × dpr (desktop always 1). Java's `Scl.scl(1f)` at world-text scale
+ * sites (Block.java L542 `1f/4f/Scl.scl(1f)`, WorldLabelComp.java L77
+ * `0.25f*fontSize/Scl.scl(1f)`, Drawf.java L41 `0.25f/Scl.scl(1f)*scale`) is
+ * a PHYSICAL-pixel factor (arc Scl.java L33: mobile dpr3→2, dpr2→1.5), while
+ * this port's font layout metrics live in CSS px (= Java physical/dpr) — so
+ * any world-space draw that must match Java's on-screen glyph size divides
+ * by `javaScl()` where Java divides by `Scl.scl(1f)` (mobile dpr3 texts were
+ * 2-3× oversized without it — B2 F2). Consumers (owner files, via handover):
+ * world/production.ts, world/blocks/buildblock.ts, game/mapobjectives.ts.
+ */
+export function javaScl(v = 1): number {
+  return v * Scl.scl * rasterScaleDpr();
+}
+
 export interface FontOptions {
   /** baked outline width in px, PRE-Scl (Java raw parameter — the ctor applies
    *  Scl.scl(2f) in PHYSICAL px for the Mindustry outline font per Fonts.java
@@ -872,7 +888,19 @@ export class Font {
   /** arc Font.usesIntegerPositions. */
   usesIntegerPositions(): boolean { return this.integer; }
 
-  /** arc Font.setScale — affects metrics and drawing. */
+  /**
+   * arc Font.setScale — affects metrics and drawing.
+   *
+   * WARNING (W19-A8, B2 §6-2): this is a RELATIVE accumulator
+   * (FontData.setScale multiplies the metrics by old/new ratio — arc
+   * FontData.java L168-182), NOT an absolute assignment. Every caller that
+   * scales for one draw must restore with `setScale(1)` in a `try/finally`:
+   * unlike Java (where a thrown exception kills the visible frame), this
+   * port's render loop swallows per-callback exceptions
+   * (blockrenderer.ts L210 isolation), so an un-restored scale silently
+   * leaves the font at ~1% size — every later text of that font "disappears"
+   * while icons (atlas regions, not glyphs) stay visible (B2 F3).
+   */
   setScale(scale: number): this {
     this.data.setScale(scale, scale);
     return this;
