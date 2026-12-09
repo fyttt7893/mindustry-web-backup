@@ -2211,7 +2211,12 @@ export class TextField extends Element {
   protected syncHiddenInput(): void {
     if (hiddenInput && hiddenInputOwner === this) {
       if (hiddenInput.value !== this.textStr) hiddenInput.value = this.textStr;
-      hiddenInput.setSelectionRange(this.cursor, this.cursor);
+      // W19-A8 (#19): mirror the arc selection (not just the caret) — same
+      // convention as focusHiddenInput. Previously this collapsed the DOM
+      // input's selection to a caret, so selectAll() via the ctrl+a handler
+      // left the two states diverged and the next native shift+arrow moved
+      // relative to the wrong anchor.
+      hiddenInput.setSelectionRange(this.cursor, this.hasSelection ? this.selectionStart : this.cursor);
     }
   }
 
