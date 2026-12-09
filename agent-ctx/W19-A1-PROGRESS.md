@@ -30,3 +30,10 @@
 
 ## 下一步
 - 抢浏览器锁，进 Serpulo（groundZero）sandbox，造传送带输物品 + 观察地板，多 zoom 级截图
+
+## ⚠️ 基础设施事件（15:02 UTC）
+- 浏览器会话页面崩到 chrome-error://，随后 :3000 端口不监听（curl 000）
+- 进程状态: `bun run dev` (PID 1263) 存活，但 next-server 子进程（之前 PID 3037）已死，3000 端口无监听
+- 内存充足（可用 3168MB），非 OOM；dev.log 尾部（14:59 修改）显示曾有一次重启（"Ready in 611ms"）+ 5 次 GET / 200，之后无任何日志 = next-server 静默死亡
+- 遵守"绝不 kill/restart dev server"规则，不自行重启；轮询等待主控恢复 :3000
+- 浏览器锁仍由我持有（W19-A1），恢复后立即继续验证
