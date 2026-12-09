@@ -13,8 +13,8 @@ dump d3; shot 12-select
 echo "[3] planet select: Serpulo card + OK"
 SE=$(has 'Select Starting Campaign' d3); echo "  selectdlg=$SE"
 if [ "$SE" = "YES" ]; then
-  clickxy $(btn 'Serpulo' d3) >/dev/null; sleep 0.5
-  clickxy $(btn '^OK$' d3) >/dev/null; sleep 1.5
+  clickxy 237 118 >/dev/null; sleep 0.5
+  clickxy 400 560 >/dev/null; sleep 1.5
   dump d4; shot 13-planet
   echo "  planet: Launch? $(has 'Launch' d4) | GroundZero? $(has 'Ground Zero' d4) | Free? $(has 'GroundZero' d4)"
 else
