@@ -26,20 +26,26 @@ FIRST=$(echo "$TF" | awk '{print $1}')
 if [ -n "$FIRST" ] && [ "$FIRST" != "" ]; then
   TX=$(echo "$FIRST" | cut -d, -f1); TY=$(echo "$FIRST" | cut -d, -f2)
   clickxy $TX $TY >/dev/null; sleep 0.6
-  $A keyboard type "hello world" >/dev/null 2>&1 || $A press --text "hello world" >/dev/null 2>&1
+  # set text via arc TextField API (typing each key via CDP is slow/unreliable on canvas)
+  probe '(() => { const f=window.__game.scene.keyboardFocus;
+    if(f && typeof f.setText==="function"){ f.setText("hello world"); f.setCursorPosition(3); return "set"; } return "noset"; })()'
   sleep 0.5
   shot 36-search-typed
   SEL0=$(probe '(() => { const g=window.__game; const f=g.scene.keyboardFocus;
     return JSON.stringify({focus:f?f.constructor.name:"none", text:f&&f.text?f.text:""}); })()')
   echo "  field=$SEL0"
-  # Ctrl+A
-  $A press ctrl+a >/dev/null 2>&1 || $A keydown ctrl >/dev/null 2>&1
-  sleep 0.5
+  # Ctrl+A via CDP
+  $A press Control+a >/dev/null 2>&1
+  sleep 0.6
   SEL1=$(probe '(() => { const f=window.__game.scene.keyboardFocus;
     if(!f) return "nofocus";
     return JSON.stringify({text:f.text, selStart:f.selectionStart, selEnd:f.selectionEnd, sel:f.selection||"?", cursor:f.cursor}); })()')
   echo "  after-ctrl-a=$SEL1"
   shot 37-search-ctrla
+  # shift+arrow extension (A8's other verified case)
+  $A press Shift+End >/dev/null 2>&1
+  sleep 0.5
+  shot 37b-search-shiftend
 fi
 
 echo "[3] probe launch GZ for #17"
