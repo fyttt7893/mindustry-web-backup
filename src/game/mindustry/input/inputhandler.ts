@@ -537,6 +537,9 @@ class InputHandlerImpl {
 
   /** Called after a world load (control.begin): reset input + spawn player. */
   begin(): void {
+    // W19-A5 (A7 handoff): lazy player-builder-probe registration — see
+    // registerPlayerBuilderProbe() near the end of this file.
+    registerPlayerBuilderProbe();
     Vars.player.team = state.rules.defaultTeam;
     this.block = null;
     this.mode = PlaceMode.none;
@@ -674,6 +677,10 @@ class InputHandlerImpl {
   // -- per-frame update (ClientLauncher: input.update()) ----------------------
 
   update(): void {
+    // W19-A5 (A7 handoff): lazy player-builder-probe registration (runs before
+    // the first unit update so BuilderComp-side queries never see a missing
+    // probe) — see registerPlayerBuilderProbe() near the end of this file.
+    registerPlayerBuilderProbe();
     this.updateState();
 
     // Java InputHandler.java:949 — the deposit cooldown counts down every frame
@@ -5584,26 +5591,41 @@ const playerPlanView = (p: BuildPlan): BuildPlanView => {
   return { x: p.x, y: p.y, breaking: p.breaking, size, drawx: p.x * tilesize + off, drawy: p.y * tilesize + off };
 };
 
-setPlayerBuilderProbe({
-  // Java BuilderComp.activelyBuilding (L301-310) via playerActivelyBuilding.
-  activelyBuilding: (unit): boolean => impl.playerUnit() === unit && impl.playerActivelyBuilding(),
-  // Java updateBuildLogic L148-153: the plan WORKED this frame (the active
-  // site's plan) — lastActive/buildAlpha=1 snapshot material.
-  workedPlan: (unit): BuildPlanView | null => {
-    if (impl.playerUnit() !== unit) return null;
-    const site = impl.activeSite;
-    return site !== null && site.isValid() && site.plan !== null ? playerPlanView(site.plan) : null;
-  },
-  // Java buildPlan() (L312-314) — the queue head; the port prefers the active
-  // site's plan (the port does not rotate the queue like Java L134-145).
-  currentPlan: (unit): BuildPlanView | null => {
-    if (impl.playerUnit() !== unit) return null;
-    const site = impl.activeSite;
-    if (site !== null && site.isValid() && site.plan !== null) return playerPlanView(site.plan);
-    const head = impl.plans[0];
-    return head != null ? playerPlanView(head) : null;
-  },
-});
+// W19-A5 (A7 handoff, TDZ cycle cure): this registration used to run at
+// MODULE SCOPE, i.e. during inputhandler.ts's own evaluation — which, in the
+// unit.ts → world → generators → blocks → defense → inputhandler.ts import
+// cycle, can execute while unit.ts is still mid-evaluation (A7 band-aided the
+// resulting "Cannot access 'playerBuilderProbe' before initialization" crash
+// by declaring the unit.ts binding a bare `var`). Registering LAZILY at first
+// begin()/update() — both only ever run from the launcher frame loop, long
+// after every module body has finished — removes the dependency on module
+// evaluation order entirely (the definitive fix; unit.ts's `var` stays as a
+// harmless belt-and-suspenders).
+let playerBuilderProbeRegistered = false;
+const registerPlayerBuilderProbe = (): void => {
+  if (playerBuilderProbeRegistered) return;
+  playerBuilderProbeRegistered = true;
+  setPlayerBuilderProbe({
+    // Java BuilderComp.activelyBuilding (L301-310) via playerActivelyBuilding.
+    activelyBuilding: (unit): boolean => impl.playerUnit() === unit && impl.playerActivelyBuilding(),
+    // Java updateBuildLogic L148-153: the plan WORKED this frame (the active
+    // site's plan) — lastActive/buildAlpha=1 snapshot material.
+    workedPlan: (unit): BuildPlanView | null => {
+      if (impl.playerUnit() !== unit) return null;
+      const site = impl.activeSite;
+      return site !== null && site.isValid() && site.plan !== null ? playerPlanView(site.plan) : null;
+    },
+    // Java buildPlan() (L312-314) — the queue head; the port prefers the active
+    // site's plan (the port does not rotate the queue like Java L134-145).
+    currentPlan: (unit): BuildPlanView | null => {
+      if (impl.playerUnit() !== unit) return null;
+      const site = impl.activeSite;
+      if (site !== null && site.isValid() && site.plan !== null) return playerPlanView(site.plan);
+      const head = impl.plans[0];
+      return head != null ? playerPlanView(head) : null;
+    },
+  });
+};
 
 /**
  * The control singleton. The UI calls pickBlock/isPlacing/cancelPlace/
