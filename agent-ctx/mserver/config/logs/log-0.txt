@@ -659,3 +659,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 16:38:10] [I] Selected next map to be Fortress.
 [12-09-2026 16:43:38] [I] Game over! Reached wave 2 with 0 players online on map Fortress.
 [12-09-2026 16:43:38] [I] Selected next map to be Triad.
+[12-09-2026 16:51:15] [I] Game over! Reached wave 2 with 0 players online on map Triad.
+[12-09-2026 16:51:15] [I] Selected next map to be Fork.
