@@ -33,5 +33,5 @@ EOF
 clickxy() { $A mouse move $1 $2 >/dev/null 2>&1; sleep 0.05; $A mouse down left >/dev/null 2>&1; sleep 0.04; $A mouse up left >/dev/null 2>&1; sleep 0.3; }
 # S1 probe method: direct scene touchDown/touchUp (bypasses CDP input entirely)
 probeClick() { $A eval "(() => { const g=window.__game, s=g.scene; s.touchDown($1,$2,0,0,0); s.touchUp($1,$2,0,0,0); return 'ok'; })()" 2>/dev/null | tail -1; }
-state() { $A eval "window.__game ? (window.__game.state.isPlaying?'PLAY':window.__game.state.isMenu?'MENU':'other') : 'none'" 2>/dev/null | tail -1; }
-probe() { $A eval "$1" 2>/dev/null | tail -1; }
+state() { $A eval "window.__game ? (window.__game.state.isPlaying?'PLAY':window.__game.state.isMenu?'MENU':'other') : 'none'" 2>/dev/null | rg '.' | tail -1; }
+probe() { $A eval "$1" 2>/dev/null | rg '.' | tail -1; }
