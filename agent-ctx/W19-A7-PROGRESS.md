@@ -42,3 +42,10 @@
 
 - 16:28 接管。git status 干净（unit.ts 修复已在 774643d）。proxy :3001 存活（pid 24306）、
   mserver :6567 存活（pid 24377）、dev :3000 存活。三个 agent-browser 守护进程（26872=上次 W19-A7 session）。
+
+## 第三次会话（16:58 起，主控续派：层 3 in-world 渲染死定位修复）
+
+- 16:58 工具恢复（load 0.05，上轮沙箱故障已过）。本轮唯一目标：层 3 定位+修复。
+- 排查方向（主控给的优先级）：① rAF 链断裂（webapp.ts 回调异常 kill 调度？）
+  ② 渲染路径异常风暴 CPU 打满饿死 rAF ③ WebGL context lost ④ join 后 UI 状态机切换不完整。
+- 修复边界：net/net-client.ts 独占可改；webapp.ts/graphics/** 只读→移交。
