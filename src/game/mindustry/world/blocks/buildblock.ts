@@ -809,6 +809,7 @@ export type ConstructTapFn = (site: ConstructBuild, block: Block) => void;
 // A bare var emits no assignment (hoisted to undefined); the `?.` call site
 // (L435) handles null/undefined identically. Java: ConstructBlock.java
 // L203-211 (tapped re-queue) — behavior unchanged.
+// eslint-disable-next-line no-var -- deliberate: var hoisting IS the fix (comment above)
 var onConstructTapped: ConstructTapFn | null;
 
 /** Registers the ConstructBuild.tapped handler (inputhandler.ts). */
