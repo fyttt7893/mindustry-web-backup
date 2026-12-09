@@ -66,3 +66,13 @@
   - 疑点集中在 loadWorldFromZlib 产出的世界数据（地板/方块/实体异常 → 渲染路径爆炸）或
     join 后每帧路径（控制/渲染）异常。
   - 下一步：全新 tab + 预装探针（独立 rAF 计数、帧耗时分布、window.onerror 收集）→ join → 拿数据。
+
+- 17:08 mserver 状态：hosting "Ancient Caldera" wave2, 0 players, 61 FPS。**重要**：server log 今天
+  16:07-17:02 全程 0 players——前次会话（16:23 中断）join 从未到达服务器（只开了 join 对话框）。
+  → 今天 17:05 的 page_wedged 是**纯菜单态挂起 40 分钟后**卡死，与 join 无关！
+  → 且重审 16:31 场景 dump：FPS:0 标签是 HUD 隐藏行构造默认文本（menu 态从不重估 supplier），
+    不构成"渲染循环死"证据；supplier-visible 元素（menu 按钮/Saving.../HUD 片段）的显隐在
+    我的 walk 里全部误判为可见。旧 dump 证据作废。
+  → 新假说 H1：页面在菜单态就会渐进卡死（软件 GL 渲染路径泄漏/慢化），join 只是让它更快显现；
+    H2：join 后世界渲染特定路径爆炸（W18 R4 昨天的冻结是 post-join）。
+    两者都需 live 数据：fresh 页面 + 探针（独立 rAF 计数/game fps/heap/错误收集/时间线）。

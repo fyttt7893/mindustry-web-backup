@@ -675,3 +675,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 17:02:59] [I]   2 units / 2 enemies
 [12-09-2026 17:02:59] [I]   60 FPS, 66 MB used.
 [12-09-2026 17:02:59] [I]   No players connected.
+[12-09-2026 17:03:08] [I] Game over! Reached wave 2 with 0 players online on map Ancient Caldera.
+[12-09-2026 17:03:08] [I] Selected next map to be Triad.
