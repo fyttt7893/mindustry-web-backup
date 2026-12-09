@@ -108,3 +108,15 @@
   内存现已正常 2.2G free）。照 W18-A5 先例由我重启：`nohup bun run dev`，200 OK 恢复。
   未动 .next（未出现 500/EAGAIN，无中毒迹象）。
 - 17:14 重载页面重新验证修复后 boot（reload 时机撞上 502 窗口，需重载一次）。
+
+- 17:19-17:21 **基础设施反复死亡**：dev server 两次被内核 OOM-killer 杀死（dmesg: "Out of memory:
+  Killed process next-server, anon-rss 1.4GB"）——多代理并发编辑触发 turbopack 持续重编译 +
+  27 chrome 进程 + java，4GB 盒子扛不住。已两次重启（`nohup bun run dev`）。验证窗口不稳定，
+  抓紧在存活窗口内完成 in-world 采样。
+- 17:15 VLM 分析修复后 in-world 截图（05-inworld.png）：**HUD 全部正常**（波次/资源/小地图含地形/
+  建造菜单），但**主视口全黑**——世界层未绘制（或被全黑覆盖）。fps 19-27（在渲染），3-4 分钟后
+  页面再次渐进卡死（eval 从秒级延迟到超时，daemon page_wedged 换 blank tab）。无 renderer 进程
+  内存爆炸（renderer RSS <100MB）→ 主线程 CPU 饱和 + 增长。
+- 排查：fog（fogrenderer resize 有保护、getDiscovered null 早退——非显然原因）；net 路径
+  readMap 与存档同路（context.end→endMapLoad→WorldLoadEvent 正常触发）。待办：单机对照
+  （区分 MP 特有 vs 通用渲染回归）+ 增长源采样。
