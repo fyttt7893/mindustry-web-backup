@@ -724,3 +724,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 19:19:13] [I] Selected next map to be Archipelago.
 [12-09-2026 19:36:37] [I] Game over! Reached wave 7 with 0 players online on map Archipelago.
 [12-09-2026 19:36:37] [I] Selected next map to be Molten Lake.
+[12-09-2026 19:42:34] [I] Game over! Reached wave 2 with 0 players online on map Molten Lake.
+[12-09-2026 19:42:34] [I] Selected next map to be Debris Field.
