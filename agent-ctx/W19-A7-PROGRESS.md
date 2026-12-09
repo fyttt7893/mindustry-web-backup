@@ -56,3 +56,14 @@ ID: W19-A7 | 任务号: #18 | 独占: `src/game/mindustry/net/**`, `/home/z/my-p
   W17-A8/W18 最终版，无缺失。
 - 16:05 in-world 冻结（W18-A5 R4 遗留）静态初查：frame 循环在 webapp.ts（rAF, MAX_FRAME_DELTA
   钳制）正常；需要 live repro 定位（主线程活、渲染死 → 疑渲染路径异常风暴或超重绘制）。
+- 16:12 **[紧急共享树修复] boot TDZ（阻塞所有代理浏览器验证）**：
+  页面经 :81 打开后 boot 死于 `ReferenceError: Cannot access 'playerBuilderProbe' before
+  initialization`（setPlayerBuilderProbe ← inputhandler.ts L5587 模块作用域注册）。
+  **环（BFS 实测，cycle-find4.mjs）**：`entities/unit.ts → world/world.ts → gen/generators.ts
+  → content/blocks.ts → world/blocks/defense.ts → input/inputhandler.ts →(import) unit.ts`
+  —— inputhandler 的模块体在 unit.ts 的 `let playerBuilderProbe`(L150) 尚未执行时运行 → TDZ。
+  与 W18-R8 buildblock TDZ、W19-A0 两例同类（ground rule #4 禁止模块作用域注册）。
+  **修复（照抄 W19-A0 buildblock L813 模式，紧急、非我所有权文件、最小 1+3 行）**：
+  unit.ts L150 `let playerBuilderProbe = null` → 裸 `var`（无初始化器，不会 clobber 早注册）+
+  3 个消费点 `!== null` → `!= null`（容忍 undefined）。inputhandler.ts（A5 独占）不动——
+  移交建议见最终报告（注册应改惰性）。
