@@ -1561,6 +1561,87 @@ function drawDuctRouterPlanRegion(plan: AutotilerPlan): void {
   if (top !== null) Draw.rect(top, planDrawX(plan), planDrawY(plan), plan.rotation * 90);
 }
 
+/** DirectionBridge.drawPlanRegion (DirectionBridge.java L55-58): base + dir ghost. */
+function drawDirectionBridgePlanRegion(plan: AutotilerPlan): void {
+  const base = cachedRegion(plan.block.name);
+  if (base !== null) Draw.rect(base, planDrawX(plan), planDrawY(plan));
+  const dir = cachedRegion(`${plan.block.name}-dir`);
+  if (dir !== null) Draw.rect(dir, planDrawX(plan), planDrawY(plan), plan.rotation * 90);
+}
+
+/** Java `otherblock instanceof StackConveyor` (a transport2 import would
+ *  cycle — transport2 imports distribution; name duck-type like the other
+ *  family sets). */
+const stackConveyorNames = new Set(['plastanium-conveyor', 'surge-conveyor']);
+
+/** Autotiler.notLookingAt (Autotiler.java L205-207). */
+function notLookingAt(
+  tile: Tile, rotation: number,
+  otherx: number, othery: number, otherrot: number, otherblock: Block,
+): boolean {
+  return !(blockRotatedOutputAt(otherblock, otherx, othery) && atFacing(otherx, othery, otherrot, tile.x, tile.y));
+}
+
+/** StackConveyor states (StackConveyor.java L25; local duplicate of
+ *  transport2 L106-108 stateMove/stateLoad/stateUnload — no reverse import). */
+const stackStateMove = 0;
+const stackStateLoad = 1;
+const stackStateUnload = 2;
+
+/** StackConveyor.blends (StackConveyor.java L71-87) — state-dependent. */
+function stackConveyorBlends(
+  tile: Tile, rotation: number,
+  otherx: number, othery: number, otherrot: number, otherblock: Block,
+  outputRouter: boolean,
+): boolean {
+  // Java L72: tile.build instanceof StackConveyorBuild — the tile's EXISTING
+  // build (what sits at the ghost position); duck-typed state field.
+  const own = world.build(tile.x, tile.y);
+  const state = own !== null && stackConveyorNames.has(own.block!.name)
+    ? (own as unknown as { state: number }).state : -1;
+  if (state === stackStateLoad) {
+    // standard conveyor mode (Java L74-75)
+    return otherblock.outputsItems() && lookingAtEither(tile, rotation, otherx, othery, otherrot, otherblock);
+  } else if (state === stackStateUnload && !outputRouter) {
+    // router mode (Java L76-83)
+    const nb = world.build(otherx, othery);
+    const nbState = nb !== null && stackConveyorNames.has(nb.block!.name)
+      ? (nb as unknown as { state: number }).state : -1;
+    return otherblock.acceptsItems &&
+      (!otherblock.noSideBlend || lookingAtEither(tile, rotation, otherx, othery, otherrot, otherblock)) &&
+      (notLookingAt(tile, rotation, otherx, othery, otherrot, otherblock) ||
+        (stackConveyorNames.has(otherblock.name) && atFacing(otherx, othery, otherrot, tile.x, tile.y))) &&
+      !(nbState === stackStateUnload) &&
+      !(nbState === stackStateMove && !atFacing(otherx, othery, otherrot, tile.x, tile.y));
+  }
+  // Java L86: the fallback (tile.build not a stack conveyor — e.g. ghosts).
+  return otherblock.outputsItems() &&
+    blendsArmoredBase(tile, rotation, otherx, othery, otherrot, otherblock) &&
+    stackConveyorNames.has(otherblock.name);
+}
+
+/** StackConveyor.drawPlanRegion (StackConveyor.java L90-103): regions[0] +
+ *  edge for every un-blended side (bits[3], the plain blend mask). */
+function drawStackConveyorPlanRegion(plan: AutotilerPlan, list: readonly AutotilerPlan[]): void {
+  // StackConveyor.outputRouter (L39, default true; surge-conveyor: false)
+  const outputRouter = st<{ outputRouter?: boolean }>(plan.block).outputRouter !== false;
+  const bits = getPlanTiling(plan, list, (tile, rotation, ox, oy, orot, oblock) =>
+    stackConveyorBlends(tile, rotation, ox, oy, orot, oblock, outputRouter));
+  if (bits === null) return;
+
+  const region = cachedRegion(`${plan.block.name}-0`);
+  if (region !== null) Draw.rect(region, planDrawX(plan), planDrawY(plan), plan.rotation * 90);
+
+  const edge = cachedRegion(`${plan.block.name}-edge`);
+  if (edge !== null) {
+    for (let i = 0; i < 4; i++) {
+      if ((bits[3] & (1 << i)) === 0) {
+        Draw.rect(edge, planDrawX(plan), planDrawY(plan), (plan.rotation - i) * 90);
+      }
+    }
+  }
+}
+
 /** Java blocks that override drawPlanRegion in this port's families
  * (Duct: duct/armored-duct; Conveyor: conveyor/titanium/armored;
  * Conduit: conduit/plated/reinforced; DuctRouter). Returns false when the
@@ -1571,6 +1652,11 @@ export function drawAutotilerPlanRegion(plan: AutotilerPlan, list: readonly Auto
   if (name === 'conveyor' || name === 'titanium-conveyor' || name === 'armored-conveyor') { drawConveyorPlanRegion(plan, list); return true; }
   if (name === 'conduit' || name === 'plated-conduit' || name === 'reinforced-conduit') { drawConduitPlanRegion(plan, list); return true; }
   if (name === 'duct-router') { drawDuctRouterPlanRegion(plan); return true; }
+  // W19-A2 P2-10 (DirectionBridge.java L55-58): duct-bridge ghost.
+  if (name === 'duct-bridge') { drawDirectionBridgePlanRegion(plan); return true; }
+  // W19-A2 P2-8 (StackConveyor.java L90-103): plastanium/surge conveyor ghosts
+  // — inert until the inputhandler isAutotiler name list adds these (A5).
+  if (name === 'plastanium-conveyor' || name === 'surge-conveyor') { drawStackConveyorPlanRegion(plan, list); return true; }
   return false;
 }
 
