@@ -9,7 +9,7 @@
  * from the Scene style registry ("label", "button", "textButton", ...) and
  * fall back to built-ins so widgets work before UI.load().
  */
-import { Element, Group, Align, InputListener, ClickListener, ChangeEvent, ChangeListener, FocusEvent, FocusListener, isDisabledElem } from './element';
+import { Element, Group, Align, InputListener, ClickListener, ChangeEvent, ChangeListener, FocusEvent, FocusListener, isDisabledElem, isMobileApp } from './element';
 import type { InputEvent, EventListener, SceneEvent, Touchable } from './element';
 import { Table, Cell, widgetRegistry } from './table';
 import type { Drawable } from './drawable';
@@ -1456,9 +1456,10 @@ function installTextFieldGestureFocusHook(): void {
     let el: Element | null = scene.hit(x, y, true);
     while (el != null && !(el instanceof TextField)) el = el.parent;
     if (!(el instanceof TextField) || el.isDisabled()) return;
-    // W17-A9 TEMP PROBE (remove after live mobile verification):
-    console.info('[W17-A9] field gesture focus: userActivation='
-      + String((navigator as { userActivation?: { isActive: boolean } }).userActivation?.isActive));
+    // W19-A8 (#20): mobile fields open the OS text-input bar (Java
+    // TextField.addInputDialog, TextField.java L172-198 — mobile NEVER types
+    // into the canvas TextField); desktop fields focus the hidden input.
+    // gestureFocusHiddenInput() routes to the right surface.
     (el as unknown as { gestureFocusHiddenInput(): void }).gestureFocusHiddenInput();
   }, true);
 }
@@ -1498,6 +1499,8 @@ export class TextField extends Element {
   protected glyphPositions: number[] = [0];
   protected usingHiddenInput = false;
   protected lastChangeTime = 0;
+  protected hasInputDialog = false;
+  protected inputDialogListener: InputListener | null = null;
 
   constructor(text = '', style?: TextFieldStyle) {
     super();
@@ -1538,6 +1541,9 @@ export class TextField extends Element {
         else self.removeHiddenInput();
       }
     }());
+    // Java: TextField.java L104-106 — initialize() ends with addInputDialog()
+    // (mobile-only OS dialog; no-op on desktop).
+    this.addInputDialog();
   }
 
   protected createInputListener(): InputListener {
@@ -1564,8 +1570,73 @@ export class TextField extends Element {
 
   // -- hidden DOM input for IME / native text editing ----------------------
 
+  /**
+   * Java arc TextField.removeInputDialog (TextField.java L165-170).
+   */
+  removeInputDialog(): void {
+    if (this.hasInputDialog && this.inputDialogListener != null) {
+      this.removeListener(this.inputDialogListener);
+      this.hasInputDialog = false;
+    }
+  }
+
+  /**
+   * Java arc TextField.addInputDialog (TextField.java L172-198): on mobile,
+   * tapping the field opens the OS text-input dialog instead of typing into
+   * the canvas TextField (`//mobile only` L173). accepted → clearText +
+   * appendText + change (L191-194); canceled → release keyboard focus
+   * (L195-199). Web equivalent of Core.input.getTextInput is the DOM OS
+   * keyboard bar (openOsTextInput below — a REAL <input> the soft keyboard
+   * can attach to).
+   *
+   * Port note on `useKeyboard` (Java L179 `if(input.useKeyboard()) return;`):
+   * the port bakes the mobile 'keyboard' pref into Vars.mobile at boot
+   * (mindustry/core/vars.ts — a keyboard-pref device boots desktop mode),
+   * and addInputDialog only installs when the app is mobile, so the check
+   * is subsumed by the isMobileApp() gate.
+   */
+  addInputDialog(): void {
+    // mobile only (Java L173)
+    if (!isMobileApp() || this.hasInputDialog) return;
+    this.hasInputDialog = true;
+    this.inputDialogListener = this.tapped(() => {
+      this.openOsInputDialog();
+    });
+  }
+
+  /**
+   * The OS text-input dialog body (Java TextField.addInputDialog L180-198).
+   * openOsTextInput dedups by owner, so the DOM-gesture open (user-activation
+   * window) and this queued scene tapped call cannot open two bars.
+   */
+  protected openOsInputDialog(): void {
+    openOsTextInput({
+      owner: this,
+      text: this.getText(),
+      maxLength: this.maxLength > 0 ? this.maxLength : undefined,
+      accepted: (text: string) => {
+        // Java L191-194: clearText(); appendText(text); change();
+        // (setOnscreenKeyboardVisible(false) — the bar's removal blurs its
+        // field, the web equivalent.)
+        this.clearText();
+        this.appendText(text);
+        this.change();
+      },
+      canceled: () => {
+        // Java L195-199: `if(hasKeyboard()) scene.setKeyboardFocus(null);`
+        const scene = this.getScene();
+        if (scene != null && scene.getKeyboardFocus() === this) scene.setKeyboardFocus(null);
+      },
+    });
+  }
+
   protected focusHiddenInput(): void {
     if (typeof document === 'undefined') return;
+    // Java TextFieldClickListener.touchDown L921-922: `if(!hasInputDialog){
+    // input.setOnscreenKeyboardVisible(true); }` — on mobile the OS input
+    // bar (addInputDialog) is the keyboard surface; focusing the hidden
+    // input here would steal focus from the bar's field mid-typing.
+    if (this.hasInputDialog) return;
     // W17-A9 R9-20: owner-aware re-entry. Re-acquire when ownership was taken
     // by another field (the old `usingHiddenInput` guard stranded a field
     // whose hidden input was stolen); skip the value clobber on re-entry so an
@@ -1585,8 +1656,17 @@ export class TextField extends Element {
     input.setSelectionRange(this.cursor, this.hasSelection ? this.selectionStart : this.cursor);
   }
 
-  /** W17-A9 R9-20: DOM-gesture entry (installTextFieldGestureFocusHook). */
+  /** W17-A9 R9-20 / W19-A8 #20: DOM-gesture entry (installTextFieldGestureFocusHook).
+   * Runs inside the pointerdown user-activation window — the only moment a
+   * programmatic focus() summons the mobile software keyboard. Desktop
+   * fields focus the hidden input; mobile fields (hasInputDialog) open the
+   * OS text-input bar whose REAL <input> gets focused while the activation
+   * is still live (Java mobile equivalent: the OS dialog, addInputDialog). */
   protected gestureFocusHiddenInput(): void {
+    if (this.hasInputDialog) {
+      this.openOsInputDialog();
+      return;
+    }
     this.focusHiddenInput();
   }
 
@@ -1626,6 +1706,19 @@ export class TextField extends Element {
           : 'text');
     input.oninput = () => { self.syncFromHiddenInput(); };
     input.onkeydown = (ev) => { self.hiddenKeyDown(ev); };
+    // W19-A8 (#19): the input element's `select` event fires on every NATIVE
+    // caret/selection change (Chrome fires it even for caret-only moves) —
+    // shift+arrows, shift+home/end, native select-all, drag-select inside
+    // the hidden input. Without this listener those keyboard selections
+    // never reached the arc field, so the selection highlight never showed
+    // (round-11 #19). Programmatic setSelectionRange does NOT fire `select`,
+    // so there is no feedback loop with syncHiddenInput(). Skipped during
+    // IME composition (the composition range is not a user selection — Java
+    // guards the same state via `imeData != null`, TextField.java L916/926).
+    let composing = false;
+    input.oncompositionstart = () => { composing = true; };
+    input.oncompositionend = () => { composing = false; self.syncFromHiddenInput(); };
+    input.onselect = () => { if (!composing) self.syncFromHiddenInput(); };
     input.onblur = () => {
       if (hiddenInputOwner === self) {
         const scene = self.getScene();
@@ -1642,6 +1735,9 @@ export class TextField extends Element {
       if (hiddenInput) {
         hiddenInput.oninput = null;
         hiddenInput.onkeydown = null;
+        hiddenInput.onselect = null;
+        hiddenInput.oncompositionstart = null;
+        hiddenInput.oncompositionend = null;
         hiddenInput.onblur = null;
         hiddenInput.blur();
       }
@@ -1682,6 +1778,19 @@ export class TextField extends Element {
           this.getScene()?.setKeyboardFocus(null);
         }
         break;
+      case 'a': case 'A': {
+        // W19-A8 (#19): Java TextFieldClickListener.keyDown L987-989 —
+        // `if(keycode == KeyCode.a){ selectAll(); return true; }`. The hidden
+        // input would otherwise perform a NATIVE select-all (no input event,
+        // no caret move) that the arc field never heard about — the selection
+        // highlight never rendered (round-11 #19).
+        if (ev.ctrlKey || ev.metaKey) {
+          this.selectAll();
+        } else {
+          handled = false;
+        }
+        break;
+      }
       case 'ArrowLeft': case 'ArrowRight': case 'Home': case 'End':
         handled = false; // native caret movement, then re-sync
         setTimeout(() => this.syncFromHiddenInput(), 0);
@@ -3244,6 +3353,14 @@ export interface OsTextInput {
   maxLength?: number;
   /** arc TextInput.multiline — textarea + newlines instead of a single line. */
   multiline?: boolean;
+  /**
+   * W19-A8 (#20): dedup key — the TextField whose OS dialog this bar is.
+   * While a bar for the same owner is open, a second openOsTextInput call
+   * just re-focuses the existing field (the DOM-gesture open inside the
+   * pointerdown activation window and the queued scene tapped listener
+   * both fire for one tap — Java opens its OS dialog once).
+   */
+  owner?: unknown;
   /** arc TextInput.accepted — fires once with the final text (OK / Enter). */
   accepted: (text: string) => void;
   /** arc TextInput.canceled — dismiss without applying. */
@@ -3267,8 +3384,22 @@ export function osInputOpen(): boolean {
   return osInputOpenCount > 0;
 }
 
+/** W19-A8 (#20): live bars keyed by their owner (see OsTextInput.owner). */
+const osInputBars = new Map<unknown, { field: HTMLInputElement | HTMLTextAreaElement }>();
+
 export function openOsTextInput(opts: OsTextInput): boolean {
   if (typeof document === 'undefined' || document.body == null) return false;
+
+  // W19-A8 (#20): owner dedup — a bar for this owner is already open: just
+  // re-focus its field (idempotent; keeps the keyboard attached) and return.
+  if (opts.owner != null && osInputBars.has(opts.owner)) {
+    const existing = osInputBars.get(opts.owner)!;
+    if (existing.field.isConnected) {
+      existing.field.focus({ preventScroll: true });
+      return true;
+    }
+    osInputBars.delete(opts.owner);
+  }
 
   const bar = document.createElement('div');
   Object.assign(bar.style, {
@@ -3300,6 +3431,7 @@ export function openOsTextInput(opts: OsTextInput): boolean {
     if (closed) return;
     closed = true;
     osInputOpenCount = Math.max(0, osInputOpenCount - 1);
+    if (opts.owner != null) osInputBars.delete(opts.owner);
     bar.remove();
   };
   const accept = (): void => {
@@ -3343,6 +3475,7 @@ export function openOsTextInput(opts: OsTextInput): boolean {
 
   document.body.appendChild(bar);
   osInputOpenCount++;
+  if (opts.owner != null) osInputBars.set(opts.owner, { field });
   field.focus({ preventScroll: true });
   field.setSelectionRange(field.value.length, field.value.length);
   return true;
