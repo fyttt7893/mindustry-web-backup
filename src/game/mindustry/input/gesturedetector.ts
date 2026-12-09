@@ -52,7 +52,6 @@
  * Long-press task: arc Timer.schedule/cancel → setTimeout with explicit
  * cancel (no arc Timer in the port).
  */
-import { Core } from '@/game/core';
 import { KeyCode } from '@/game/arc/input/input';
 import type { InputApi, InputProcessor } from '@/game/arc/input/input';
 import { Vec2 } from '@/game/arc/util/math';
@@ -248,17 +247,14 @@ export class GestureDetector {
   // long-press task (Java L21-26 Timer Task → setTimeout)
   private longPressTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // -- web event source (InputMultiplexer scene-first equivalent) -------------
+  // -- web event source (the WebInput fallthrough leg — see header) ----------
 
-  private canvas: HTMLCanvasElement | null = null;
-  private attached = false;
-  /** DOM pointerId → this detector's pointer index (lowest free, SDL-style). */
-  private readonly pointerIds = new Map<number, number>();
+  /** The host WebInput this detector is registered with (null = detached). */
+  private host: InputApi | null = null;
+  /** WebInput pointer index → this detector's 0-based game-pointer index. */
+  private readonly webToDetector = new Map<number, number>();
   /** detector index → last position (touched pointers only). */
   private readonly touched = new Map<number, Vec2>();
-  /** pointers that started over a scene element — never fed to the detector
-   *  (Java multiplexer order: the Scene consumes them first). */
-  private readonly uiPointers = new Set<number>();
 
   /** L59-62 (square overload — the one InputHandler.add uses; the rectangle
    *  height L73-81 defaults to the width). */
@@ -453,9 +449,8 @@ export class GestureDetector {
     this.longPressFired = false;
     this.pinching = false;
     this.tapCount = 0;
-    this.pointerIds.clear();
+    this.webToDetector.clear();
     this.touched.clear();
-    this.uiPointers.clear();
   }
 
   /** L260-262. */
@@ -515,11 +510,11 @@ export class GestureDetector {
     }
   }
 
-  // ── web plumbing (the InputMultiplexer scene-first equivalent) ────────────
+  // ── web plumbing (WebInput fallthrough leg — the real multiplexer order) ──
 
-  /** Whether the DOM listeners are installed. */
+  /** Whether the detector is registered as a WebInput fallthrough. */
   isAttached(): boolean {
-    return this.attached;
+    return this.host !== null;
   }
 
   /** Whether the given detector pointer index is currently down (arc
@@ -528,97 +523,97 @@ export class GestureDetector {
     return this.touched.has(pointer);
   }
 
-  /** Installs the DOM listeners (boot event wiring). */
-  attach(canvas: HTMLCanvasElement): void {
-    if (this.attached) this.detach();
-    this.attached = true;
-    this.canvas = canvas;
-    canvas.addEventListener('pointerdown', this.onPointerDown);
-    canvas.addEventListener('pointermove', this.onPointerMove);
-    canvas.addEventListener('pointerup', this.onPointerUp);
-    canvas.addEventListener('pointercancel', this.onPointerCancel);
+  /**
+   * W19-B3 R10 — registers this detector as the WebInput fallthrough
+   * processor (InputMultiplexer legs 2+3, InputHandler.java L2240-2245).
+   * Every touch the Scene did NOT handle is forwarded here per frame drain;
+   * `detach()` restores plain single-processor behavior.
+   */
+  attach(input: InputApi): void {
+    if (this.host === input) return;
+    this.detach();
+    this.host = input;
+    input.setFallthroughProcessor(this.queueProcessor);
     window.addEventListener('blur', this.onBlur);
   }
 
   detach(): void {
-    if (!this.attached) return;
-    this.attached = false;
-    const canvas = this.canvas;
-    if (canvas !== null) {
-      canvas.removeEventListener('pointerdown', this.onPointerDown);
-      canvas.removeEventListener('pointermove', this.onPointerMove);
-      canvas.removeEventListener('pointerup', this.onPointerUp);
-      canvas.removeEventListener('pointercancel', this.onPointerCancel);
-    }
+    const host = this.host;
+    if (host === null) return;
+    this.host = null;
+    host.setFallthroughProcessor(null);
     window.removeEventListener('blur', this.onBlur);
     this.reset();
   }
 
-  private localCoords(e: { clientX: number; clientY: number }): [number, number] {
-    const canvas = this.canvas;
-    if (canvas === null) return [0, 0];
-    const rect = canvas.getBoundingClientRect();
-    return [e.clientX - rect.left, e.clientY - rect.top];
-  }
+  /**
+   * The InputProcessor face WebInput forwards scene-unhandled touches to.
+   * Coordinates are canvas CSS px (the space WebInput/the Scene use);
+   * `pointer` is WebInput's index (mouse pinned 0, touch lowest-free ≥ 1),
+   * translated to this detector's 0-based game-pointer indices below.
+   */
+  private readonly queueProcessor: InputProcessor = {
+    keyDown: () => false,
+    keyUp: () => false,
+    keyTyped: () => false,
+    mouseMoved: () => false,
+    scrolled: () => false,
+    touchDown: (x, y, pointer, button) => this.onQueueTouchDown(x, y, pointer, button),
+    touchDragged: (x, y, pointer) => this.onQueueTouchDragged(x, y, pointer),
+    touchUp: (x, y, pointer, button) => this.onQueueTouchUp(x, y, pointer, button),
+  };
 
-  private readonly onPointerDown = (e: PointerEvent): void => {
+  private onQueueTouchDown(x: number, y: number, webPointer: number, button: KeyCode): boolean {
     // Java's OS text-input dialog is MODAL — no game input reaches
     // MobileInput while it is open (W15-P2, W15-R3b MED #5). The DOM bar
-    // only covers the bottom strip, so drop canvas gestures explicitly.
-    if (osInputOpen()) return;
-    const [x, y] = this.localCoords(e);
-    const scene = Core.scene;
-    // Java multiplexer: the Scene is the FIRST processor — a touch that starts
-    // on a UI element is consumed there and never reaches the GestureDetector
-    // (InputHandler.add() order, L2240-2245). Same gate via hasMouseAt.
-    if (scene !== null && scene.hasMouseAt(x, y)) {
-      this.uiPointers.add(e.pointerId);
-      return;
-    }
-    if (this.uiPointers.has(e.pointerId)) return;
+    // only covers the bottom strip, so drop the gesture here (moves/ups of
+    // an unmapped pointer are ignored below — same as the old DOM gate).
+    if (osInputOpen()) return false;
+    if (this.webToDetector.has(webPointer)) return false; // duplicate down
 
-    const index = this.acquireIndex(e.pointerId);
+    const index = this.acquireIndex(webPointer);
     this.touched.set(index, new Vec2(x, y));
-    this.touchDown(x, y, index, KeyCode.mouseLeft);
-  };
+    // GestureDetector state machine (also calls the merged
+    // MobileInput.touchDown listener slot for pointer 0/1 — see header).
+    const handled = this.touchDown(x, y, index, button);
+    // Java multiplexer THIRD leg (InputHandler itself) runs MobileInput's
+    // int-touchDown (L518) for EVERY scene-unhandled pointer; the machine
+    // above only reaches the listener for pointer ≤ 1 (GestureDetector.java
+    // L93 `if(pointer > 1) return false`), so forward fingers ≥ 2 to the raw
+    // leg explicitly.
+    if (index > 1) this.rawProcessor?.touchDown?.(x, y, index, button);
+    return handled;
+  }
 
-  private readonly onPointerMove = (e: PointerEvent): void => {
-    if (this.uiPointers.has(e.pointerId)) return;
-    const index = this.pointerIds.get(e.pointerId);
-    if (index === undefined) return;
-    const [x, y] = this.localCoords(e);
+  private onQueueTouchDragged(x: number, y: number, webPointer: number): boolean {
+    const index = this.webToDetector.get(webPointer);
+    if (index === undefined) return false;
     this.touched.get(index)?.set(x, y);
-    this.touchDragged(x, y, index);
-  };
+    return this.touchDragged(x, y, index);
+  }
 
-  private readonly onPointerUp = (e: PointerEvent): void => {
-    if (this.uiPointers.delete(e.pointerId)) return;
-    const index = this.pointerIds.get(e.pointerId);
-    if (index === undefined) return;
-    const [x, y] = this.localCoords(e);
+  private onQueueTouchUp(x: number, y: number, webPointer: number, button: KeyCode): boolean {
+    const index = this.webToDetector.get(webPointer);
+    if (index === undefined) return false;
+    this.webToDetector.delete(webPointer);
     this.touched.delete(index);
-    this.pointerIds.delete(e.pointerId);
     // Multiplexer order [Scene, detector, InputHandler] — the Scene leg ran in
     // WebInput; the detector state machine next, and when it did not consume
     // the event (its touchUp returns false when a long press fired,
     // GestureDetector.java L205-206, and for pointer > 1, L174) the RAW
     // InputProcessor leg runs (InputHandler.add, InputHandler.java L2243;
     // MobileInput.touchUp, MobileInput.java L558-603). W16-A1 R9-1.
-    const handled = this.touchUp(x, y, index, KeyCode.mouseLeft);
-    if (!handled) this.rawProcessor?.touchUp(x, y, index, KeyCode.mouseLeft);
-  };
-
-  private readonly onPointerCancel = (e: PointerEvent): void => {
-    // a cancelled pointer releases like touchUp (arc: touchUp on cancel)
-    this.onPointerUp(e);
-  };
+    const handled = this.touchUp(x, y, index, button);
+    if (!handled) this.rawProcessor?.touchUp(x, y, index, button);
+    return handled;
+  }
 
   private readonly onBlur = (): void => {
     // Web-only robustness: a gesture interrupted by window blur may never see
-    // pointerup/pointercancel — release the raw processor for every touched
-    // pointer so MobileInput state (lineMode/selecting/down) cannot stick
-    // (Java: SDL always delivers the final touchUp before the app loses
-    // focus; the browser does not guarantee it).
+    // the queued touchUp (WebInput.resetState clears its queue on blur) —
+    // release the raw processor for every touched pointer so MobileInput
+    // state (lineMode/selecting/down) cannot stick (Java: SDL always delivers
+    // the final touchUp before the app loses focus; the browser does not).
     const entries = [...this.touched.entries()];
     this.reset();
     for (const [index, pos] of entries) {
@@ -626,17 +621,17 @@ export class GestureDetector {
     }
   };
 
-  /** DOM pointerId → the LOWEST free detector index (SDL reuses freed touch
-   *  indices; a finger swap after a lift must re-enter at 0/1 or the
+  /** WebInput pointer index → the LOWEST free detector index (SDL reuses freed
+   *  touch indices; a finger swap after a lift must re-enter at 0/1 or the
    *  two-pointer gesture machine would never see it again — pointer > 1 is
    *  ignored, GestureDetector.java L93/L133/L174). */
-  private acquireIndex(pointerId: number): number {
-    let index = this.pointerIds.get(pointerId);
+  private acquireIndex(webPointer: number): number {
+    let index = this.webToDetector.get(webPointer);
     if (index === undefined) {
       index = 0;
-      const used = new Set(this.pointerIds.values());
+      const used = new Set(this.webToDetector.values());
       while (used.has(index)) index++;
-      this.pointerIds.set(pointerId, index);
+      this.webToDetector.set(webPointer, index);
     }
     return index;
   }
