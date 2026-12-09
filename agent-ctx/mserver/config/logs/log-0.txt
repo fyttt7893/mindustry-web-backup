@@ -690,3 +690,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 17:14:30] [I]   Players: 1
 [12-09-2026 17:14:30] [I]     [P] Player / wwo/tUT27QQAAAAAUfJ7Xw==
 [12-09-2026 17:14:42] [I] Player has disconnected. [wwo/tUT27QQAAAAAUfJ7Xw==] (closed)
+[12-09-2026 17:23:06] [I] Game over! Reached wave 3 with 0 players online on map Domain.
+[12-09-2026 17:23:06] [I] Selected next map to be Debris Field.
