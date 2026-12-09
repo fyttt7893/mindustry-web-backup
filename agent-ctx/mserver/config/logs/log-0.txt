@@ -637,3 +637,11 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 08:59:02] [I] Selected next map to be Fork.
 [12-09-2026 09:05:22] [I] Game over! Reached wave 3 with 0 players online on map Fork.
 [12-09-2026 09:05:22] [I] Selected next map to be Maze.
+[12-09-2026 16:00:58] [I] Server loaded. Type 'help' for help.
+[12-09-2026 16:00:58] [I] Found 1 command-line arguments to parse.
+[12-09-2026 16:00:58] [E] Invalid command argument sent: 'nogui': unknownCommand
+[12-09-2026 16:00:58] [E] Argument usage: <command-1> <command1-args...>,<command-2> <command-2-args2...>
+[12-09-2026 16:01:18] [I] Randomized next map to be Debris Field.
+[12-09-2026 16:01:18] [I] Loading map...
+[12-09-2026 16:01:19] [I] Map loaded.
+[12-09-2026 16:01:19] [I] Opened a server on port 6567.
