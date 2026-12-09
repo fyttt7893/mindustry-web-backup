@@ -5,6 +5,9 @@
 LOG=/home/z/my-project/agent-ctx/backup.log
 cd /home/z/my-project || exit 1
 
+# 心跳：每轮运行即 touch，供 watchdog 检测备份循环存活（W19-OPS2）
+touch /home/z/my-project/agent-ctx/backup.heartbeat
+
 ts() { date '+%m-%d %H:%M:%S'; }
 
 # 1. 若有其它 git 操作持锁则跳过本轮（下分钟再试）
