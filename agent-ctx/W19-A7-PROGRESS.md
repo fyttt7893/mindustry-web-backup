@@ -101,3 +101,10 @@
   launcher 改动）：让 BootRefs 值与类型/调用点一致——保留命名空间而非解构实例：
   renderer: `const rendererMod = await import(...)` + `rendererMod.renderer.initGL/resize`，
   `return { renderer: rendererMod, ... }`；maps 同型。调用点 L542/562/587/589 不动。
+
+- 17:10 紧急修复已落盘并自动上云（bf25227，launcher.ts +19/-6）。tsc（check config）+ lint 干净。
+- 17:09-17:13 **基础设施事件**：dev server :3000 死亡（next-server 进程消失，gateway 502，
+  audio 资产 502 Bad Gateway；死因不明——疑某 agent 大编辑触发重编译 OOM 或线程耗尽，
+  内存现已正常 2.2G free）。照 W18-A5 先例由我重启：`nohup bun run dev`，200 OK 恢复。
+  未动 .next（未出现 500/EAGAIN，无中毒迹象）。
+- 17:14 重载页面重新验证修复后 boot（reload 时机撞上 502 窗口，需重载一次）。
