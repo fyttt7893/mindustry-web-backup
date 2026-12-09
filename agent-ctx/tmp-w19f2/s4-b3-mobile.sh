@@ -9,10 +9,10 @@ IB() { probe '(() => { const g=window.__game; if(!g) return "dead"; let out=[];
     (el.children||[]).forEach(walk); };
   walk(g.scene.root); return out.slice(0,40).join(" "); })()'; }
 
-echo "[1] device iPhone 14 + boot"
+echo "[1] device iPhone 14 + boot (?device=mobile forces mobile mode at module load)"
 $A set device "iPhone 14" >/dev/null 2>&1
 sleep 1
-$A open http://localhost:3000/ >/dev/null 2>&1
+$A open "http://localhost:3000/?device=mobile" >/dev/null 2>&1
 S=none
 for i in $(seq 1 25); do sleep 2; S=$(state); [ "$S" = '"MENU"' ] && break; done
 echo "  state=$S"
@@ -101,9 +101,33 @@ if [ -n "$FIRSTC" ] && [ "$FIRSTC" != "" ]; then
     BX=$(echo "$FIRSTB" | cut -d, -f1); BY=$(echo "$FIRSTB" | cut -d, -f2)
     probeClick $BX $BY; sleep 1.0
     shot 27-mobile-buildpreview
-    # #36: swipe to change rotation/position — screenshot before/after
-    $A mouse move 300 300 >/dev/null 2>&1; sleep 0.4
+    # tap world to place a plan -> mobile preview stage (confirm/cancel UI)
+    probeClick 250 300; sleep 1.2
     shot 28-mobile-preview-stage
+    # preview-stage buttons (bottom area ImageButtons/Buttons)
+    PB2=$(probe '(() => { const g=window.__game; const W=g.Core.graphics.width, H=g.Core.graphics.height;
+      let out=[];
+      const walk=(el)=>{ let vis=true,p=el; while(p){ if(p.visible===false){vis=false;break;} p=p.parent; }
+        if(vis && el.constructor && /Button/.test(el.constructor.name)){
+          const c=el.localToStageCoordinates({x:el.width/2,y:el.height/2});
+          if(c.y>H-160) out.push(Math.round(c.x)+","+Math.round(c.y)); }
+        (el.children||[]).forEach(walk); };
+      walk(g.scene.root); return out.slice(0,12).join(" "); })()')
+    echo "  preview-btns=$PB2"
+    # #36 swipe: shift preview position — mouse drag on world
+    $A mouse move 250 300 >/dev/null 2>&1; sleep 0.3
+    $A mouse down left >/dev/null 2>&1; sleep 0.2
+    $A mouse move 320 340 >/dev/null 2>&1; sleep 0.4
+    shot 29-mobile-swipe-mid
+    $A mouse up left >/dev/null 2>&1; sleep 0.6
+    shot 29-mobile-swipe-after
+    # cancel the placement (tap first preview button — typically checkmark/cancel pair)
+    FIRSTP=$(echo "$PB2" | awk '{print $1}')
+    if [ -n "$FIRSTP" ] && [ "$FIRSTP" != "" ]; then
+      PX2=$(echo "$FIRSTP" | cut -d, -f1); PY2=$(echo "$FIRSTP" | cut -d, -f2)
+      probeClick $PX2 $PY2; sleep 0.8
+      shot 30-mobile-preview-cancel
+    fi
   fi
 fi
 echo DONE-S4

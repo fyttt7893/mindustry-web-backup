@@ -51,27 +51,34 @@ sleep 3
 probe '(() => { const g=window.__game; g.state.rules.infiniteResources=true; return "sandbox-ok"; })()'
 shot 13-onset-ingame
 
-echo "[4] A2-#11/#29: item-source + duct row parallel to it (setBlock)"
+echo "[4] A2-#11/#29: item-source + duct rows + duct-router (setBlock)"
 A2BUILD=$(probe '(() => { const g=window.__game;
   const c=g.content, w=g.world, team=g.state.rules.defaultTeam;
   const t=team.core(); if(!t) return "NO-CORE";
   const cx=Math.round(t.x/8), cy=Math.round(t.y/8);
   const src=c.getByName(1, "item-source"); const duct=c.getByName(1, "duct");
+  const router=c.getByName(1, "duct-router");
   if(!src||!duct) return "NO-BLOCK";
-  // find clear area: 4x3 starting region
   let spot=null;
   const clearArea=(x,y,W,H)=>{ for(let dx=0;dx<W;dx++)for(let dy=0;dy<H;dy++){const tl=w.tile(x+dx,y+dy);
     if(!tl) return false; const bl=tl.block(); if(!bl||bl.name!=="air") return false; if(tl.solid()) return false;} return true; };
   for(let rad=3;rad<18&&!spot;rad++){ for(let dx=-rad;dx<=rad&&!spot;dx++)for(let dy=-rad;dy<=rad&&!spot;dy++){
-    const x=cx+dx,y=cy+dy; if(clearArea(x,y,6,4)) spot=[x,y]; } }
+    const x=cx+dx,y=cy+dy; if(clearArea(x,y,7,5)) spot=[x,y]; } }
   if(!spot) return "NO-SPOT";
   const [bx,by]=spot;
-  // item-source at (bx,by) 1x1; ducts row PARALLEL below it: (bx-1..bx+3, by+2) facing right
+  // item-source at (bx,by); duct row directly adjacent (south) starting under it
   w.tile(bx,by).setBlock(src, team, 0);
-  for(let i=-1;i<=3;i++) w.tile(bx+i, by+2).setBlock(duct, team, 0);
-  // second duct row directly adjacent (by+1) for blend variety
-  for(let i=0;i<=3;i++) w.tile(bx+i, by+1).setBlock(duct, team, 0);
-  return JSON.stringify({src:[bx,by], rowA:[bx-1,by+2], rowB:[bx,by+1]}); })()')
+  for(let i=0;i<=4;i++) w.tile(bx+i, by+1).setBlock(duct, team, 0);
+  // duct-router at the east end of the row (bx+5, by+1) — #11: first duct next to router blend
+  if(router) w.tile(bx+5, by+1).setBlock(router, team, 0);
+  // parallel row two tiles south (no adjacency — pure straight ducts)
+  for(let i=0;i<=4;i++) w.tile(bx+i, by+3).setBlock(duct, team, 0);
+  // configure item-source with copper (#29 state 2: configured)
+  let cfg="no-api";
+  try { const bd=w.tile(bx,by).build; const copper=c.getByName(0, "copper");
+    if(bd && copper){ if(typeof bd.configure==="function"){ bd.configure(copper); cfg="configure()"; }
+      else if("config" in bd){ bd.config=copper; cfg="config="; } } } catch(e){ cfg="err:"+e.message; }
+  return JSON.stringify({src:[bx,by], rowA:[bx,by+1], router:[bx+5,by+1], rowB:[bx,by+3], cfg:cfg}); })()')
 echo "  a2build=$A2BUILD"
 sleep 2.5
 
