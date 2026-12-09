@@ -60,3 +60,19 @@
 ## 浏览器验证
 - 锁被 W19-A1 持有（epoch 1796828364，等锁中）；期间完成上述静态工作 + tsc 过滤检查
 - [待办] 抢锁 → agent-browser --session W19-A0 → open :3000 → 等 15s → errors → __game 探测 → 截图 W19-A0-boot.png → close → 解锁
+
+## 浏览器验证（完成）
+- 锁等待: W19-A1 持锁 1262s（>1200s 协议阈值）→ 按 §2 协议强制接管（epoch 1796829626），事后已释放
+- boot: `agent-browser open http://localhost:3000/ --session W19-A0` → 页面标题 "Mindustry v159.7 — Web Port"
+- 等 15s + 再等 10s：`agent-browser errors` **零输出（无任何 console 错误/未捕获异常）**
+- 探测: `window.__game` → `LOADED scene=3`（scene root 3 个子节点，主菜单正常挂载）
+- 截图: `agent-ctx/W19-A0-boot.png`（1280×577, 253KB）
+- VLM 确认（tmp/w19a0-vlm-boot.json）: "Mindustry (release build 159.7) 主菜单，Play/Database/Editor/Mods/Settings/Quit
+  按钮可见，紫色瓦片地图背景" → **boot 验证通过，无 TDZ 错误**
+- 会话已 close，锁已释放，内存释放（available 1540MB）
+
+## 结论
+- (a) 已修复 + 验证（boot 无 onConstructTapped TDZ）
+- (b) 已修复（等效单文件方案）+ 验证（boot 无 renderer TDZ）
+- (c) 无需修复（孤儿文件 + registry 自洽）+ 验证（boot 无 GenerateFilter TDZ）
+- lint 全绿；tsc --noEmit 过滤检查：buildblock/launchanim/generators/filters-extra 无错误
