@@ -60,7 +60,7 @@ import { mapFallback, modContentNameMap } from '@/game/mindustry/io/saveio';
 import type { Block } from '@/game/mindustry/world/block';
 import { generateSpawns, setGeneratedSpawns } from '@/game/mindustry/game/waves';
 import { Liquids } from '@/game/mindustry/content/liquids';
-import { GenRand, GenerateFilter, GenerateInput, hasSurface, type FilterFieldType } from '@/game/mindustry/gen/generate-filter';
+import { GenRand, GenerateFilter, GenerateInput, hasSurface } from '@/game/mindustry/gen/generate-filter';
 // W19-C1/R11: the 8 remaining map filters (filters-extra.ts) wired into
 // FILTER_REGISTRY below. Base classes now live in generate-filter.ts (its own
 // Java file, GenerateFilter.java) so this import direction creates NO cycle —

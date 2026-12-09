@@ -204,7 +204,7 @@ export class MedianFilter extends GenerateFilter {
   private static blocks: number[] = [];
   private static floors: number[] = [];
 
-  override fieldSpec(): Record<string, 'number' | 'int' | 'bool' | 'block'> {
+  override fieldSpec(): Record<string, FilterFieldType> {
     return { seed: 'int', radius: 'number', percentile: 'number' };
   }
 
@@ -253,7 +253,7 @@ export class OreMedianFilter extends GenerateFilter {
 
   private static blocks: number[] = [];
 
-  override fieldSpec(): Record<string, 'number' | 'int' | 'bool' | 'block'> {
+  override fieldSpec(): Record<string, FilterFieldType> {
     return { seed: 'int', radius: 'number', percentile: 'number' };
   }
 
@@ -312,9 +312,8 @@ export class RandomItemFilter extends GenerateFilter {
   drops: ItemStack[] = [];
   chance = 0.3;
 
-  override fieldSpec(): Record<string, 'number' | 'int' | 'bool' | 'block'> {
-    // 'itemstacks' needs reader support (cross-task note in the header)
-    return { seed: 'int', chance: 'number', drops: 'number' as 'int' } as Record<string, 'number' | 'int' | 'bool' | 'block'>;
+  override fieldSpec(): Record<string, FilterFieldType> {
+    return { seed: 'int', chance: 'number', drops: 'itemstacks' };
   }
 
   /** Java isPost() (L32-34) — true. */
@@ -348,7 +347,7 @@ export class SpawnPathFilter extends GenerateFilter {
   radius = 3;
   block: Block = airBlock();
 
-  override fieldSpec(): Record<string, 'number' | 'int' | 'bool' | 'block'> {
+  override fieldSpec(): Record<string, FilterFieldType> {
     return { seed: 'int', radius: 'int', block: 'block' };
   }
 
@@ -418,7 +417,7 @@ export class TerrainFilter extends GenerateFilter {
   floor: Block = airBlock();
   block: Block = Blocks.stoneWall;
 
-  override fieldSpec(): Record<string, 'number' | 'int' | 'bool' | 'block'> {
+  override fieldSpec(): Record<string, FilterFieldType> {
     return {
       seed: 'int', scl: 'number', threshold: 'number', octaves: 'number', falloff: 'number',
       magnitude: 'number', circleScl: 'number', tilt: 'number', floor: 'block', block: 'block',
@@ -461,9 +460,8 @@ export class LogicFilter extends GenerateFilter {
   code: string | null = null;
   loop = false;
 
-  override fieldSpec(): Record<string, 'number' | 'int' | 'bool' | 'block'> {
-    // 'string' needs reader support for `code` (cross-task note in header)
-    return { seed: 'int', loop: 'bool', code: 'number' as 'int' } as Record<string, 'number' | 'int' | 'bool' | 'block'>;
+  override fieldSpec(): Record<string, FilterFieldType> {
+    return { seed: 'int', loop: 'bool', code: 'string' };
   }
 
   /** Java LogicFilter.apply(Tiles, GenerateInput) (L37-45) — isPost. */
