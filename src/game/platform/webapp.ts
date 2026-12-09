@@ -48,7 +48,20 @@ export class WebApplication implements Application {
       } catch (e) {
         Log.err('app', `listener init failed: ${e instanceof Error ? e.stack ?? e.message : e}`);
       }
-      this.applyResize();
+      // W19-B3: guard the FIRST resize — an exception here (e.g. a listener
+      // whose resize path derefs a not-yet-wired ref) must not kill the loop
+      // before `running` is set: an unhandled rejection in this async fn left
+      // the app permanently frozen with a black/garbled canvas and NO console
+      // surfacing beyond one page error (observed live: the game froze at
+      // boot with every scene element stuck at 0,0). Java runs resize() from
+      // inside the main loop, where a throw is at least VISIBLE; the port's
+      // render loop instead swallows per-callback errors (blockrenderer.ts
+      // L210 convention), so the first-resize path gets the same treatment.
+      try {
+        this.applyResize();
+      } catch (e) {
+        Log.err('app', `first resize failed: ${e instanceof Error ? e.stack ?? e.message : e}`);
+      }
       this.running = true;
       this.lastFrameTime = performance.now();
       this.rafId = requestAnimationFrame(this.frame);
