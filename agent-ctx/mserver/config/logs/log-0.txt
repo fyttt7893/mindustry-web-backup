@@ -786,3 +786,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 23:18:06] [I] Selected next map to be Triad.
 [12-09-2026 23:25:43] [I] Game over! Reached wave 2 with 0 players online on map Triad.
 [12-09-2026 23:25:43] [I] Selected next map to be Molten Lake.
+[12-09-2026 23:31:40] [I] Game over! Reached wave 2 with 0 players online on map Molten Lake.
+[12-09-2026 23:31:40] [I] Selected next map to be Maze.
