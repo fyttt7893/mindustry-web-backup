@@ -76,3 +76,28 @@
   → 新假说 H1：页面在菜单态就会渐进卡死（软件 GL 渲染路径泄漏/慢化），join 只是让它更快显现；
     H2：join 后世界渲染特定路径爆炸（W18 R4 昨天的冻结是 post-join）。
     两者都需 live 数据：fresh 页面 + 探针（独立 rAF 计数/game fps/heap/错误收集/时间线）。
+
+## ★ 层 3 根因确认（17:20，live stack + git 双证）
+
+- 17:12 fresh 页面（gateway :81）完整 join 127.0.0.1:6567 成功：arcnet 握手 → world stream →
+  loadWorldFromZlib → state=playing（1）→ **但每帧 render 抛**：
+  `TypeError: Cannot read properties of undefined (reading 'draw')`
+  stack: `Object.render (src_game chunk:24214:40) ← frame (chunk:434:32)`
+  ← chunk L24214 = launcher.ts L562 `refs.renderer.renderer.draw()`；L434 = webapp.ts frame L111。
+- **根因 = W19-A10 今天的 boot 动态 import 重构（commit ae7a5b5 15:55）破坏了 refs 链**：
+  - 旧版（ae7a5b5~1）：静态 `import { renderer } from graphics/renderer`（L53），调用点直接
+    `renderer.resize/draw`（L482/L502）——一直正确。
+  - 新版：`const { renderer } = await import(...)` 解构出**实例**存入 BootRefs.renderer，
+    但 BootRefs 类型声明（L182）和全部调用点（L542/562/587）仍是**模块命名空间**风格
+    `refs.renderer.renderer` → 实例上无 `renderer` 属性 → undefined.draw 每帧抛。
+  - 同型第二处：maps（L359 解构实例、L589 `refs.maps.maps`）→ __game.maps=undefined
+    （live 实测 __game.renderer/__game.maps 均 undefined，__game.research 正常——research
+    用的是命名空间模式，是对的）。
+  - 影响面：**所有 playing 态渲染**（单机+联机都坏），不只是 MP——今天基线上的全局回归。
+    W18-A5 R4 昨天的 post-join 冻结与此无关（该 bug 今天 15:55 才引入）。
+  - 菜单不炸的原因：L561 `if (!state.isMenu)` 才调 draw → menu 态跳过 → 菜单/HUD 正常，
+    一进世界（含单机）即每帧抛 → canvas 永不重绘 = "in-world 渲染死"。
+- 修复（紧急、非我所有权文件、照 W19-A0/上轮 unit.ts 先例，A10 空闲 74+ 分钟、工作树无未提交
+  launcher 改动）：让 BootRefs 值与类型/调用点一致——保留命名空间而非解构实例：
+  renderer: `const rendererMod = await import(...)` + `rendererMod.renderer.initGL/resize`，
+  `return { renderer: rendererMod, ... }`；maps 同型。调用点 L542/562/587/589 不动。

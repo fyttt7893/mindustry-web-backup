@@ -2057,6 +2057,20 @@ const FILTER_REGISTRY: Map<string, new () => GenerateFilter> = (() => {
     ['mirror', MirrorFilter],
     ['coreSpawn', CoreSpawnFilter],
     ['enemySpawn', EnemySpawnFilter],
+    // W19-C1/R11 — the 8 remaining filters (filters-extra.ts). Short tags:
+    // JsonIO.java L350-354 registers Strings.camelize(simpleName
+    // .replace("Filter","")) for every class in Maps.allFilterTypes
+    // (Maps.java L32-37) — these 7 are in that list. RandomItemFilter is NOT
+    // in allFilterTypes (no short tag in Java; only the FQCN below resolves
+    // there) — 'randomItem' is accepted here as a lenient extra.
+    ['blend', BlendFilter],
+    ['distort', DistortFilter],
+    ['logic', LogicFilter],
+    ['median', MedianFilter],
+    ['oreMedian', OreMedianFilter],
+    ['randomItem', RandomItemFilter],
+    ['spawnPath', SpawnPathFilter],
+    ['terrain', TerrainFilter],
     ['mindustry.maps.filters.ScatterFilter', ScatterFilter],
     ['mindustry.maps.filters.OreFilter', OreFilter],
     ['mindustry.maps.filters.NoiseFilter', NoiseFilter],
@@ -2065,6 +2079,16 @@ const FILTER_REGISTRY: Map<string, new () => GenerateFilter> = (() => {
     ['mindustry.maps.filters.MirrorFilter', MirrorFilter],
     ['mindustry.maps.filters.CoreSpawnFilter', CoreSpawnFilter],
     ['mindustry.maps.filters.EnemySpawnFilter', EnemySpawnFilter],
+    // FQCN aliases (arc Json falls back to Class.forName for unknown tags;
+    // readFilterObject strips the pre-v7 "io.anuke." prefix above).
+    ['mindustry.maps.filters.BlendFilter', BlendFilter],
+    ['mindustry.maps.filters.DistortFilter', DistortFilter],
+    ['mindustry.maps.filters.LogicFilter', LogicFilter],
+    ['mindustry.maps.filters.MedianFilter', MedianFilter],
+    ['mindustry.maps.filters.OreMedianFilter', OreMedianFilter],
+    ['mindustry.maps.filters.RandomItemFilter', RandomItemFilter],
+    ['mindustry.maps.filters.SpawnPathFilter', SpawnPathFilter],
+    ['mindustry.maps.filters.TerrainFilter', TerrainFilter],
   ];
   return new Map(entries);
 })();
@@ -2183,6 +2207,15 @@ export function parseLenientJson(text: string): LenientJson {
   return result;
 }
 
+/** Java JsonIO Item serializer (JsonIO.java L177-190): by name, null → copper fallback. */
+function filterItem(name: LenientJson): Item {
+  if (typeof name !== 'string' && typeof name !== 'number') {
+    return content.getByName<Item>(ContentType.item, 'copper')!;
+  }
+  const item = content.getByName<Item>(ContentType.item, String(name));
+  return item ?? content.getByName<Item>(ContentType.item, 'copper')!;
+}
+
 /** Reads one filter object from parsed genfilters JSON (arc Json readFields). */
 function readFilterObject(data: { [key: string]: LenientJson }): GenerateFilter {
   const cls = data['class'];
@@ -2218,6 +2251,29 @@ function readFilterObject(data: { [key: string]: LenientJson }): GenerateFilter 
           throw new Error(`filter "${name}": bad block value for "${field}"`);
         }
         (filter as unknown as Record<string, Block>)[field] = filterBlock(String(value));
+        break;
+      case 'string':
+        // W19-C1/R11: LogicFilter.code — a plain String field (arc Json
+        // readFields; quoted or bare token per parseLenientJson).
+        (filter as unknown as Record<string, string | null>)[field] =
+          value == null ? null : String(value);
+        break;
+      case 'itemstacks':
+        // W19-C1/R11: RandomItemFilter.drops — ItemStack[] via the JsonIO
+        // serializer (JsonIO.java L259-272): [{item:"copper", amount:N}, ...].
+        if (!Array.isArray(value)) {
+          throw new Error(`filter "${name}": bad item stack list for "${field}"`);
+        }
+        (filter as unknown as Record<string, ItemStack[]>)[field] = value.map((entry) => {
+          if (typeof entry !== 'object' || entry == null || Array.isArray(entry)) {
+            throw new Error(`filter "${name}": bad item stack entry for "${field}"`);
+          }
+          const amount = entry['amount'];
+          return new ItemStack(
+            filterItem(entry['item'] ?? 'copper'),
+            typeof amount === 'number' ? amount : parseInt(String(amount ?? '0'), 10) || 0,
+          );
+        });
         break;
     }
   }

@@ -337,10 +337,19 @@ async function runBootTasks(
   // contentinit — renderer shaders. W19-A10: dynamic import (the renderer
   // module brings the g3d/shader stack); the ref is returned for the
   // main-loop listener.
+  // W19-A7 emergency fix: keep the module NAMESPACE in BootRefs (the type at
+  // `interface BootRefs` and every call site — refs.renderer.renderer.* at
+  // L542/562/587 — read it namespace-style). Destructuring the instance here
+  // (W19-A10's `const { renderer }`) made refs.renderer the INSTANCE, so
+  // refs.renderer.renderer was undefined and listener.render() threw
+  // "Cannot read properties of undefined (reading 'draw')" EVERY frame in
+  // the playing state — no world ever rendered (MP join and singleplayer
+  // alike; verified live 17:12 via stack: chunk L24214 = this file's
+  // refs.renderer.renderer.draw()).
   assets.current = 'contentinit';
-  const { renderer } = await import('../mindustry/graphics/renderer');
-  renderer.initGL(gl);
-  renderer.resize(graphics.width, graphics.height);
+  const rendererMod = await import('../mindustry/graphics/renderer');
+  rendererMod.renderer.initGL(gl);
+  rendererMod.renderer.resize(graphics.width, graphics.height);
   assets.complete('contentinit', 'ContentLoader');
 
   // baseparts
@@ -356,7 +365,11 @@ async function runBootTasks(
   // loadRun queues every map preview asset; its loader lives in this phase).
   // Robustness: the whole stage is capped by a timeout — a stalled fetch must
   // never freeze the boot splash forever (game continues with partial maps).
-  const { maps } = await import('../mindustry/maps/maps');
+  // W19-A7 emergency fix: same namespace pattern as renderer above —
+  // BootRefs.maps is typed/consumed as the module namespace (refs.maps.maps at
+  // L589), so keep `mapsMod` and only alias the instance for this boot body.
+  const mapsMod = await import('../mindustry/maps/maps');
+  const maps = mapsMod.maps;
   const before = maps.all.length;
   const total = mapFiles.length;
   let completed = 0;
@@ -394,7 +407,7 @@ async function runBootTasks(
 
   assets.current = 'system';
 
-  return { renderer, maps, research };
+  return { renderer: rendererMod, maps: mapsMod, research };
 }
 
 // ── boot singleton ───────────────────────────────────────────────────────────

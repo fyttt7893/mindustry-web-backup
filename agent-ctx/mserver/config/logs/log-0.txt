@@ -678,3 +678,6 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 17:03:08] [I] Game over! Reached wave 2 with 0 players online on map Ancient Caldera.
 [12-09-2026 17:03:08] [I] Selected next map to be Triad.
 [12-09-2026 17:06:50] [I] Player has connected. [wwo/tUT27QQAAAAAUfJ7Xw==]
+[12-09-2026 17:10:07] [I] Player has disconnected. [wwo/tUT27QQAAAAAUfJ7Xw==] (closed)
+[12-09-2026 17:10:45] [I] Game over! Reached wave 2 with 0 players online on map Triad.
+[12-09-2026 17:10:45] [I] Selected next map to be Domain.
