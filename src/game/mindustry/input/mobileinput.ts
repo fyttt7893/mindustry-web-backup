@@ -35,12 +35,12 @@
  *   touch the Scene does not handle reaches the detector exactly like Java;
  *   MobileInput's own per-event scene.hasMouseAt checks (below) stay 1:1
  *   (MobileInput.java L531/L612/L685).
- * - Pointer indices: Java mobile touches are 0,1,2… (SDL). Browsers hand out
- *   pointerIds; this detector assigns its own sequential indices (first
- *   non-UI pointer = 0, second = 1 — GestureDetector ignores pointer > 1),
- *   mirroring the WebInput "mouse = primary/0" convention so a forced
- *   ?device=mobile session driven with a mouse behaves like Java's SDL
- *   mouse→touch-0 mapping.
+ * - Pointer indices: Java mobile touches are 0,1,2… (SDL). WebInput pins the
+ *   mouse to 0 and hands touch fingers the lowest free index ≥ 1 (SDL
+ *   semantics, W19-B3/W18-B2 F1); the detector re-numbers accepted game
+ *   pointers 0-based (first game pointer = 0, second = 1 — GestureDetector
+ *   ignores pointer > 1), so a forced ?device=mobile session driven with a
+ *   mouse behaves like Java's SDL mouse→touch-0 mapping.
  * - No arc Timer: the long-press task uses setTimeout(300ms) with explicit
  *   cancel — same semantics as arc.util.Timer.schedule/cancel.
  * - payloadTarget / Payloadc branches (longPress L627-643, updateMovement
