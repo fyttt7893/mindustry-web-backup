@@ -647,3 +647,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 16:01:19] [I] Opened a server on port 6567.
 [12-09-2026 16:07:14] [I] Game over! Reached wave 2 with 0 players online on map Debris Field.
 [12-09-2026 16:07:14] [I] Selected next map to be Tendrils.
+[12-09-2026 16:13:00] [I] Game over! Reached wave 2 with 0 players online on map Tendrils.
+[12-09-2026 16:13:00] [I] Selected next map to be Fork.
