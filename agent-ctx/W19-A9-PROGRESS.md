@@ -42,3 +42,8 @@
 - Harness 1（agent-ctx/tmp/w19a9-unitcap.ts，headless bun）：12/12 PASS——content 8/16/24、size 3/4/5、register/unregister 增减、WorldLoadEvent 清零重建、默认 rules（unitCap=0,variable=true,defaultTeam=sharded）、effective cap=8、canCreate 0<8。
 - Harness 2（agent-ctx/tmp/w19a9-gzload.ts）：真实 groundZero.msav 经 MapIO/SaveIO 端到端加载（fetch shim → :3000）——61 builds、1 sharded core=core-shard(mod=8,size=3)、dataUnitCap=8、**effectiveCap=8** ✔。Java 依据：Units.java L119-125、Blocks.java L3138、Rules.java L75/L157（unitCapVariable=true/unitCap=0 默认，GZ 地图 rules 无此二键——w19a9-maprules 探针证实 4 图均无）。
 - #16 待浏览器确认 factory bar 显示（hud.ts 归 A4 只读；数据层已证正确）。
+
+## Round 7 — R3 接手（19:21）
+- 接手代理 W19-R3。A9 所有权文件 mtime 全部 ≤15:30:56（>3h 无更新），接管安全。
+- 浏览器锁 owner=W19-A5 epoch 1839s 前（>1200s）→ 稍后按协议强制接管。
+- 计划：#24/#21 静态完整性 grep → live 验证 #16 factory bar + #21 编辑器 → 巡检 7 断点 → lint → 最终报告。
