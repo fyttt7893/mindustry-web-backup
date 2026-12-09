@@ -26,3 +26,9 @@
 - Java Blocks.java L3138/3150/3163/3185/3202/3220 = 8/16/24/15/15/15；CoreBlock.java L78 ctor 默认 10。port blocks.ts L3519-3588 与 blocks-def.ts L3012(=10) 一致 ✔。
 - Java HudFragment 无独立 unit cap 显示 → 用户看到的 0 就是 UnitFactory/Reconstructor 的 bar.unitcap（hud.ts L3044-3058，A4 文件只读）。
 - 数据链疑点需浏览器 eval 验证：`sharded.data().cores.length`、`.unitCap`、`cores[0].block.unitCapModifier`、`state.rules.unitCap`、`unitCapVariable`。
+
+## Round 4 — #24 修复落地（saveSectorAtCapture 重建）
+- research.ts：新增 `saveSectorAtCapture()`（L855-879，插在 bankOnRunEnd 之后）——同 bankCurrentSectorItems 的 keys（sector-items/bestcore/wave），不 arm bankedRunKey；Java 依据 Logic.java L416-418（"save, just in case"）+ Saves.java L253-262 + SectorInfo.prepare L197-220。researchApi 导出已加（L1461）。
+- logic.ts：L58 import 增加 saveSectorAtCapture；sectorCapture 尾部 L308-315 调用 hook。
+- 其余 W18-A10 round-5 链已在基线确认：dialogs-campaign.ts isAttacked/isCaptured L348-367、updateBaseCoverage L459-465、expandTable/rebuildList L1180-1287、findLaunchCandidate L2036-2088、sectorRect L699-755；techtree.ts L695-704 frozenForest 节点 = SerpuloTechTree.java L450-455 ✔。
+- 下一步：#21 编辑器 Java 对照（MapEditorDialog.java）。
