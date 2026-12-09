@@ -29,3 +29,24 @@
 - TDZ 自查：hud.ts → power2.ts 新 import 链（power2 → state/vars/events/building/effects/bullets/
   logic/powerblocks/behavior-bridge）无任何模块 import ui/hud（grep 全仓只有 ui.ts/
   dialogs-messages.ts/inputhandler.ts import hud）——无环。heat.ts 已是 hud.ts 现有 import，扩列表安全。
+
+## Step 2 — 修复落地（18:40 UTC）
+1. **F4 (B2 移交)** — hud.ts Bar.draw L403-413: 标签 draw 从纯白改为
+   `Bar.labelColor.set(1,1,1,this.parentAlpha)`（新增 static scratch L326-328）。
+   Java Bar.java L129-132: font.setColor(1,1,1,1) → cache.addText → cache.draw(parentAlpha)。
+2. **relativeToEdge (B1 移交)** — building.ts L604-617: 边从 OTHER 的块算
+   （Edges.getFacingEdge(other.block, other.x, other.y, this.tile)），方向用
+   tile.absoluteRelativeTo（多块感知浮点变体）而非 strict Tile.relativeTo。
+   Java BuildingComp.java L547-549 + L551-553、Edges.java L57-60。旧实现对 1×1 恒 -1。
+   全仓无调用方（distribution.ts 用本地 relativeToEdgeOf）——零行为风险。
+3. **#10 残余缺口 4 个 setBars**（hud.ts displayBuildingBars）：
+   - PowerDiode.setBars（PowerDiode.java L30-34）→ back/front 输入/输出电池百分比条
+     （L2869-2881，用 power2.ts PowerDiodeBuild.sideBarFraction = Java bar(Building) L44-45）
+   - ImpactReactor.setBars（ImpactReactor.java L45-48）→ power 条替换为净输出
+     （production − consPower.usage，≥0）（L2909-2924）
+   - HeaterGenerator.setBars（HeaterGenerator.java L39-42）→ +heat（heatv/heatOutput）
+     （L2925-2933，neoplasia-reactor）
+   - VariableReactor.setBars（VariableReactor.java L54-59）→ +instability(Pal.sap #665c9f)
+     +heat(heatpercent)（L2934-2948，flux-reactor）
+   - 新 import L86-91（heat 扩列表 + power2 新边，TDZ 自查无环）；PalSap L1723-1725。
+4. lint: bun run lint 全仓 0 输出 ✓；bunx tsc --noEmit 独占文件 0 新错误 ✓。
