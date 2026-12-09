@@ -1428,6 +1428,10 @@ export const TextFieldFilter = {
 
 let hiddenInput: HTMLInputElement | null = null;
 let hiddenInputOwner: TextField | null = null;
+/** W19-A8 (#19): IME composition state of the shared hidden input. */
+let hiddenComposing = false;
+/** W19-A8 (#19): composition/select handlers attached once per hidden input. */
+let hiddenSelectSyncInstalled = false;
 
 // W17-A9 R9-20 -----------------------------------------------------------------
 // Soft-keyboard/user-activation hook. The scene processes touch events from a
@@ -1715,10 +1719,21 @@ export class TextField extends Element {
     // so there is no feedback loop with syncHiddenInput(). Skipped during
     // IME composition (the composition range is not a user selection — Java
     // guards the same state via `imeData != null`, TextField.java L916/926).
-    let composing = false;
-    input.oncompositionstart = () => { composing = true; };
-    input.oncompositionend = () => { composing = false; self.syncFromHiddenInput(); };
-    input.onselect = () => { if (!composing) self.syncFromHiddenInput(); };
+    // Owner-aware module handlers (attached once, below next to the module
+    // state) delegate to whichever field currently owns the hidden input.
+    if (!hiddenSelectSyncInstalled) {
+      hiddenSelectSyncInstalled = true;
+      hiddenInput!.addEventListener('compositionstart', () => { hiddenComposing = true; });
+      hiddenInput!.addEventListener('compositionend', () => {
+        hiddenComposing = false;
+        (hiddenInputOwner as unknown as { syncFromHiddenInput(): void } | null)?.syncFromHiddenInput();
+      });
+      hiddenInput!.addEventListener('select', () => {
+        if (!hiddenComposing) {
+          (hiddenInputOwner as unknown as { syncFromHiddenInput(): void } | null)?.syncFromHiddenInput();
+        }
+      });
+    }
     input.onblur = () => {
       if (hiddenInputOwner === self) {
         const scene = self.getScene();
@@ -1735,9 +1750,6 @@ export class TextField extends Element {
       if (hiddenInput) {
         hiddenInput.oninput = null;
         hiddenInput.onkeydown = null;
-        hiddenInput.onselect = null;
-        hiddenInput.oncompositionstart = null;
-        hiddenInput.oncompositionend = null;
         hiddenInput.onblur = null;
         hiddenInput.blur();
       }
