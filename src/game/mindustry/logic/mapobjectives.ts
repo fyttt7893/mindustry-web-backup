@@ -146,48 +146,59 @@ export function worldLabelDrawAt(
   const ints = font.usesIntegerPositions();
   font.setUseIntegerPositions(false);
   // Numbers below are obtained by the method of guessing and comparing
-  // results to regular labels (WorldLabelComp.java L103-107).
+  // results to regular labels (WorldLabelComp.java L103-107). Scl.scl(1f) is
+  // the PHYSICAL-space factor and Vars.renderer.camerascale the physical-space
+  // camera scale — the port's camera is CSS-space (= Java physical / dpr), so
+  // both are converted with dprFactor() (W19-B2 F2; mobile labels were up to
+  // 8.5× oversized: CSS Scl 0.667 vs Java 2, and the autoscale branch's
+  // camerascale was never ×dpr). Desktop: both factors are 1 (unchanged).
   const autoscale = (flags & WorldLabelFlags.autoscale) !== 0;
-  font.setScale(0.25 * fontSize / Scl.scl / (autoscale ? 0.2 * camerascale() + 0.05 : 1));
-  layout.setText(font, text);
+  font.setScale(0.25 * fontSize / javaScl() / (autoscale ? 0.2 * camerascale() * dprFactor() + 0.05 : 1));
+  try {
+    layout.setText(font, text);
 
-  const border = (flags & WorldLabelFlags.background) !== 0 ? 1 : 0;
+    const border = (flags & WorldLabelFlags.background) !== 0 ? 1 : 0;
 
-  // Java Align.isBottom/isTop/isLeft/isRight checks (align defaults center).
-  if ((align & Align.bottom) !== 0) {
-    y += layout.height + border * 1.5;
-  } else if ((align & Align.top) !== 0) {
-    y -= border * 1.5;
-  } else {
-    y += layout.height / 2;
+    // Java Align.isBottom/isTop/isLeft/isRight checks (align defaults center).
+    if ((align & Align.bottom) !== 0) {
+      y += layout.height + border * 1.5;
+    } else if ((align & Align.top) !== 0) {
+      y -= border * 1.5;
+    } else {
+      y += layout.height / 2;
+    }
+
+    if ((align & Align.left) !== 0) {
+      x += layout.width / 2 + border;
+    } else if ((align & Align.right) !== 0) {
+      x -= layout.width / 2 + border;
+    }
+
+    if ((flags & WorldLabelFlags.background) !== 0) {
+      Draw.color(0, 0, 0, 0.3);
+      Fill.rect(x, y - layout.height / 2, layout.width + 2, layout.height + 3);
+      Draw.color();
+    }
+
+    const tx = (lineAlign & Align.left) !== 0 ? -layout.width * 0.5
+      : (lineAlign & Align.right) !== 0 ? layout.width * 0.5 : 0;
+
+    // W14-A4: world-space (y-up) text draw — Font.draw here is the port's
+    // y-down UI variant and would render the label vertically mirrored
+    // (upside-down glyphs/icons + reversed line order); drawWorld is the
+    // arc-exact y-up emit (Java: one y-up Font.draw everywhere).
+    font.drawWorld(text, x + tx, y, Color.white, lineAlign, 0);
+  } finally {
+    // Restore tail (WorldLabelComp.java L128-131) — MUST run even when the
+    // lazy rasterizer throws mid-layout: Font.setScale is RELATIVE, so a
+    // leaked scale would render every later text of this font at the wrong
+    // size ("text disappears, icons stay" — W19-B2 F3; the port's render
+    // loop swallows per-callback exceptions, unlike Java).
+    Draw.reset();
+    font.setScale(1);
+    font.setUseIntegerPositions(ints);
+    Draw.z(z);
   }
-
-  if ((align & Align.left) !== 0) {
-    x += layout.width / 2 + border;
-  } else if ((align & Align.right) !== 0) {
-    x -= layout.width / 2 + border;
-  }
-
-  if ((flags & WorldLabelFlags.background) !== 0) {
-    Draw.color(0, 0, 0, 0.3);
-    Fill.rect(x, y - layout.height / 2, layout.width + 2, layout.height + 3);
-    Draw.color();
-  }
-
-  const tx = (lineAlign & Align.left) !== 0 ? -layout.width * 0.5
-    : (lineAlign & Align.right) !== 0 ? layout.width * 0.5 : 0;
-
-  // W14-A4: world-space (y-up) text draw — Font.draw here is the port's
-  // y-down UI variant and would render the label vertically mirrored
-  // (upside-down glyphs/icons + reversed line order); drawWorld is the
-  // arc-exact y-up emit (Java: one y-up Font.draw everywhere).
-  font.drawWorld(text, x + tx, y, Color.white, lineAlign, 0);
-
-  Draw.reset();
-  font.setScale(1);
-  font.setUseIntegerPositions(ints);
-
-  Draw.z(z);
 }
 
 /** Vars.renderer.camerascale — resolved through the global __game hook to
