@@ -1,19 +1,24 @@
 # W19-B3 PROGRESS
 
-- ID: W19-B3
-- 任务: #4 #32 #33 #34 #35 #36 #5(移动端布局/事件层部分)
+- ID: W19-B3（重试会话 17:00 接管；前次会话静态分析 + webapp.ts webglcontextlost 已落地并 commit）
+- 任务: #4 #32 #33 #34 #35 #36 + R4(safe insets) + R10(gesturedetector 门) + #5 移交项(F6 webglcontextlost 已落)
 - 所有权: src/game/mindustry/input/{mobileinput,gesturedetector}.ts, src/game/mindustry/ui/{mobileui,styles}.ts, src/game/arc/input/input.ts, src/game/platform/webapp.ts
-- 开始: 2025-xx-xx（见 git log）
-- 说明: 简报中所有权路径有误——实际位置为 src/game/arc/input/input.ts（无 mindustry/ 前缀）、src/game/platform/webapp.ts；gesturedetector.ts 在 mindustry/input/ 而非 arc/input/。以实际存在的文件为准。
+- 所有权外但 R4 必需（W18-A3 先例：最小增量 + 注释声明）: core.ts(GraphicsApi), platform/graphics.ts, ui.ts(load/resize 调用点)
 
-## 步骤
+## 前次会话已完成的结论（保留，避免重复劳动）
+1. 用户反馈针对的部署 = git ccddb7c（无 mobileui/mobileinput/gesturedetector/blockinv）→ #32-36 全部是旧部署缺文件的必然表现；当前树已含 §0.5 merge 的 W17/W18 修复（animScale 家族、cancelPressed 1:1、R9-35 live-read、removals 直读 animScale）。
+2. #36 轴向考证：arc 输入 Y-UP（AndroidInput L362 翻转）vs port gesturedetector Y-DOWN CSS → mobileinput.ts L927-928/L949-950 的 `shiftDeltaY -= deltaY` / `cam.position.y += deltaY` 翻转正确（W18-A1 t1 + 本会话双重确认）。
+3. mobileui.ts/mobileinput.ts/gesturedetector.ts 与 Java 逐行 1:1（本次重读全文复核）。
+4. webapp.ts webglcontextlost（B2 §5.6 F6 移交）已落地（L180-206）+ boot first-resize guard（L51-64）——git 已提交，仍在位（17:05 复核）。
 
-1. [开始] 读 W19-SHARED-BRIEF.md + W19-B2.md ✅
-2. 定位所有权文件实际路径 ✅（见上）
-3. 静态全读 6 个所有权文件 + hud.ts(只读)/blockinv.ts(无主) + W18-A1 progress ✅
-   - 关键发现: 用户反馈针对的部署 = git ccddb7c（无 mobileui/mobileinput/gesturedetector/blockinv——git ls-tree 证实），#32-36 全部是该缺失状态的必然表现；§0.5 merge 后当前树已含 W17/W18 修复（R9-35 live-read、R9-36 y 翻转、animScale 家族 b15f4d7"mobile input guards"）。
-   - **#36 轴向考证（决定性）**: arc 输入坐标是 Y-UP —— AndroidInput.java L362/383/422/445 `event.y = getHeight() - y - 1`、SdlInput.java L51 `y = getHeight() - input[3]`（全量 arc 后端树在 agent-ctx/tmp/d4-ref/arc，简报所写 /tmp/mindustry-ref 无 arc/）。故 Java pan selecting 支 `shiftDeltaY += deltaY`(y-up) ≡ 移植 `-= deltaY`(y-down CSS)——当前树 mobileinput.ts L927-928/L949-950 的翻转正确。
-   - mobileui.ts vs Java HudFragment L360-449 / MobileInput L192-268/L279-344 逐行=1:1；mobileinput.ts pan/zoom/tap/removePlan/cancelPressed=1:1。
-   - #33 分类区（PlacementFragment 网格，hud.ts=A4 文件）当前树已含 W17-A2 "torn strip" 修复 + Scl.sclx(3) spacer 阈值，1:1 Java L695-741。
-4. [修复] webapp.ts +webglcontextlost（B2 §5.6 F6 移交给 B3）✅ —— notice+1.5s reload（GL 包装缓存 program/texture ID，原地恢复不可能；无 Java 等价物，arc 原生后端直接崩）
-5. 待办: 浏览器锁（W19-A7 持有中，观察）→ 移动视口逐项验证 #4/#32/#33/#34/#35/#36 → 最终报告
+## 本会话日志（17:00 起）
+- 17:00 接管。读 W19-SHARED-BRIEF/B2/B4/A7-progress。**A7 持浏览器锁**（epoch 1796835521，16:58 起第三会话，正在定位 join 后 in-world 渲染死；其嫌疑方向含 webapp.ts rAF 链——**本会话不动 webapp.ts frame 循环**，除非 A7 移交）。
+- 17:05 全文重读 6 个所有权文件 + scene.ts(hasMouseAt/touchDown/margin) + element.ts(ClickListener) + input.ts(WebInput) + blockinv.ts + hud.ts 分类区。
+- 17:10 静态结论（对照 Java，全部带行号）：
+  - **#32 暂停按钮**：mobileui.ts L239-246(顶栏 pause)/L429-438(左下 pause-building) 与 HudFragment.java L406-420/MobileInput.java L293-297 逐行一致；ClickListener(element.ts L172-210)=arc ClickListener.java L40-85 1:1（touch 任意 pointer 均可点击，pointer===0 门只影响鼠标键过滤）→ 静态无死点，需 live 复测（重点：是否有元素遮挡 hit、disabled 条件）。
+  - **#33 分类区**：hud.ts L1893-1900 已含 W17-A2 撕裂修复（Scl.sclx(3) 阈值 + draw height-scl3，PlacementFragment.java L697-702 1:1）；blockinv.ts 全文 = BlockInventoryFragment.java 1:1（无分类区，分类区在 hud.ts）。需 live 复测。
+  - **#34/#35**：W18-A1 修复链在位（inputhandler.ts animScale + selectPlans 弹入 pass；mobileinput.ts removals animScale L407-414/L1166-1179 + cancelPressed L1404-1413；mobileui.ts live-read L156-180）。需 live 复测。
+  - **R10 gesturedetector 门**：gesturedetector.ts L548 `scene.hasMouseAt(x,y)`（hit≠null 即丢）≠ Java 语义（Scene.touchDown 返回 event.handled——落在无监听 touchable 元素上的触摸 Java 会继续传给 GestureDetector，Scene.java L282-308）。已确认 arc Scene.java L298-307 语义。候选修法见步骤 R10。
+  - **R4 safe insets**：Java UI.java L257-273 updateMargins（insets + uiEdgePadding Scl.scl + 竖/横屏分支）、loadSync L127 调用、resize L277-283 调用；arc Graphics.java L103 getSafeInsets L-R-T-B；port scene.ts L37-46 margin 字段在位且 act L143-146 已消费（root.y=marginTop 是 y-down 正确翻转；Java Scene.java L156-159 root.y=marginBottom y-up）。全仓 0 写入方 → 待重建。
+  - Java 参考注意事项：/tmp/mindustry-ref 是 sparse checkout（14%），缺 mindustry/core/**（UI.java 等）——用 `git -C /tmp/mindustry-ref show v159.7:core/src/mindustry/core/UI.java` 从 git 对象读（已导出 /tmp/W19B3-UI.java）。
+- 17:12 待办：R4 重建（core.ts + platform/graphics.ts + mobileui.ts updateSceneMargins + ui.ts 调用点）→ R10 gesturedetector 门 → 抢锁 live 验证 → 报告。
