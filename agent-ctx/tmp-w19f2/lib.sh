@@ -1,4 +1,6 @@
 # W19-F2 shared helpers (based on R3/A3 libs)
+# S1 workaround A: hbw-main (renamed chrome copy) survives `pkill -f chrome`
+export AGENT_BROWSER_EXECUTABLE_PATH=/home/z/.hbw/hbw-main
 A="agent-browser --session W19-F2"
 P=/home/z/my-project/agent-ctx/tmp-w19f2
 UIDUMP=/home/z/my-project/agent-ctx/tmp-w19a3/uidump.js
