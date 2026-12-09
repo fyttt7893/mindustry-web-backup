@@ -15,3 +15,19 @@
 ## 验证日志
 
 - [21:04] 启动：读 SHARED-BRIEF / S1-PROGRESS / R3-巡检。静态准备中。
+
+## 环境关键发现（21:26 重要）
+- **watchdog v3 的 `pkill -f chrome` 仍能杀死 hbw-main 会话**：hbw-main 本体不匹配，但其子进程 `chrome_crashpad_handler`（cmdline 含 "chrome"）被杀 → 标签页崩溃（about:blank）。21:19:15/21:21:51/21:23:56 三次 LOW-MEM(<400MB) pkill 与我方 3 次标签页死亡时间精确吻合。
+- **唯一生存条件：全程 available >400MB**。当前 next-server 1651MB + postcss 296MB + java mserver 194MB，游戏 in-world 峰值 ~600-650MB + dev server 会话期增长 ~250MB → 必触 400 线。
+- **对策**：停止一切 :3000 访问 40 分钟 → watchdog 预防性重启 dev server（释放 ~1.5GB）→ 之后 available ~2600MB，浏览器会话预算充足。dev.log mtime 是判据，curl 也会刷新它——验证期间绝不 curl :3000。
+- 21:26-22:06 静态工作窗口：VLM 分析已有截图 + 写全部剩余会话脚本 + 查 F1 inputhandler 改动。
+
+## 验证日志（续）
+
+### [1] A9-#16 单位上限（21:14-21:25，3 次会话）
+- **菜单→Play→Campaign→星球选择弹窗 全链路真实点击 OK**（s1/s1b：Play(243,114)→Campaign(473,114)→Serpulo 卡片(477,106)→OK(640,537) 均有响应；截图 W19-F2-01-menu/02-playmenu/03-campaign-first）。UI 为英文 locale（非 S1 记录的中文）。
+- 星球 3D 视图渲染期内存尖峰 → 21:19:15 LOW-MEM pkill 杀标签页（环境性，非代码 bug）。
+- **S1 probe 绕过成功**（s1c）：`UI.campaign.selectSector(GZ); playSelected()` → **成功进入 campaign groundZero**（PLAY 状态，截图 W19-F2-05-ingame-gz 168KB）。
+- **#16 数据链 live PASS**：`{sector:"serpulo-170", campaign:true, rulesUnitCap:0, variable:true, dataUnitCap:8, cores:1, firstCore:"core-shard/mod8/sz3"}` → **有效单位上限 = 0+8 = 8 ≠ 0**。W16 unitCap getter 修复在 campaign GZ 实机确认。R3 的 nolaunch 断点定性为环境问题（内存屠杀+弹窗卡片定位错误），非代码回归。
+- **工厂 bar 视觉确认未完成**：s1c/s1d 会话中 build/placeAt probe 输出空 + 页面在 ~60-90s 后被 LOW-MEM pkill 杀死（21:21:51/21:23:56）。待 dev server 重启后重做（s1e 脚本已就绪，改用 world.tile.setBlock 直放绕过研究门控）。
+- **新发现 bug（A0 域，勿动文件）**：launchanim.ts L698 `r.emoji()` — sectorResources() 返回的 Content 对象无 emoji 方法 → campaign 发射/降落 announce 的 "Resources:" 行构建抛 `TypeError: r.emoji is not a function`（Time.run task error，console 已证）。游戏不崩溃但 announce 文本缺资源行。**移交 A0/主控**。
