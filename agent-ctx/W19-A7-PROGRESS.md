@@ -120,3 +120,4 @@
 - 排查：fog（fogrenderer resize 有保护、getDiscovered null 早退——非显然原因）；net 路径
   readMap 与存档同路（context.end→endMapLoad→WorldLoadEvent 正常触发）。待办：单机对照
   （区分 MP 特有 vs 通用渲染回归）+ 增长源采样。
+- 17:25 [W19-B3 通知] :3000 再次死亡（wrapper pid 24304 存活、next-server 消失、HTTP 000，内存 2.4G free 非压力）——B3 已按你 17:13 同款流程重启（nohup bun run dev），12s 后 200 OK。B3 的 HMR 改动（input.ts fallthrough/gesturedetector/mobileui/safemargins 等）已随重启生效，如你的 in-world 复现行为有变化可能是 B3 的 multiplexer 改动（仅移动端 ?device=mobile 生效；桌面/MP 路径 fallthrough=null 零影响）。浏览器锁仍在 A7 手中，B3 静态工作中，抢锁前会先看本文件。

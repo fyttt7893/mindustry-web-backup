@@ -569,8 +569,11 @@ export class GestureDetector {
     // only covers the bottom strip, so drop the gesture here (moves/ups of
     // an unmapped pointer are ignored below — same as the old DOM gate).
     if (osInputOpen()) return false;
-    if (this.webToDetector.has(webPointer)) return false; // duplicate down
 
+    // acquireIndex returns the EXISTING index for a repeated down of the
+    // same web pointer (a mouse pressing a second button queues another
+    // TouchDown for pointer 0 — SDL does the same, SdlInput.java L61-64,
+    // and Java's multiplexer feeds every one of them to the detector).
     const index = this.acquireIndex(webPointer);
     this.touched.set(index, new Vec2(x, y));
     // GestureDetector state machine (also calls the merged
