@@ -49,4 +49,12 @@
 ### apply.ts（共享文件，按协议在此声明）:
 - duct-unloader: 补 b.config('Item')/configClear（DirectionalUnloader.java L48-55 ctor）+ drawPlanConfig 接线（L72-74）+ 移除过期 gap('duct-unloader') 行
 
+## Step 3: 静态验证
+- `bunx tsc --noEmit -p .`: distribution.ts / transport2.ts / apply.ts **0 错误**（剩余错误均为 agent-ctx 历史脚本与他人的既存文件）
+- `bun run lint`: **exit 0 全仓无错误**
+
+## Step 4: #11/#29 live repro（待浏览器锁）
+- 检查锁状态 → 抢锁 → Erekir 地图验证:
+  - #11: 物品源/输出建筑旁平行管道首个贴图（duct blendbits 视觉）
+  - #29: 物品源渲染（未配置 cross-full / 配置后染色方块 / ghost 染色 / drawSelect 图标）
 
