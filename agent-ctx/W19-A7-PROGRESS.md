@@ -121,3 +121,28 @@
   readMap 与存档同路（context.end→endMapLoad→WorldLoadEvent 正常触发）。待办：单机对照
   （区分 MP 特有 vs 通用渲染回归）+ 增长源采样。
 - 17:25 [W19-B3 通知] :3000 再次死亡（wrapper pid 24304 存活、next-server 消失、HTTP 000，内存 2.4G free 非压力）——B3 已按你 17:13 同款流程重启（nohup bun run dev），12s 后 200 OK。B3 的 HMR 改动（input.ts fallthrough/gesturedetector/mobileui/safemargins 等）已随重启生效，如你的 in-world 复现行为有变化可能是 B3 的 multiplexer 改动（仅移动端 ?device=mobile 生效；桌面/MP 路径 fallthrough=null 零影响）。浏览器锁仍在 A7 手中，B3 静态工作中，抢锁前会先看本文件。
+
+## 层 3 后续两个根因 + 修复（17:30-17:40，静态确证）
+
+- **根因 B（黑视口）**：dialogs.ts onWorldLoaded 把相机硬设到 netViewPos——而 net 世界流的
+  PlayerComp x/y 新鲜 join 时恒为 (0,0)（原版靠服务器 setPosition 包移相机；in-world sync 未移植）。
+  control.begin()（inputhandler.begin L572-580）已实现 Java Control.java L97-107 的"位置为零→回退
+  队伍核心"逻辑并正确停相机在核心，随后被 dialogs.ts L3843 踩回 (0,0)=地图角落（clamp 后大部分是
+  图外太空背景=黑）。HUD/小地图正常、世界数据正常（小地图有地形）。VLM 分析 05-inworld.png 佐证。
+- **根因 C（本地波次风暴）**：state.update()（state.ts L1873-1883，从 Logic.update 移植的波次段）
+  无 net guard，注释自认 "Java also gates this on !net.client(); the web port is singleplayer here"
+  ——MP join 存在后此假设失效：客户端本地倒数 wavetime→0 时 runWave()→waveRunner（waves.ts 模块
+  加载时绑定）本地刷整波敌人→wave++→每 waveSpacing 再刷→敌人累积（寻路/战斗/子弹/渲染）→
+  软件 GL 下 CPU 渐进饱和→页面卡死→keepAlive 停→服务器 12s 超时踢=用户"连接超时/已关闭"。
+- **修复 B**（dialogs.ts onWorldLoaded，+11/-4）：hasView 判断（viewPos 非 0 才覆盖 unit+camera），
+  零位置时保留 control.begin 的核心回退——与 Control.java L97-107 同语义。
+- **修复 C**（state.ts + net-client.ts）：
+  - state.ts：新字段 `isNetClient=false` + update() 顶部 `if (this.isNetClient) return;`
+    （Java Logic.java 波次整段 gate on !net.active()）。纯字段、无反向 import（避免
+    state↔net-client 循环——net-client 本就 import state）。
+  - net-client.ts：onWorldStreamComplete 里 state.set(playing) 后 `state.isNetClient = true`；
+    closeActiveJoin() 里 `state.isNetClient = false`（cancel/fail/kick/disconnect 单一收口）。
+    单机行为不变（默认 false）。
+- tsc（check config）+ lint 全干净。三个修复均已随 auto-backup 上云。
+- 待办：dev server OOM 循环存活窗口内做最终 live 复测（相机在核心、世界可见、
+  state.enemies 恒 0、fps 稳定、无卡死）。
