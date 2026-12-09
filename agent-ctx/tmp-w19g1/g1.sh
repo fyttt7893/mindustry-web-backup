@@ -102,10 +102,49 @@ if echo "$P2" | rg -q '"oreScreen"'; then
   fi
   shot 05-mining
 
-  echo "[4b] pickBlock conveyor + click spot -> build"
-  PK=$(probe '(() => { const g=window.__game; const conv=g.content.getByName(1,"conveyor");
-    g.control.pickBlock(conv); return JSON.stringify({placing:g.control.isPlacing(), block:g.control.selectedBlock()?g.control.selectedBlock().name:null}); })()')
-  echo "  pick=$PK"
+  echo "[4b] REAL UI flow: click category-distribution btn -> click block-conveyor btn"
+  UIBTN=$(probe '(() => { const g=window.__game; const s=g.scene;
+    const cat=s.find("category-distribution"); if(!cat) return "NO-CAT-BTN";
+    const p={x:cat.width/2,y:cat.height/2}; cat.localToStageCoordinates(p);
+    return JSON.stringify([Math.round(p.x),Math.round(p.y)]); })()')
+  echo "  category-btn@$UIBTN"
+  if echo "$UIBTN" | rg -q '^\['; then
+    CX=$(echo "$UIBTN" | python3 -c "import json,sys; print(json.loads(sys.stdin.read().strip())[0])")
+    CY=$(echo "$UIBTN" | python3 -c "import json,sys; print(json.loads(sys.stdin.read().strip())[1])")
+    CT=$(probe "(() => { const c=document.querySelector('canvas');
+      const fire=(t,x,y,extra)=>c.dispatchEvent(new PointerEvent(t,Object.assign({bubbles:true,cancelable:true,clientX:x,clientY:y,button:0,buttons:1,pointerId:1,pointerType:'mouse',isPrimary:true},extra||{})));
+      fire('pointermove',$CX,$CY,{buttons:0}); fire('pointerdown',$CX,$CY); fire('pointerup',$CX,$CY,{buttons:0}); return 'cat-clicked'; })()")
+    echo "  cat-click=$CT"
+    sleep 0.8
+    BLKBTN=$(probe '(() => { const g=window.__game; const s=g.scene;
+      const b=s.find("block-conveyor"); if(!b) return "NO-BLOCK-BTN";
+      const p={x:b.width/2,y:b.height/2}; b.localToStageCoordinates(p);
+      return JSON.stringify([Math.round(p.x),Math.round(p.y)]); })()')
+    echo "  block-btn@$BLKBTN"
+    if echo "$BLKBTN" | rg -q '^\['; then
+      BX=$(echo "$BLKBTN" | python3 -c "import json,sys; print(json.loads(sys.stdin.read().strip())[0])")
+      BY=$(echo "$BLKBTN" | python3 -c "import json,sys; print(json.loads(sys.stdin.read().strip())[1])")
+      BT=$(probe "(() => { const c=document.querySelector('canvas');
+        const fire=(t,x,y,extra)=>c.dispatchEvent(new PointerEvent(t,Object.assign({bubbles:true,cancelable:true,clientX:x,clientY:y,button:0,buttons:1,pointerId:1,pointerType:'mouse',isPrimary:true},extra||{})));
+        fire('pointermove',$BX,$BY,{buttons:0}); fire('pointerdown',$BX,$BY); fire('pointerup',$BX,$BY,{buttons:0}); return 'blk-clicked'; })()")
+      echo "  blk-click=$BT"
+      sleep 0.8
+      PK=$(probe '(() => { const g=window.__game;
+        return JSON.stringify({placing:g.control.isPlacing(), block:g.control.selectedBlock()?g.control.selectedBlock().name:null}); })()')
+      echo "  after-menu=$PK (REAL-UI)"
+      shot 05b-menu-picked
+    else
+      echo "  BLOCK-BTN-MISS — API fallback pickBlock"
+      PF=$(probe '(() => { const g=window.__game; const conv=g.content.getByName(1,"conveyor");
+        g.control.pickBlock(conv); return JSON.stringify({placing:g.control.isPlacing()}); })()')
+      echo "  api-pick=$PF"
+    fi
+  else
+    echo "  CAT-BTN-MISS — API fallback pickBlock"
+    PF=$(probe '(() => { const g=window.__game; const conv=g.content.getByName(1,"conveyor");
+      g.control.pickBlock(conv); return JSON.stringify({placing:g.control.isPlacing()}); })()')
+    echo "  api-pick=$PF"
+  fi
   sleep 0.3
   PLACE=$(probe "(() => { const c=document.querySelector('canvas');
     const fire=(t,x,y,extra)=>c.dispatchEvent(new PointerEvent(t,Object.assign({bubbles:true,cancelable:true,clientX:x,clientY:y,button:0,buttons:1,pointerId:1,pointerType:'mouse',isPrimary:true},extra||{})));
@@ -131,6 +170,11 @@ if echo "$P2" | rg -q '"oreScreen"'; then
 else
   echo "  GEO-FAIL (no ore near unit) — using unit-adjacent mining fallback"
 fi
+
+echo "[4c] DOM overlay audit (elementsFromPoint over map + HUD corners)"
+DOM=$(probe '(() => { const pts=[[640,288],[100,500],[1230,530],[40,40]];
+  return JSON.stringify(pts.map(p=>{ const els=document.elementsFromPoint(p[0],p[1]).slice(0,3).map(e=>e.tagName+"."+(e.id||e.className||"").toString().slice(0,24)); return {p:p, els:els}; })); })()')
+echo "  dom=$DOM"
 
 echo "[5] #8 wheel zoom sweep"
 ZW='(() => { const g=window.__game; const c=document.querySelector("canvas");
