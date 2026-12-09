@@ -746,3 +746,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 20:52:11] [I] Selected next map to be Wasteland.
 [12-09-2026 20:59:05] [I] Game over! Reached wave 3 with 0 players online on map Wasteland.
 [12-09-2026 20:59:05] [I] Selected next map to be Debris Field.
+[12-09-2026 21:04:55] [I] Game over! Reached wave 2 with 0 players online on map Debris Field.
+[12-09-2026 21:04:55] [I] Selected next map to be Mud Flats.
