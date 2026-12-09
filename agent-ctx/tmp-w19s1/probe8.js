@@ -27,8 +27,17 @@
   };
 
   // ---- stage 1: navigate to Custom Game -> map -> Play ----
+  const bootWait = (n) => {
+    if (!g() || !g().state.isMenu) {
+      if (n > 300) { log('TIMEOUT boot'); return; }
+      setTimeout(() => bootWait(n + 1), 500);
+      return;
+    }
+    nav();
+  };
+  const nav = () => {
   const play = findBtn(/^(Play|开始游戏)$/);
-  if (!play) { log('S1 no main Play'); return 'fail'; }
+  if (!play) { log('S1 no main Play'); return; }
   log('S1 Play@' + play.x + ',' + play.y);
   click(play.x, play.y);
   const t2 = () => {
@@ -52,6 +61,7 @@
     }, 900);
   };
   setTimeout(t2, 900);
+  };
 
   const waitGame = (n) => {
     if (!g()) { log('GAME GONE while loading'); return; }
@@ -128,5 +138,6 @@
       }
     } catch (e) { log('S3 EXC ' + (e && e.message) + ' | ' + String(e && e.stack).slice(0, 150)); }
   };
+  bootWait(0);
   return 'armed8';
 })()
