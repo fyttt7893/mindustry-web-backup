@@ -36,3 +36,9 @@
 ## Round 5 — #21 验证（静态）
 - W18-A9 的编辑器 WIP 持久化修复**已全部在基线**（dialogs-editor.ts L809-981：scheduleWipSnapshot/writeWipSnapshot/clearWipSnapshot/tryResumeEditorSession + pagehide flush；hooks 在 L498/514/538/607/616/670/2830/2872/2889-2907/3704/3839/4099）。Java 对照确认：编辑器无 autosave/临时文件（内存 only），唯一持久化是 save() → maps.saveMap（MapEditorDialog.java L395-448）；tryExit confirm 丢弃（L791-797）；新开编辑器 = 空白 200x200（shown L296-302）。W18-A9 的 web 适配（重载=进程被杀，快照续会话）与该语义一致。
 - #21 待办：浏览器验证（画图→reload→恢复；Quit confirm→丢弃）。#16 待浏览器 eval 探针。#24 已改完待验证。
+
+## Round 6 — #16 根因定案（git 考古 + 双 harness）
+- **根因**：用户反馈基于旧基线 ccddb7c —— `git show ccddb7c:src/game/mindustry/core/teams.ts` L289 是 `public unitCap = 0;`（普通字段，无人更新）→ unitsGetCap 恒 0。**W16 的 unitCap getter 修复已随镜像 merge 回基线**（commit 6b38ce8 "W16 partial state: ... unitCap getter ..."，teams.ts L298 getter）。#16 无需改代码——补验证。
+- Harness 1（agent-ctx/tmp/w19a9-unitcap.ts，headless bun）：12/12 PASS——content 8/16/24、size 3/4/5、register/unregister 增减、WorldLoadEvent 清零重建、默认 rules（unitCap=0,variable=true,defaultTeam=sharded）、effective cap=8、canCreate 0<8。
+- Harness 2（agent-ctx/tmp/w19a9-gzload.ts）：真实 groundZero.msav 经 MapIO/SaveIO 端到端加载（fetch shim → :3000）——61 builds、1 sharded core=core-shard(mod=8,size=3)、dataUnitCap=8、**effectiveCap=8** ✔。Java 依据：Units.java L119-125、Blocks.java L3138、Rules.java L75/L157（unitCapVariable=true/unitCap=0 默认，GZ 地图 rules 无此二键——w19a9-maprules 探针证实 4 图均无）。
+- #16 待浏览器确认 factory bar 显示（hud.ts 归 A4 只读；数据层已证正确）。

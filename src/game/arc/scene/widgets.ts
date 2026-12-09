@@ -1657,7 +1657,13 @@ export class TextField extends Element {
     if (document.activeElement !== input) {
       input.focus({ preventScroll: true });
     }
-    input.setSelectionRange(this.cursor, this.hasSelection ? this.selectionStart : this.cursor);
+    // W19-A8 (#19): DOM setSelectionRange(start, end) COLLAPSES the selection
+    // to a caret when start > end (verified live: setSelectionRange(21,0) →
+    // 0-0) — always push the ordered (min, max) extent, mirroring the arc
+    // selection (cursor is one endpoint, selectionStart the other).
+    const selMin = this.hasSelection ? Math.min(this.cursor, this.selectionStart) : this.cursor;
+    const selMax = this.hasSelection ? Math.max(this.cursor, this.selectionStart) : this.cursor;
+    input.setSelectionRange(selMin, selMax);
   }
 
   /** W17-A9 R9-20 / W19-A8 #20: DOM-gesture entry (installTextFieldGestureFocusHook).
@@ -1760,13 +1766,26 @@ export class TextField extends Element {
     const input = hiddenInput;
     if (!input || hiddenInputOwner !== this) return;
     const value = input.value;
-    this.cursor = input.selectionStart ?? value.length;
-    const selEnd = input.selectionEnd ?? this.cursor;
-    if (selEnd !== this.cursor) {
-      this.selectionStart = selEnd;
-      this.hasSelection = true;
-    } else {
-      this.hasSelection = false;
+    const domStart = input.selectionStart ?? value.length;
+    const domEnd = input.selectionEnd ?? domStart;
+    // W19-A8 (#19): Chrome can fire the `select` event (asynchronously) for
+    // our own programmatic setSelectionRange pushes — an echo. If the DOM
+    // extent already matches the arc selection, skip the cursor/selection
+    // adoption so the echo cannot flip the caret to the other endpoint (or
+    // worse, corrupt a fresh selectAll). Genuine user selections that happen
+    // to cover the same extent are visually identical, so skipping is safe.
+    const sameExtent = this.hasSelection
+      ? Math.min(domStart, domEnd) === Math.min(this.cursor, this.selectionStart)
+        && Math.max(domStart, domEnd) === Math.max(this.cursor, this.selectionStart)
+      : domStart === domEnd && domStart === this.cursor;
+    if (!sameExtent) {
+      this.cursor = domStart;
+      if (domEnd !== domStart) {
+        this.selectionStart = domEnd;
+        this.hasSelection = true;
+      } else {
+        this.hasSelection = false;
+      }
     }
     if (value !== this.textStr) {
       this.changeText(this.textStr, value);
@@ -2211,12 +2230,14 @@ export class TextField extends Element {
   protected syncHiddenInput(): void {
     if (hiddenInput && hiddenInputOwner === this) {
       if (hiddenInput.value !== this.textStr) hiddenInput.value = this.textStr;
-      // W19-A8 (#19): mirror the arc selection (not just the caret) — same
-      // convention as focusHiddenInput. Previously this collapsed the DOM
-      // input's selection to a caret, so selectAll() via the ctrl+a handler
-      // left the two states diverged and the next native shift+arrow moved
-      // relative to the wrong anchor.
-      hiddenInput.setSelectionRange(this.cursor, this.hasSelection ? this.selectionStart : this.cursor);
+      // W19-A8 (#19): mirror the arc selection (not just the caret), always
+      // ORDERED — DOM setSelectionRange collapses start>end to a caret
+      // (verified live). Previously this pushed (cursor, cursor) only, so
+      // selectAll() left the two states diverged and the next native
+      // shift+arrow moved relative to the wrong anchor.
+      const selMin = this.hasSelection ? Math.min(this.cursor, this.selectionStart) : this.cursor;
+      const selMax = this.hasSelection ? Math.max(this.cursor, this.selectionStart) : this.cursor;
+      hiddenInput.setSelectionRange(selMin, selMax);
     }
   }
 
