@@ -22,3 +22,14 @@
   - **R4 safe insets**：Java UI.java L257-273 updateMargins（insets + uiEdgePadding Scl.scl + 竖/横屏分支）、loadSync L127 调用、resize L277-283 调用；arc Graphics.java L103 getSafeInsets L-R-T-B；port scene.ts L37-46 margin 字段在位且 act L143-146 已消费（root.y=marginTop 是 y-down 正确翻转；Java Scene.java L156-159 root.y=marginBottom y-up）。全仓 0 写入方 → 待重建。
   - Java 参考注意事项：/tmp/mindustry-ref 是 sparse checkout（14%），缺 mindustry/core/**（UI.java 等）——用 `git -C /tmp/mindustry-ref show v159.7:core/src/mindustry/core/UI.java` 从 git 对象读（已导出 /tmp/W19B3-UI.java）。
 - 17:12 待办：R4 重建（core.ts + platform/graphics.ts + mobileui.ts updateSceneMargins + ui.ts 调用点）→ R10 gesturedetector 门 → 抢锁 live 验证 → 报告。
+
+## R4 重建落地（17:25-17:40）
+- app/layout.tsx: viewport + `viewportFit: "cover"`（env(safe-area-inset-*) 前置条件；无 notch 桌面无影响）
+- core.ts: GraphicsApi + getSafeInsets(): number[]（L-R-T-B，arc Graphics.java L103-106）
+- platform/graphics.ts: WebGraphics.getSafeInsets() = env() 探针元素实现（每 resize 一次，非每帧）
+- **新建 ui/safemargins.ts**: updateSceneMargins() = Java UI.java L257-271 逐句（insets + uiEdgePadding Scl.sclx + 竖/横屏分支）。放独立模块而非 mobileui.ts 的原因：ui.ts 需要调用它，而 mobileui.ts import ui.ts —— 直接反向 import 成环（地面规则 4）；叶模块无环。
+- ui.ts: init() 开头 + resize() 开头调用 updateSceneMargins()（Java loadSync L127 / UI.resize L277-281 两个调用点）
+- styles.ts: +paneRight（atlas "pane-right"，Java Tex.paneRight）
+- mobileui.ts: buildMobileHudButtons 顶部 paneRight 安全条（HudFragment.java L361-367，y-down 翻转 [y-mt, y]）+ buildMobileInputOverlays[2] 底部 black6 安全条（MobileInput.java L318-322，y-down [y, y+mb]）；头注更新
+- blockinv.ts updateTablePosition / blockconfig.ts updateTableAlign: setPosition 减 scene.marginLeft/marginTop（Java BlockInventoryFragment.java L236 / BuildingComp.java L1685 的 y-down 等价——Java y-up 减 marginBottom）
+- 待验证：lint + tsc + 浏览器（锁被 A7 持有）
