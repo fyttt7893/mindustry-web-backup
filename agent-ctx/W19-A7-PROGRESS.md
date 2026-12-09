@@ -35,4 +35,24 @@ ID: W19-A7 | 任务号: #18 | 独占: `src/game/mindustry/net/**`, `/home/z/my-p
     host.invalid"无法连接到服务器"（W17 起的 documented 行为）→ 用户三连之一固定来自卡片。
 
 ## Fixes landed
-(无)
+1. **恢复 W18-A5 Fix#2**（16:00）：`mini-services/proxy/.env` 新建 `LOCAL_DEV=1`
+   （原文件被 .gitignore 吞掉，沙箱重建后丢失）。proxy 重启（旧 pid 1263/1282 kill，
+   `cd mini-services/proxy && nohup bun run dev`，新日志 `agent-ctx/W19-A7-proxy.log`），
+   启动行确认 `security: LOCAL_DEV=1 allowlistEntries=0 authToken=off`。
+2. **本地 Mindustry 测试服务器**（16:01）：`agent-ctx/mserver/` 下
+   `tail -f cmd.fifo | java -Xmx360m -Xms96m -Xss512k -XX:ActiveProcessorCount=1 -jar server-release.jar`
+   （FIFO stdin；`echo "host" > cmd.fifo` 后 *:6567 LISTEN，地图 Debris Field）。
+   注意：不能传 `nogui` 参数（会被当命令解析报错，无碍运行）。
+
+## Findings log (续)
+- 16:00 **桥接链路传输层验证通过**（bun WS 客户端脚本 /tmp/ws-bridge-test.mjs）：
+  - `ws://localhost:81/?XTransformPort=3001`（网关路径，等价公网部署主候选）→ OPEN 4ms →
+    connect 127.0.0.1:6567 → `{type:"connected"}` ✓
+  - `ws://localhost:3001/?XTransformPort=3001`（本地 dev 兜底候选）→ ✓
+  - 出网连通性：sandbox 可直连公网 Mindustry 服务器（TCP 155.212.172.123:6567 OK），
+    社区列表 fetch OK（CORS 无碍）→ 真实服务器路径在本沙箱可用。
+- 16:05 静态审查 net 三件套 + proxy 五件套全读完：arcnet relay（UDP 注册循环+双向前转）、
+  session（背压/pending/串行队列）、control（JSON 控制协议）、allowlist（SSRF 防护）均为
+  W17-A8/W18 最终版，无缺失。
+- 16:05 in-world 冻结（W18-A5 R4 遗留）静态初查：frame 循环在 webapp.ts（rAF, MAX_FRAME_DELTA
+  钳制）正常；需要 live repro 定位（主线程活、渲染死 → 疑渲染路径异常风暴或超重绘制）。
