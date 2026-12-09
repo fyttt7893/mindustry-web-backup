@@ -17,23 +17,44 @@
  *
  * InputMultiplexer semantics (InputMultiplexer.java L61-155, stop-on-true,
  * index 0→n): Java multiplexes every event over [Scene, GestureDetector,
- * InputHandler] — the Scene was added FIRST at boot, so a touch that lands on
- * a UI element is consumed there and never reaches the detector. The web port
- * has a single processor (the Scene, fed by arc/input/input.ts WebInput), so
- * this detector attaches its OWN DOM pointer listeners and drops pointers
- * that START over a scene element (scene.hasMouseAt) up-front — the same
- * multiplexer order (documented web deviation, unchanged from W14-M1).
+ * InputHandler] — the Scene was added FIRST at boot, so a touch that lands on a
+ * UI element THAT HANDLES IT is consumed there and never reaches the
+ * detector; a touch the Scene did NOT handle (empty space, or a touchable
+ * element without an accepting listener — Label/Image) falls through to the
+ * detector exactly like any other processor chain.
  *
+ * W19-B3 R10: this is now implemented THE SAME WAY — WebInput
+ * (arc/input/input.ts) dispatches every queued touch to the Scene first and
+ * forwards the unhandled remainder to this detector via
+ * `setFallthroughProcessor` (frame-drain timing, like Java's InputEventQueue).
+ * The previous implementation attached its own DOM listeners and dropped any
+ * pointer that STARTED over `scene.hasMouseAt` (hit != null) — that swallowed
+ * touches on listener-less touchable elements, which Java forwards
+ * (W18-B2 F8: dead zones under floating labels, no pinch when the second
+ * finger lands on one). The scene-first order is now the real multiplexer
+ * order, not an approximation.
+ *
+ * Pointer indices: WebInput pins the mouse to 0 and hands touch fingers the
+ * lowest free index ≥ 1 (SDL semantics, W19-B3/W18-B2 F1); this detector
+ * re-numbers the accepted game pointers to ITS own lowest-free 0-based
+ * indices (first game finger = 0) so the two-pointer gesture machine and
+ * MobileInput's `pointer == 0` checks behave like Java's SDL backend, where
+ * the first finger is always 0.
  * Time base: Java timestamps are nanoseconds (Core.input.getCurrentEventTime /
  * Time.nanos); this port uses performance.now() milliseconds (monotonic).
  * VelocityTracker.getVelocityX/Y therefore divide the mean sample time by
  * 1000 (ms→s), not Java's 1e9 — identical px/second results.
+ *
+ * Event timing: W19-B3 R10 events arrive from WebInput's per-frame drain
+ * (input.update()), matching Java's InputEventQueue frame processing — the
+ * long-press Timer task still fires between frames via setTimeout.
  *
  * Long-press task: arc Timer.schedule/cancel → setTimeout with explicit
  * cancel (no arc Timer in the port).
  */
 import { Core } from '@/game/core';
 import { KeyCode } from '@/game/arc/input/input';
+import type { InputApi, InputProcessor } from '@/game/arc/input/input';
 import { Vec2 } from '@/game/arc/util/math';
 import { osInputOpen } from '@/game/arc/scene/widgets';
 // (widgets.ts pulls no input-layer module — no cycle; mobileinput.ts already
@@ -74,6 +95,11 @@ function now(): number {
 export interface RawInputProcessor {
   /** InputProcessor.touchUp — raw finger release (MobileInput.java L558). */
   touchUp(x: number, y: number, pointer: number, button: KeyCode): boolean;
+  /** InputProcessor.touchDown — the multiplexer's THIRD leg runs it for every
+   *  scene-unhandled pointer; MobileInput's int-touchDown (L518) reaches it
+   *  only for pointers ≥ 2 here (pointer 0/1 are merged into the
+   *  GestureListener slot the machine already calls — see the class header). */
+  touchDown?(x: number, y: number, pointer: number, button: KeyCode): boolean;
 }
 
 /**
