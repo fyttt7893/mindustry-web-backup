@@ -768,3 +768,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 22:04:02] [I] Selected next map to be Labyrinth.
 [12-09-2026 22:10:17] [I] Game over! Reached wave 3 with 0 players online on map Labyrinth.
 [12-09-2026 22:10:17] [I] Selected next map to be Archipelago.
+[12-09-2026 22:27:33] [I] Game over! Reached wave 7 with 0 players online on map Archipelago.
+[12-09-2026 22:27:33] [I] Selected next map to be Fortress.
