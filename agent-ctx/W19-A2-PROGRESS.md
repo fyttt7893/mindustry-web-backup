@@ -26,3 +26,27 @@
 ## Step 2: 代码修复（进行中）
 按 B1 §6 顺序: P1-2 → P1-3 → P1-4+P2-6 → P2-1 → P2-2 → P2-3 → P2-4 → P2-5 → P2-7 → P2-8/10/12 → R7 RouterBuild controlled-unit
 
+### 已完成（distribution.ts，全部带 Java 行号注释）:
+- P1-2 LiquidRouterBuild.acceptLiquid（LiquidRouter.java L40-43）
+- P1-3 DirectionalUnloaderBuild 全套: unloadTimer 字段 + updateTile（L93-120）/draw（L123-136）/drawSelect（L139-142）/allowCoreUnload getter（L26 块字段非 rules）+ blocks-def ctor 缺 clearOnDoubleTap 待 D1（blocks.ts 归 D1）
+- P1-4 ItemBridgeBuild 四件: drawSelect（L223-231）/drawInput（L233-266）/drawConfigure（L269-283）/onConfigureBuildTapped（L286-303）+ drawfSelectLocal（Drawf.select L418-424）
+- P2-6 ItemBridgeBuild.checkDump 补有效链路分支（L488-491 rel != rel2）
+- P2-1 SorterBuild.isSame→block.instantTransfer（L107-109）+ ac/bc 谓词（L125-128）+ 删 instantTransferOf；OverflowGateBuild 同（L56-57/L63-64）+ 删 instantTransferOf
+- P2-2 BufferedItemBridgeBuild: buffer 惰性读 st().bufferCapacity（?? 50，blocks.ts=14）+ poll speed ?? 40（blocks.ts=74）+ 新增 BufferedItemBridgeStats 接口
+- P2-4 ConveyorBuild.overwrote（Conveyor.java L192-204）
+- P2-5 ConveyorBuild.unitOn（L227-251）——**调用点在 entities/unit.ts（UnitComp.java L812-820），无主文件，报告移交主控**
+- P2-7 drawSelect: SorterBuild/DuctRouterBuild/DirectionalUnloaderBuild → 共享 drawItemSelectionAt（BuildingComp.java L1255-1263）
+- P2-10 DirectionBridgeBuild.drawSelect（L228-249）+ drawDirectionBridgePlanRegion（L55-58）入家族表
+- P2-8 stackConveyorNames/notLookingAt（L205-207）/stackConveyorBlends（L71-87 全状态机）/drawStackConveyorPlanRegion（L90-103）入家族表
+- P2-12 ItemVoidBuild.acceptItem → this.enabled（ItemVoid.java L33）
+- R7 RouterBuild.getTileTarget controlled-unit 分支（Router.java L100-117）——duck-type routerControlledUnit，#17 ControlBlock 落地前 inert
+- drawPlanConfigCenterRegion 4-arg 泛化（Block.java L889-905）+ directionalUnloaderDrawPlanConfig（L72-74）+ 'duct-unloader' 入家族表（L65-69）
+- imports: +Drawf/Pal/type Unit/CoreBuild+StorageBuild（storage 不 import distribution，无环已验证）；ConveyorStats+pushUnits
+
+### transport2.ts:
+- P2-3 StackConveyorBuild.draw stackRot 加 `1 -` 反相（StackConveyor.java L186）
+
+### apply.ts（共享文件，按协议在此声明）:
+- duct-unloader: 补 b.config('Item')/configClear（DirectionalUnloader.java L48-55 ctor）+ drawPlanConfig 接线（L72-74）+ 移除过期 gap('duct-unloader') 行
+
+

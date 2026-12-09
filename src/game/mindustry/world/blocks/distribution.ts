@@ -1642,6 +1642,16 @@ function drawStackConveyorPlanRegion(plan: AutotilerPlan, list: readonly Autotil
   }
 }
 
+/** DirectionalUnloader.drawPlanRegion (DirectionalUnloader.java L65-69):
+ *  base + rotated top (the L68 drawPlanConfig dispatch comes from the
+ *  inputhandler saveConfig hook instead — see drawAutotilerPlanRegion). */
+function drawDuctUnloaderPlanRegion(plan: AutotilerPlan): void {
+  const base = cachedRegion(plan.block.name);
+  if (base !== null) Draw.rect(base, planDrawX(plan), planDrawY(plan));
+  const top = cachedRegion(`${plan.block.name}-top`);
+  if (top !== null) Draw.rect(top, planDrawX(plan), planDrawY(plan), plan.rotation * 90);
+}
+
 /** Java blocks that override drawPlanRegion in this port's families
  * (Duct: duct/armored-duct; Conveyor: conveyor/titanium/armored;
  * Conduit: conduit/plated/reinforced; DuctRouter). Returns false when the
@@ -1654,6 +1664,10 @@ export function drawAutotilerPlanRegion(plan: AutotilerPlan, list: readonly Auto
   if (name === 'duct-router') { drawDuctRouterPlanRegion(plan); return true; }
   // W19-A2 P2-10 (DirectionBridge.java L55-58): duct-bridge ghost.
   if (name === 'duct-bridge') { drawDirectionBridgePlanRegion(plan); return true; }
+  // W19-A2 P1-3 (DirectionalUnloader.java L65-69): base + rotated top ghost;
+  // the L68 drawPlanConfig dispatch is delivered by inputhandler's saveConfig
+  // hook (block.drawPlanConfig, apply.ts wiring).
+  if (name === 'duct-unloader') { drawDuctUnloaderPlanRegion(plan); return true; }
   // W19-A2 P2-8 (StackConveyor.java L90-103): plastanium/surge conveyor ghosts
   // — inert until the inputhandler isAutotiler name list adds these (A5).
   if (name === 'plastanium-conveyor' || name === 'surge-conveyor') { drawStackConveyorPlanRegion(plan, list); return true; }
@@ -3747,23 +3761,31 @@ interface PlanConfigPlan {
 }
 
 /**
- * Block.drawPlanConfigCenter (Block.java L889-902): the placement ghost's
- * config overlay — the "cross" placeholder when unconfigured, else the
- * "center" region tinted with the content color at the current ghost alpha
- * (Draw.color(color, alpha), arc Draw L252-258).
+ * Block.drawPlanConfigCenter (Block.java L889-902), 4-arg form — the
+ * placement ghost's config overlay: the `region` sprite tinted with the
+ * content color at the ghost alpha; null config shows the "cross"
+ * placeholder only when cross=true.
  */
-function drawPlanConfigCenter(plan: PlanConfigPlan, config: unknown): void {
+function drawPlanConfigCenterRegion(plan: PlanConfigPlan, config: unknown, region: string, cross: boolean): void {
   const drawx = plan.x * tilesize + plan.block.offset;
   const drawy = plan.y * tilesize + plan.block.offset;
   if (config === null || config === undefined) {
-    Draw.rect('cross', drawx, drawy);
+    if (cross) {
+      Draw.rect('cross', drawx, drawy);
+    }
     return;
   }
   const color = (config as { color?: Color }).color;
   if (color === undefined) return;
   Draw.color(color, Draw.getColorAlpha());
-  Draw.rect('center', drawx, drawy);
+  Draw.rect(region, drawx, drawy);
   Draw.color();
+}
+
+/** Block.drawPlanConfigCenter 3-arg (Block.java L904-905): region + cross=true
+ *  — the ItemSource/LiquidSource/Sorter form. */
+function drawPlanConfigCenter(plan: PlanConfigPlan, config: unknown): void {
+  drawPlanConfigCenterRegion(plan, config, 'center', true);
 }
 
 /** Java ItemSource.drawPlanConfig (ItemSource.java L57-59). */
@@ -3774,6 +3796,13 @@ export function itemSourceDrawPlanConfig(plan: PlanConfigPlan): void {
 /** Java LiquidSource.drawPlanConfig (LiquidSource.java L49-51). */
 export function liquidSourceDrawPlanConfig(plan: PlanConfigPlan): void {
   drawPlanConfigCenter(plan, plan.config);
+}
+
+/** Java DirectionalUnloader.drawPlanConfig (DirectionalUnloader.java L72-74):
+ *  drawPlanConfigCenter(plan, plan.config, "duct-unloader-center") — the
+ *  3-arg Block form (cross=false: null config draws nothing). */
+export function directionalUnloaderDrawPlanConfig(plan: PlanConfigPlan): void {
+  drawPlanConfigCenterRegion(plan, plan.config, 'duct-unloader-center', false);
 }
 
 /** Config handler: liquid source. */
