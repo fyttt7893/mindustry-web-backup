@@ -33,3 +33,11 @@
 - mobileui.ts: buildMobileHudButtons 顶部 paneRight 安全条（HudFragment.java L361-367，y-down 翻转 [y-mt, y]）+ buildMobileInputOverlays[2] 底部 black6 安全条（MobileInput.java L318-322，y-down [y, y+mb]）；头注更新
 - blockinv.ts updateTablePosition / blockconfig.ts updateTableAlign: setPosition 减 scene.marginLeft/marginTop（Java BlockInventoryFragment.java L236 / BuildingComp.java L1685 的 y-down 等价——Java y-up 减 marginBottom）
 - 待验证：lint + tsc + 浏览器（锁被 A7 持有）
+
+## R10 + F1 落地（17:40-17:55）— gesturedetector 改 WebInput 队列驱动（真 multiplexer 语义）
+- input.ts: WebInput +`fallthrough` 处理器（setFallthroughProcessor，InputApi 新成员）；drain() 的 TouchDown/TouchDragged/TouchUp 改为「Scene 返回 handled? 否则转发 fallthrough」（Java InputMultiplexer [Scene, detector, InputHandler] 顺序，InputMultiplexer.java L61-155）。桌面 fallthrough=null 行为不变。
+- input.ts (W18-B2 F1): acquirePointerIndex touch 指针改最低空闲号 ≥1（原单调递增 → tap-count 永不累计 + scene.pointerTouched[20] 越界增长）。
+- gesturedetector.ts: 删除 DOM 自挂监听 + scene.hasMouseAt 门（W18-B2 F8 根因：落在无监听 touchable 元素上的触摸被吞——Java Scene.touchDown 返回 event.handled（Scene.java L282-308），未处理的会继续给 detector）；改为 attach(InputApi) 注册为 WebInput fallthrough；queueProcessor 适配器：webPointer→detector idx（最低空闲 0 基）、osInputOpen 仅在 down 时门、idx>1 的 down 显式转发 rawProcessor（Java 第三腿 MobileInput.java L518 对每个未处理指针都跑，GestureDetector.java L93 机器只认 ≤1）；blur 释放逻辑保留。
+- mobileinput.ts: begin() 改 attach(Core.input)；头注架构说明更新。
+- 验证：eslint + tsc 对 3 文件零输出 ✓。桌面模式零影响（fallthrough null）。
+- 待办：浏览器锁（A7 持有，17:14 仍在活跃工作——不强制接管）→ 移动视口逐项 live 验证。
