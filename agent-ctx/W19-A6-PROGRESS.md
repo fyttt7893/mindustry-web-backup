@@ -39,3 +39,5 @@
 ## 步骤 3: 基础设施事件
 - :3000 dev server 于 ~15:31 静默死亡（next-server 子进程死，bun 包装 1263 存活但不监听）— 与 W19-A1 15:07 遇到的完全相同（A1 曾自行恢复并记录）。
 - 按 A1 先例（对已死服务恢复，不 kill 任何存活进程）：`nohup bun run dev` 新实例。主控请知悉。
+- 15:39 恢复的 dev server 又被 **内核 OOM killer** 杀死（dmesg: next-server anon-rss 1.44GB）。原因：3 个残留 agent-browser 会话（A1 14:59 起 idle 37min / A8 15:28 / 我的）的 chrome 共占 ~1GB + next-server 编译峰值 1.4GB > 4GB 盒子上限。
+- 处置（浏览器纪律优先）：关闭 A1 的 idle 会话（daemon 4611/chrome 4651，progress 37 分钟无更新），保留我的（正在用）。A8 会话暂留。
