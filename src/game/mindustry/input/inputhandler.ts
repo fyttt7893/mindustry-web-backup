@@ -4535,8 +4535,12 @@ class InputHandlerImpl {
       const all = [...this.plans, ...this.selectPlans];
       for (const plan of this.plans) {
         if (plan.progress > 0.01 || plan.breaking) continue;
+        // Java L1468-1469: the queue pass calls drawPlanConfigTop directly with
+        // the fixed WHITE mixcol (no valid tint — drawOverPlan is not used
+        // here); the list is allRenderPlansConfig = queue + select (L886).
+        // W19-A5 (#12): dispatching to all blocks now (was power-node only).
         Draw.mixcol(Color.white, 0.24 + Mathf.absin(Time.globalTime, 6, 0.28));
-        drawPowerNodePlanConfigTop(plan, all);
+        this.drawPlanConfigTop(plan, all);
         Draw.reset();
       }
     }
@@ -4598,13 +4602,13 @@ class InputHandlerImpl {
           this.validPlace(plan.x, plan.y, plan.block!, plan.rotation), { plan, list: lineGhostPlans });
       }
 
-      // Java DesktopInput L199 → drawOverPlan (L1839-1845): config overlays
-      // for line plans, valid/invalid tinted. W12-A3c P4b.
+      // Java DesktopInput L199 → drawOverPlan (L1838-1844): config overlays
+      // for line plans, valid/invalid tinted; the list is allSelectLines =
+      // select + line (L885). W12-A3c P4b → W19-A5: full block dispatch (#12
+      // drag bridge-chain preview).
       for (const plan of this.linePlans) {
         const valid = this.validPlace(plan.x, plan.y, plan.block!, plan.rotation);
-        Draw.mixcol(!valid ? Pal.breakInvalid : Color.white, (!valid ? 0.4 : 0.24) + Mathf.absin(Time.globalTime, 6, 0.28));
-        drawPowerNodePlanConfigTop(plan, this.linePlans);
-        Draw.reset();
+        this.drawOverPlan(plan, [...this.selectPlans, ...this.linePlans], valid);
       }
     }
 
@@ -4662,12 +4666,11 @@ class InputHandlerImpl {
     }
 
     // Java DesktopInput L177-187: schematic plans draw the over-config pass
-    // too. W12-A3c P4c.
+    // too (drawOverPlan → drawPlanConfigTop, list = allSelectLines).
+    // W12-A3c P4c → W19-A5: full block dispatch.
     for (const plan of this.selectPlans) {
       const valid = this.validPlace(plan.x, plan.y, plan.block!, plan.rotation);
-      Draw.mixcol(!valid ? Pal.breakInvalid : Color.white, (!valid ? 0.4 : 0.24) + Mathf.absin(Time.globalTime, 6, 0.28));
-      drawPowerNodePlanConfigTop(plan, [...this.selectPlans, ...this.linePlans]);
-      Draw.reset();
+      this.drawOverPlan(plan, [...this.selectPlans, ...this.linePlans], valid);
     }
 
     // Java OverlayRenderer.draw L153-157: the config-selected building draws its
@@ -4993,7 +4996,10 @@ class InputHandlerImpl {
    * held, like vanilla.
    */
   drawOverPlan(plan: BuildPlan, list: readonly BuildPlan[], valid: boolean): void {
-    if (plan.breaking) return; // Java callers skip breaking plans
+    // (No breaking guard: Java's drawOverPlan has none — the per-block
+    // drawPlanConfigTop overrides no-op naturally for breaking plans, e.g.
+    // ItemBridge's Point2 config check; the queue pass above skips breaking
+    // itself, Java L1465.)
     Draw.reset();
     Draw.mixcol(!valid ? Pal.breakInvalid : Color.white, (!valid ? 0.4 : 0.24) + Mathf.absin(Time.globalTime, 6, 0.28));
     Draw.alpha(1);
@@ -5073,8 +5079,8 @@ class InputHandlerImpl {
     Draw.alpha(renderer.bridgeOpacity);
     // Java L101: Tmp.v1.set(ox, oy).sub(drawx, drawy).setLength(tilesize/2) —
     // axis-aligned → the sign step of the span direction.
-    const dx = Math.signum(ox - px);
-    const dy = Math.signum(oy - py);
+    const dx = Mathf.signum(ox - px);
+    const dy = Mathf.signum(oy - py);
     const x1 = px + dx * (tilesize / 2), y1 = py + dy * (tilesize / 2);
     const x2 = ox - dx * (tilesize / 2), y2 = oy - dy * (tilesize / 2);
     const width = block.bridgeWidth > 0 ? block.bridgeWidth : 6.5; // Java L38 default
