@@ -3385,7 +3385,7 @@ export function osInputOpen(): boolean {
 }
 
 /** W19-A8 (#20): live bars keyed by their owner (see OsTextInput.owner). */
-const osInputBars = new Map<unknown, { field: HTMLInputElement | HTMLTextAreaElement }>();
+const osInputBars = new Map<unknown, { field: HTMLInputElement | HTMLTextAreaElement; close(): void }>();
 
 export function openOsTextInput(opts: OsTextInput): boolean {
   if (typeof document === 'undefined' || document.body == null) return false;
@@ -3400,6 +3400,10 @@ export function openOsTextInput(opts: OsTextInput): boolean {
     }
     osInputBars.delete(opts.owner);
   }
+  // Modal semantics (Java's OS dialog blocks the game): opening a bar for a
+  // NEW owner dismisses the previous owner's bar — one field dialog at a
+  // time. Ownerless bars (chat / promptText) manage their own lifecycle.
+  for (const entry of osInputBars.values()) entry.close();
 
   const bar = document.createElement('div');
   Object.assign(bar.style, {
@@ -3434,6 +3438,9 @@ export function openOsTextInput(opts: OsTextInput): boolean {
     if (opts.owner != null) osInputBars.delete(opts.owner);
     bar.remove();
   };
+  // W19-A8 (#20): register the closer BEFORE the field focus below so the
+  // modal-dismiss loop above (new owner closes old bars) can use it.
+  if (opts.owner != null) osInputBars.set(opts.owner, { field, close });
   const accept = (): void => {
     if (closed) return;
     const text = field.value;
@@ -3475,7 +3482,6 @@ export function openOsTextInput(opts: OsTextInput): boolean {
 
   document.body.appendChild(bar);
   osInputOpenCount++;
-  if (opts.owner != null) osInputBars.set(opts.owner, { field });
   field.focus({ preventScroll: true });
   field.setSelectionRange(field.value.length, field.value.length);
   return true;
