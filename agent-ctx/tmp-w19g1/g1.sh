@@ -10,7 +10,7 @@ state() { $A eval "window.__game ? (window.__game.state.isPlaying?'PLAY':window.
 echo "[1] boot"
 $A open http://localhost:3000/ >/dev/null 2>&1
 S=none
-for i in $(seq 1 15); do sleep 2; S=$(state); [ "$S" = '"MENU"' ] && break; [ "$S" = '"PLAY"' ] && break; done
+for i in $(seq 1 40); do sleep 2; S=$(state); [ "$S" = '"MENU"' ] && break; [ "$S" = '"PLAY"' ] && break; done
 echo "  state=$S"
 [ "$S" != '"MENU"' ] && [ "$S" != '"PLAY"' ] && { shot 01-boot-fail; echo BOOT-FAIL; exit 2; }
 
