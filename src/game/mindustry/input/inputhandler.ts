@@ -4920,12 +4920,23 @@ class InputHandlerImpl {
     // placed block would — getTiling over the plan list (directionals) + the
     // world (worldContext), including the scl flips. Replaces the old fixed
     // straight-sprite approximation (W15-P1).
+    // W19-F1 (#14/#31, A2 handoff): the W19-A2 drawAutotilerPlanRegion
+    // dispatch also handles duct-bridge (DirectionBridge.java L55-58,
+    // P2-10), duct-unloader (DirectionalUnloader.java L65-69, P1-3) and the
+    // stack conveyors (StackConveyor.java L90-103, P2-8) — without the names
+    // here those ghosts fell through to the generic rotated-fullIcon path
+    // (duct-bridge/stack-conveyor ghost rendered rotated base+merged icon =
+    // the "weird preview"). These were "inert until the inputhandler
+    // isAutotiler name list adds these (A5)" — now added.
     {
       const gname = block.name;
       const isAutotiler = gname === 'duct' || gname === 'armored-duct' ||
         gname === 'conveyor' || gname === 'titanium-conveyor' || gname === 'armored-conveyor' ||
         gname === 'conduit' || gname === 'plated-conduit' || gname === 'reinforced-conduit' ||
-        gname === 'duct-router';
+        gname === 'duct-router' ||
+        // W19-F1: A2 P2-10 duct-bridge, P1-3 duct-unloader, P2-8 stack conveyors
+        gname === 'duct-bridge' || gname === 'duct-unloader' ||
+        gname === 'plastanium-conveyor' || gname === 'surge-conveyor';
       if (isAutotiler) {
         // Java Block.drawPlan (Block.java L830-838): reset, pulsing mixcol, alpha 1.
         Draw.reset();
