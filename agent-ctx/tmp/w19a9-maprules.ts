@@ -10,7 +10,7 @@ function wrap(bytes: Uint8Array): ByteBuf {
   return b;
 }
 function readUTF(b: ByteBuf): string {
-  const len = b.readUnsignedShort();
+  const len = b.readUShort();
   return dec.decode(b.readBytes(len));
 }
 function readStringMap(b: ByteBuf): Map<string, string> {
