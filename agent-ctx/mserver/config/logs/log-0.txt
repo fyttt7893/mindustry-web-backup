@@ -704,3 +704,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 17:54:00] [I] Selected next map to be Mud Flats.
 [12-09-2026 18:00:44] [I] Game over! Reached wave 3 with 0 players online on map Mud Flats.
 [12-09-2026 18:00:44] [I] Selected next map to be Archipelago.
+[12-09-2026 18:18:08] [I] Game over! Reached wave 7 with 0 players online on map Archipelago.
+[12-09-2026 18:18:08] [I] Selected next map to be Fortress.
