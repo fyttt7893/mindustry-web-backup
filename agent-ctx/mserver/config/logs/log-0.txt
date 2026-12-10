@@ -794,3 +794,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-09-2026 23:45:56] [I] Selected next map to be Archipelago.
 [12-10-2026 00:03:10] [I] Game over! Reached wave 7 with 0 players online on map Archipelago.
 [12-10-2026 00:03:10] [I] Selected next map to be Domain.
+[12-10-2026 00:15:31] [I] Game over! Reached wave 3 with 0 players online on map Domain.
+[12-10-2026 00:15:31] [I] Selected next map to be Archipelago.
