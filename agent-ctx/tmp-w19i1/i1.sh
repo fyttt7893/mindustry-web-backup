@@ -54,7 +54,7 @@ probe '(() => { const g=window.__game; g.state.rules.infiniteResources=true;
   try { g.research.unlockContent(conv); } catch(e) {}
   return "ok"; })()' >/dev/null
 moveto 300 200
-P2=$(probe '(() => { const g=window.__game; const w=g.world; const s=g.scene; const i=g.control.input;
+P2=$(probe '(() => { try{ const g=window.__game; const w=g.world; const s=g.scene; const i=g.control.input;
   const u=g.control.playerUnit(); if(!u) return "NO-UNIT";
   const conv=g.content.getByName(1,"conveyor");
   const c=document.querySelector("canvas"); const rct=c.getBoundingClientRect();
@@ -89,14 +89,15 @@ P2=$(probe '(() => { const g=window.__game; const w=g.world; const s=g.scene; co
       const p=calib(x,y); if(!p) continue;
       if(p[0]<10||p[0]>rct.width-10||p[1]<10||p[1]>rct.height-10) continue;
       if(uiAt(p)!=null) continue;
-      spot={x,y, block:w.tile(x,y).block()?w.tile(x,y).block().name:null,
-        floor:w.tile(x,y).floor()?w.tile(x,y).floor().name:null};
+      const tt=w.tile(x,y);
+      spot={x,y, block:tt.block?tt.block.name:null, floor:tt.floor?tt.floor.name:null};
       spotPt=p; break;
     }
   }
   if(ores.length===0) return "NO-ORE";
   if(!spot) return "NO-SPOT";
-  return JSON.stringify({spot, spotPt, ores, unit:[ux,uy]}); })()')
+  return JSON.stringify({spot, spotPt, ores, unit:[ux,uy]}); }
+  catch(e){ return "ERR:"+String(e&&e.message||e); } })()')
 echo "  geo=$P2"
 SPX=$(jget "$P2" "d['spotPt'][0]"); SPY=$(jget "$P2" "d['spotPt'][1]")
 SPOT=$(jget "$P2" "'%s' % (d['spot']['x'],d['spot']['y'],d['spot']['block'],d['spot']['floor'])")
@@ -159,7 +160,7 @@ echo "  during-hold=$DUR (mode=1 placing, select==spot)"
 release $SPX $SPY
 sleep 1.0
 B1=$(probe '(() => { const g=window.__game; const u=g.control.playerUnit(); const i=g.control.input; const w=g.world;
-  const i0=i.plans[0]; const tb=i0?w.tile(i0.x,i0.y).block():null; const sb=tb?tb.name:null;
+  const i0=i.plans[0]; const tb=i0?w.tile(i0.x,i0.y).block:null; const sb=tb?tb.name:null;
   return JSON.stringify({plans:i.plans.length, plan0:i0?[i0.x,i0.y]:null, siteBlock:sb,
     mineTile:u&&u.mineTile?[u.mineTile.x,u.mineTile.y]:null, mining:u?u.mining():null, actively:u?u.activelyBuilding():null}); })()')
 echo "  after-release=$B1 (plans>=1 = queued WHILE mining)"
@@ -170,7 +171,7 @@ SHOT4=0
 for k in $(seq 1 10); do
   sleep 2
   B2=$(probe '(() => { const g=window.__game; const u=g.control.playerUnit(); const i=g.control.input; const w=g.world;
-    const i0=i.plans[0]; const site=i.activeSite; const tb=i0?w.tile(i0.x,i0.y).block():((site&&site.tile)?site.tile.block():null);
+    const i0=i.plans[0]; const site=i.activeSite; const tb=i0?w.tile(i0.x,i0.y).block:((site&&site.tile)?site.tile.block:null);
     return JSON.stringify({plans:i.plans.length, plan0:i0?[i0.x,i0.y]:null,
       siteBlock:tb?tb.name:null, progress:site?Number(site.progressv.toFixed(2)):null,
       mineTile:u&&u.mineTile?[u.mineTile.x,u.mineTile.y]:null, mining:u?u.mining():null, actively:u?u.activelyBuilding():null}); })()')
@@ -184,7 +185,7 @@ done
 shot 07-build-done-mining-resumed
 SXX=$(jget "$P2" "d['spot']['x']"); SYY=$(jget "$P2" "d['spot']['y']")
 B3=$(probe '(() => { const g=window.__game; const u=g.control.playerUnit(); const i=g.control.input; const w=g.world;
-  const tb=w.tile('"$SXX"','"$SYY"').block();
+  const tb=w.tile('"$SXX"','"$SYY"').block;
   return JSON.stringify({plans:i.plans.length, spotBlock:tb?tb.name:null,
     mineTile:u&&u.mineTile?[u.mineTile.x,u.mineTile.y]:null, mining:u?u.mining():null}); })()')
 echo "  final=$B3 (spotBlock conveyor, plans 0, mining true = RESUMED)"
