@@ -67,7 +67,7 @@ P2=$(probe '(() => { try{ const g=window.__game; const w=g.world; const s=g.scen
   const c=document.querySelector("canvas"); const rct=c.getBoundingClientRect();
   const scr=(tx,ty)=>{ const v=g.renderer.worldToScreen((tx+0.5)*8,(ty+0.5)*8);
     return [Math.round(v.x*rct.width/c.width), Math.round(v.y*rct.height/c.height)]; };
-  const tileAt=(px,py)=>{ const m=i.mouseWorldAt(px,py); return [Math.floor(m.x/8), Math.floor(m.y/8)]; };
+  const tileAt=(px,py)=>{ const m=i.mouseWorldAt(px,py); return [Math.round(m.x/8), Math.round(m.y/8)]; };
   const calib=(tx,ty)=>{ const base=scr(tx,ty);
     for(const dx of [0,-8,8,-16,16,-24,24,-32,32]) for(const dy of [0,-8,8,-16,16,-24,24,-32,32]){
       const p=[base[0]+dx, base[1]+dy]; if(p[0]<5||p[1]<5||p[0]>rct.width-5||p[1]>rct.height-5) continue;
@@ -154,7 +154,7 @@ echo "  after-menu=$PK"
 echo "[3c] WHILE MINING: frame-separated press at calibrated valid spot"
 moveto $SPX $SPY
 PRE=$(probe '(() => { const g=window.__game; const s=g.scene; const u=g.control.playerUnit(); const i=g.control.input;
-  const m=i.mouseWorld(); const ct=[Math.floor(m.x/8),Math.floor(m.y/8)];
+  const m=i.mouseWorld(); const ct=[Math.round(m.x/8),Math.round(m.y/8)];
   return JSON.stringify({cursorTile:ct, uiHit:s.hit($SPX,$SPY,true)?true:false,
     mineTile:u&&u.mineTile?[u.mineTile.x,u.mineTile.y]:null, mining:u?u.mining():null}); })()')
 echo "  pre-press=$PRE (cursorTile==spot, mining true)"
