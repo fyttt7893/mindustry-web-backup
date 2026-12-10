@@ -23,6 +23,13 @@ press() { $A eval "(() => { const c=document.querySelector('canvas');
 release() { $A eval "(() => { const c=document.querySelector('canvas');
   c.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,cancelable:true,clientX:$1,clientY:$2,button:0,buttons:0,pointerId:1,pointerType:'mouse',isPrimary:true})); return 1; })()" >/dev/null 2>&1; }
 clickxy() { moveto $1 $2; press $1 $2; sleep 0.15; release $1 $2; sleep 0.7; }
+tapxy() { $A eval "(() => { const c=document.querySelector('canvas');
+  c.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,cancelable:true,clientX:$1,clientY:$2,button:0,buttons:0,pointerId:1,pointerType:'mouse',isPrimary:true}));
+  c.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,clientX:$1,clientY:$2,button:0,buttons:1,pointerId:1,pointerType:'mouse',isPrimary:true}));
+  return 1; })()" >/dev/null 2>&1
+  sleep 0.15
+  release $1 $2
+  sleep 0.7; }
 cleanup() { $A close >/dev/null 2>&1; }
 trap cleanup EXIT
 
@@ -74,7 +81,7 @@ P2=$(probe '(() => { try{ const g=window.__game; const w=g.world; const s=g.scen
       const t=w.tile(ux+dx,uy+dy);
       if(t && t.overlay && t.overlay.itemDrop && u.validMine(t)){
         const p=calib(ux+dx,uy+dy);
-        if(p && !(ores.some(o=>o.x===ux+dx&&o.y===uy+dy))) ores.push({x:ux+dx,y:uy+dy,pt:p});
+        if(p && uiAt(p)==null && !(ores.some(o=>o.x===ux+dx&&o.y===uy+dy))) ores.push({x:ux+dx,y:uy+dy,pt:p});
         if(ores.length>=3) break;
       }
     }
@@ -100,7 +107,7 @@ P2=$(probe '(() => { try{ const g=window.__game; const w=g.world; const s=g.scen
   catch(e){ return "ERR:"+String(e&&e.message||e); } })()')
 echo "  geo=$P2"
 SPX=$(jget "$P2" "d['spotPt'][0]"); SPY=$(jget "$P2" "d['spotPt'][1]")
-SPOT=$(jget "$P2" "'%s' % (d['spot']['x'],d['spot']['y'],d['spot']['block'],d['spot']['floor'])")
+SPOT=$(jget "$P2" "'(%s,%s) blk=%s flr=%s' % (d['spot']['x'],d['spot']['y'],d['spot']['block'],d['spot']['floor'])")
 echo "  spot=$SPOT click@($SPX,$SPY)"
 if [ -z "$SPX" ]; then shot 03-geo-fail; echo GEO-FAIL; exit 4; fi
 
@@ -108,10 +115,10 @@ echo "[3a] tap ore (calibrated, up to 3 candidates) -> mine"
 MINED=0
 for oi in 0 1 2; do
   OX=$(jget "$P2" "d['ores'][$oi]['pt'][0]"); OY=$(jget "$P2" "d['ores'][$oi]['pt'][1]")
-  OT=$(jget "$P2" "'%s' % (d['ores'][$oi]['x'],d['ores'][$oi]['y'])")
+  OT=$(jget "$P2" "'(%s,%s)' % (d['ores'][$oi]['x'],d['ores'][$oi]['y'])")
   [ -z "$OX" ] && break
-  echo "  try ore#$oi tile=$OT click@($OX,$OY)"
-  clickxy $OX $OY
+  echo "  try ore#$oi tile=$OT tap@($OX,$OY)"
+  tapxy $OX $OY
   M1=$(probe '(() => { const g=window.__game; const u=g.control.playerUnit();
     return JSON.stringify({mineTile:u&&u.mineTile?[u.mineTile.x,u.mineTile.y]:null, mining:u?u.mining():null}); })()')
   echo "  after-tap=$M1"
