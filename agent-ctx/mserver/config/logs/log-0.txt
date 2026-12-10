@@ -806,3 +806,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-10-2026 00:53:01] [I] Selected next map to be Ancient Caldera.
 [12-10-2026 00:58:35] [I] Game over! Reached wave 2 with 0 players online on map Ancient Caldera.
 [12-10-2026 00:58:35] [I] Selected next map to be Debris Field.
+[12-10-2026 01:04:44] [I] Game over! Reached wave 2 with 0 players online on map Debris Field.
+[12-10-2026 01:04:44] [I] Selected next map to be Tendrils.
