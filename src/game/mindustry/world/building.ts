@@ -231,6 +231,31 @@ const recentDamageTime = 60 * 5;
 const teamChangeEvent = new BuildTeamChangeEvent();
 const bulletDamageEvent = new BuildDamageEvent();
 
+// ---------------------------------------------------------------------------
+// deselect wiring (W21-A6, M2 — W20R-R5 handover)
+// ---------------------------------------------------------------------------
+
+/**
+ * Structural view of Java `control.input.config` (BlockConfigFragment —
+ * ui/blockconfig.ts). building.ts must NOT import that module directly: the
+ * edge building.ts → ui/blockconfig.ts → world/blocks/storage.ts → building.ts
+ * would reorder module evaluation and TDZ-crash the block classes (same class
+ * of cycle as BuildingFxHooks in building-hooks.ts). The real fragment is
+ * registered by ui/hud.ts at blockConfig.build time; a null hook = headless /
+ * UI not built (Java's `!headless` gate, BuildingComp.java L401).
+ */
+export interface BuildingConfigFragmentApi {
+  getSelected(): unknown;
+  hideConfig(): void;
+}
+
+let buildingConfigFragment: BuildingConfigFragmentApi | null = null;
+
+/** Registers the BlockConfigFragment singleton (called by ui/hud.ts). */
+export function setBuildingConfigFragment(frag: BuildingConfigFragmentApi | null): void {
+  buildingConfigFragment = frag;
+}
+
 export class Building {
   /** static counters (Java: Building.sleepingEntities) */
   public static sleepingEntities = 0;
@@ -992,7 +1017,16 @@ export class Building {
   }
 
   deselect(): void {
-    // UI wave (control.input.config)
+    // Java BuildingComp.deselect (L400-404):
+    //   if(!headless && control.input.config.getSelected() == self())
+    //       control.input.config.hideConfig();
+    // The UI wave (W20R-R5 M2) left this a stub; the fragment hook above is
+    // registered by hud.ts at boot, so a null hook covers Java's !headless
+    // gate (W21-A6).
+    if (!Vars.headless && buildingConfigFragment != null
+      && buildingConfigFragment.getSelected() === this) {
+      buildingConfigFragment.hideConfig();
+    }
   }
 
   /** Tile configuration. Defaults to null. Used for block rebuilding. */

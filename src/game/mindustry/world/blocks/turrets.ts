@@ -67,6 +67,7 @@ import {
   ShrapnelBulletType,
   SpaceLiquidBulletType,
 } from '../../entities/bullets';
+import { EmptyBulletType } from '../../entities/bullets-extra';
 import type { BulletOwner } from '../../entities/bullets';
 import {
   Timers,
@@ -307,6 +308,44 @@ interface AmmoDataExtra {
   /** BulletType.chargeEffect — string[] = Java MultiEffect children fired
    *  together (lancer: lancerLaserCharge + lancerLaserChargeBegin, Blocks.java L3587). */
   chargeEffect?: string | string[];
+  // ---- nested-bullet / v160.8 fields (all declared on AmmoData, blocks-def
+  // L100-211; consumed since W21-A6 — the W20R-R4 bullets-extra wiring) ----
+  /** BulletType.hitSize (breach carbide frag: 7, Blocks.java L4422). */
+  hitSize?: number;
+  /** BulletType.hittable (disperse surge interval bullet: false, L4962). */
+  hittable?: boolean;
+  /** BulletType.collides master toggle (titan oxide interval: false, L4780). */
+  collides?: boolean;
+  /** BulletType.instantDisappear (titan oxide interval: true, L4783). */
+  instantDisappear?: boolean;
+  /** BulletType.pierceArmor (titan carbide frag: true, L4728). */
+  pierceArmor?: boolean;
+  /** BulletType.scaledSplashDamage (titan frags: true, L4686/L4727). */
+  scaledSplashDamage?: boolean;
+  /** BulletType.lightningLengthRand (disperse surge interval: 4, L4957). */
+  lightningLengthRand?: number;
+  /** BulletType.lightningCone (disperse surge interval: 30, L4959). */
+  lightningCone?: number;
+  /** Java BulletType.fragBullet — nested ammo data, materialized recursively. */
+  fragBullet?: AmmoDataRef;
+  /** Java BulletType.fragOnHit (afflict: false — frags on despawn, L5044). */
+  fragOnHit?: boolean;
+  fragVelocityMin?: number;
+  fragVelocityMax?: number;
+  fragLifeMin?: number;
+  fragSpread?: number;
+  fragRandomSpread?: number;
+  /** Java BulletType.intervalBullet — nested ammo data, materialized recursively. */
+  intervalBullet?: AmmoDataRef;
+  bulletInterval?: number;
+  intervalBullets?: number;
+  intervalAngle?: number;
+  intervalSpread?: number;
+  intervalRandomSpread?: number;
+  /** Java BulletType.unitSort (v160.8 BulletType.java L125) — per-ammo target
+   *  sort; Turret.findEnemy prefers it over the block sort (v160.8
+   *  Turret.java L643, W20R-R7 handover). */
+  unitSort?: 'closest' | 'strongest' | 'grouped';
 }
 
 const ammoBulletCache = new WeakMap<object, BulletType>();
@@ -386,6 +425,14 @@ export function bulletFromAmmoData(data: AmmoDataRef): BulletType | null {
       type = new LightningBulletType();
       if (d.damage !== undefined) type.damage = d.damage;
       break;
+    case 'EmptyBulletType':
+      // Java EmptyBulletType (entities/bullet/EmptyBulletType.java L5-11) — a
+      // zero-speed, no-collision config holder for frag/interval spawn trees.
+      // Vanilla use: titan's oxide ammo cluster (Blocks.java L4771/L4776 —
+      // fragBullet + nested intervalBullet chain). W20R-R4 handover wiring.
+      type = new EmptyBulletType();
+      if (d.damage !== undefined) type.damage = d.damage;
+      break;
     case 'LaserBulletType':
       type = new LaserBulletType(d.damage ?? 1);
       if (d.length !== undefined) (type as LaserBulletType).length = d.length;
@@ -430,13 +477,61 @@ export function bulletFromAmmoData(data: AmmoDataRef): BulletType | null {
   if (d.lightning !== undefined) type.lightning = d.lightning;
   if (d.lightningDamage !== undefined) type.lightningDamage = d.lightningDamage;
   if (d.lightningLength !== undefined) type.lightningLength = d.lightningLength;
-  if (d.fragBullets !== undefined) {
+  // Nested frag bullet (Java BulletType.fragBullet): recursive materialization
+  // with the per-record WeakMap cache — when ONE AmmoData record is both
+  // fragBullet and intervalBullet (afflict: `fragBullet = intervalBullet = new
+  // BasicBulletType(3f, 35)` Blocks.java L5066) the cache returns the SAME
+  // BulletType instance, exactly like Java's shared object. Nested data exists
+  // for breach carbide (L4418), titan carbide (L4713), titan oxide
+  // EmptyBulletType (L4771) and afflict (L5066); the flat fragDamage fallback
+  // below remains for the content wave's approximated entries.
+  if (d.fragBullet != null) {
+    type.fragBullet = bulletFromAmmoData(d.fragBullet);
+  } else if (d.fragBullets !== undefined) {
     // content wave stores frag damage only; build a small frag bullet
-    type.fragBullets = d.fragBullets;
     const frag = new PlainBulletType(d.speed ?? 1, d.fragDamage ?? (d.damage ?? 1) / 2);
     frag.lifetime = type.lifetime * 0.6;
     type.fragBullet = frag;
   }
+  if (d.fragBullets !== undefined) type.fragBullets = d.fragBullets;
+  // Java BulletType frag-spread fields (breach carbide fragRandomSpread=0 /
+  // fragSpread=25 / fragVelocityMin=1 — Blocks.java L4414-4416; afflict
+  // fragVelocityMin=0.5 / fragVelocityMax=1.2 / fragLifeMin=0.5 — L5093-5096;
+  // titan carbide fragLifeMin=1.5 — L4710).
+  if (d.fragOnHit !== undefined) type.fragOnHit = d.fragOnHit;
+  if (d.fragVelocityMin !== undefined) type.fragVelocityMin = d.fragVelocityMin;
+  if (d.fragVelocityMax !== undefined) type.fragVelocityMax = d.fragVelocityMax;
+  if (d.fragLifeMin !== undefined) type.fragLifeMin = d.fragLifeMin;
+  if (d.fragSpread !== undefined) type.fragSpread = d.fragSpread;
+  if (d.fragRandomSpread !== undefined) type.fragRandomSpread = d.fragRandomSpread;
+  // Nested interval bullet (Java BulletType.intervalBullet + bulletInterval /
+  // intervalBullets / intervalAngle / intervalSpread / intervalRandomSpread):
+  // afflict (Blocks.java L5087-5091), disperse surge (L4952-4965), and titan
+  // oxide's nested EmptyBulletType carrier (L4771-4786) all fire sub-bullets
+  // every bulletInterval ticks from a moving/stationary parent.
+  if (d.intervalBullet != null) {
+    type.intervalBullet = bulletFromAmmoData(d.intervalBullet);
+  }
+  if (d.bulletInterval !== undefined) type.bulletInterval = d.bulletInterval;
+  if (d.intervalBullets !== undefined) type.intervalBullets = d.intervalBullets;
+  if (d.intervalAngle !== undefined) type.intervalAngle = d.intervalAngle;
+  if (d.intervalSpread !== undefined) type.intervalSpread = d.intervalSpread;
+  if (d.intervalRandomSpread !== undefined) type.intervalRandomSpread = d.intervalRandomSpread;
+  // flat v160.8/behavioral extras used by the Erekir nested trees
+  // (hitSize/hittable/collides/instantDisappear — Blocks.java L4422/L4962/
+  // L4780/L4783; pierceArmor L4728; scaledSplashDamage L4686/L4727;
+  // lightningLengthRand/lightningCone L4957/L4959).
+  if (d.hitSize !== undefined) type.hitSize = d.hitSize;
+  if (d.hittable !== undefined) type.hittable = d.hittable;
+  if (d.collides !== undefined) type.collides = d.collides;
+  if (d.instantDisappear !== undefined) type.instantDisappear = d.instantDisappear;
+  if (d.pierceArmor !== undefined) type.pierceArmor = d.pierceArmor;
+  if (d.scaledSplashDamage !== undefined) type.scaledSplashDamage = d.scaledSplashDamage;
+  if (d.lightningLengthRand !== undefined) type.lightningLengthRand = d.lightningLengthRand;
+  if (d.lightningCone !== undefined) type.lightningCone = d.lightningCone;
+  // Per-ammo unit target sort (v160.8 BulletType.java L125) — consumed by
+  // findBestUnit below (v160.8 Turret.java L643).
+  if (d.unitSort !== undefined) type.unitSort = d.unitSort;
   if (d.hitEffect !== undefined) type.hitEffect = d.hitEffect;
   if (d.despawnEffect !== undefined) type.despawnEffect = d.despawnEffect;
   if (d.shootEffect !== undefined) type.shootEffect = d.shootEffect;
@@ -1028,19 +1123,53 @@ export class TurretBuild extends BehaviorBuild {
   }
 
   /** Java Units.bestEnemy (Units.java L318-340) over the bridge query — sort
-   *  cost from Turret.unitSort (UnitSorts.java: closest = dst², strongest =
-   *  −maxHealth + dst²/6400 — foreshadow/lustre/scathe/malign set 'strongest',
-   *  Blocks.java L4236/L5206/L5634/L6245), targetPriority first, plus the
-   *  fog-visibility filter (Java L328 `e.inFogTo(team)`). */
+   *  cost from the UnitSorts table (Turret.unitSort / per-ammo
+   *  BulletType.unitSort), targetPriority first, plus the fog-visibility
+   *  filter (Java L328 `e.inFogTo(team)`). */
   protected findBestUnit(range: number, missiles: boolean): UnitRef | null {
     if (!this.shootsAir && !this.shootsGround) return null;
 
-    // Java UnitSorts.cost — 'closest' is the default (blocks-def L2401).
-    const sort = st<TurretStats>(this.block).unitSort ?? 'closest';
+    // Java v160.8 Turret.java L641-643 (findEnemy): the AMMO's unitSort
+    // overrides the block-level Turret.unitSort (v159.7 Turret.java L107,
+    // default UnitSorts.closest) unless it is the 'closest' default — titan's
+    // per-ammo sorts (Blocks.java L4702/L4741/L4820) and ripple's block sort
+    // ride on this (v160.8 addition, W20R-R7 handover).
+    const ammo = this.peekAmmo();
+    const ammoSort = ammo != null ? ammo.unitSort : 'closest';
+    const sort = ammoSort !== 'closest'
+      ? ammoSort
+      : (st<TurretStats>(this.block).unitSort ?? 'closest');
+
     const costOf = (u: UnitRef, dx: number, dy: number): number => {
       const dst2 = dx * dx + dy * dy;
-      // Java UnitSorts.java L13: strongest = (u,x,y) -> -u.maxHealth + Mathf.dst2(u.x,u.y,x,y)/6400f
-      return sort === 'strongest' ? -u.maxHealth() + dst2 / 6400 : dst2;
+      // Java UnitSorts.java (v159.7 L11-18, v160.8 L11-19) — the full Sortf
+      // table; v160.8 adds grouped (L19, defined L27-29).
+      switch (sort) {
+        case 'closest': return dst2; // L11: closest = Unit::dst2
+        case 'farthest': return -dst2; // L12
+        // L13: strongest = (u,x,y) -> -u.maxHealth + Mathf.dst2(u.x,u.y,x,y)/6400f
+        case 'strongest': return -u.maxHealth() + dst2 / 6400;
+        // L14: weakest = u.maxHealth + dst2/6400f
+        case 'weakest': return u.maxHealth() + dst2 / 6400;
+        default: {
+          // v160.8 L19/L27-29: grouped(0.003f) =
+          //   -u.team.data().getClustered(u.x,u.y) + Mathf.dst(u.x,u.y,x,y)*0.003f
+          // — prefers the densest ground-unit cluster (artillery clustering).
+          if (sort === 'grouped') {
+            const data = Team.all[u.team.id]?.data();
+            const clustered = data != null ? data.getClustered(u.x, u.y) : 0;
+            return -clustered + Math.sqrt(dst2) * 0.003;
+          }
+          // L15-18: armor/shield sorts — structural reads (0 for fakes).
+          const armor = (u as unknown as { armor?: number }).armor ?? 0;
+          const shield = (u as unknown as { shield?: number }).shield ?? 0;
+          if (sort === 'mostArmor') return -armor + dst2 / 6400;
+          if (sort === 'leastArmor') return armor + dst2 / 6400;
+          if (sort === 'mostShield') return -shield + dst2 / 6400;
+          if (sort === 'leastShield') return shield + dst2 / 6400;
+          return dst2;
+        }
+      }
     };
 
     let best: UnitRef | null = null;

@@ -77,6 +77,7 @@ import { fogRenderer } from './fogrenderer';
 import { fogControl, FogRenderHooks } from '../game/fogcontrol';
 import { addCustomChunk } from '../io/saveio';
 import { settings } from '@/game/arc/settings'; // W17-A5: Java Renderer.update L165-167 per-frame reads
+import type { TextureFilterName } from '@/game/arc/graphics/region'; // W21-A2: atlas filter setting (SettingsMenuDialog L545-557)
 import { drawGroundLegsPass } from '../entities/legs'; // W17-R3: legged/mech unit legs pre-pass
 
 // ---------------------------------------------------------------------------
@@ -105,12 +106,21 @@ export function atlasWorldFlipped(): boolean {
 // ---------------------------------------------------------------------------
 
 class RendererImpl {
-  /** Java Renderer members. */
-  readonly blocks = blockrenderer;
-  readonly minimap = minimap;
-  readonly units = unitrenderer;
+  /**
+   * Java Renderer members. Lazy getters (NOT field initializers): the
+   * graphics module graph is cyclic (renderer ⟷ blockrenderer/unitrenderer/
+   * minimap/fogrenderer via entities/game/world imports), and a field
+   * initializer `= blockrenderer` evaluates the import binding at
+   * `new RendererImpl()` (module scope, L1114) — under turbopack's chunk
+   * order that hit a TDZ "Cannot access 'blockrenderer' before
+   * initialization" and killed the whole page boot (W21-A8b). Live bindings
+   * read lazily from a getter resolve after the module graph settles.
+   */
+  get blocks() { return blockrenderer; }
+  get minimap() { return minimap; }
+  get units() { return unitrenderer; }
   /** Java Renderer.fog — the FogRenderer singleton (Renderer.java L43). */
-  readonly fog = fogRenderer;
+  get fog() { return fogRenderer; }
 
   /** minZoom = zooming out, maxZoom = zooming in, used by cutscenes. */
   minZoom = 1.5;
@@ -215,6 +225,27 @@ class RendererImpl {
     this.gl = gl;
     this.camera.yDown = false; // y-up world (arc/Mindustry convention)
 
+    // W21-A2 (Issue 2): Java applies the "linear" texture filter setting to
+    // every atlas page at startup (SettingsMenuDialog.java L552-557: `if
+    // (Core.settings.getBool("linear")) for(Texture tex : Core.atlas.getTextures())
+    // tex.setFilter(TextureFilter.linear, TextureFilter.linear)`; the default
+    // is `!mobile` → ON for desktop, registered at L545). The port loaded the
+    // .aatls page filters (all NEAREST — what the desktop release declares in
+    // its atlas file) and only registered the setting (dialogs.ts L1526 "gap"
+    // comment) without ever applying it, so every sprite — the cached floor
+    // meshes included — rendered NEAREST: at non-integer zoom/scale that
+    // duplicates texels unevenly per tile (visible as boundary shimmer /
+    // 撕裂感 in motion) and is globally crunchier than vanilla's smooth
+    // bilinear look. The release atlas pages carry a 1px DUPLICATED border
+    // around every region (verified pixel-level on sprites2.png grass1 /
+    // stone1 padding rings — Mindustry packs with PixmapPacker padding=2,
+    // duplicateBorder=true, MultiPacker.java L24), so LINEAR cannot bleed
+    // across regions — the same reason vanilla ships it on desktop.
+    // Runs BEFORE the inited guard so canvas-swap re-inits re-apply it to
+    // fresh atlas textures; the live settings-toggle callback (Java L546-550)
+    // is handed off to the dialogs owner — call renderer.applyAtlasFilterSetting().
+    this.applyAtlasFilterSetting();
+
     if (this.inited) return;
     this.inited = true;
 
@@ -283,6 +314,23 @@ class RendererImpl {
     if (world.width() > 0) {
       this.camera.position.set(world.unitWidth() / 2, world.unitHeight() / 2);
       this.camera.update();
+    }
+  }
+
+  /**
+   * Java SettingsMenuDialog L545-557 — apply the "linear" atlas filter
+   * setting (desktop default ON) to every atlas page texture. Exposed for the
+   * settings live-toggle callback (Java L546-550; dialogs.ts L1526 currently
+   * registers the pref without the callback — see W21-A2 handoff).
+   */
+  applyAtlasFilterSetting(): void {
+    const atlas = Core.atlas;
+    if (atlas === null) return;
+    // Java L545: default `!mobile` (desktop ON); L547: linear when on,
+    // nearest when off.
+    const filter: TextureFilterName = settings.getBool('linear', !Vars.mobile) ? 'linear' : 'nearest';
+    for (const tex of atlas.textures) {
+      tex.setFilter(filter, filter);
     }
   }
 

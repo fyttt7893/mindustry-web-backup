@@ -54,7 +54,7 @@ import { renderer } from '@/game/mindustry/graphics/renderer';
 import { Pal } from '@/game/mindustry/entities/effects';
 import { Layer } from '@/game/mindustry/graphics/layer';
 import { drawWorldText } from './drawtext';
-import { damagePopupPref } from './settings';
+import { damagePopupPref, healPopupPref } from './settings';
 
 /** Structural view of a unit (unit.ts fields used here). */
 interface UnitLike {
@@ -148,8 +148,10 @@ function makePopup(unit: UnitLike, amount: number, heal: boolean): Popup {
 
 /** HealthChangedEvent handler equivalent (L63-75): popup for a health delta. */
 function handleDelta(unit: UnitLike, delta: number): void {
-  // L66: negative delta (=heal) needs showHeal — our heal pref replaces it
   const heal = delta > 0;
+  // DamagePopup.java L66: `if(amount > 0 && !showHeal.get()) return` — heal
+  // popups are suppressed unless the showHeal pref is on
+  if (heal && !healPopupPref.get()) return;
   const map = heal ? healPopups : popups;
   const existing = map.get(unit.id);
   if (existing != null && existing.unit === unit) {

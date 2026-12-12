@@ -741,8 +741,13 @@ export class Block extends UnlockableContent {
   updateInUnits = true;
   /** if true, this block updates in payloads in units regardless of the experimental game rule. */
   alwaysUpdateInUnits = false;
-  /** if true, this block can be picked up in payloads. */
+  /** if true, this block can be picked up in payloads.
+   *  @deprecated (v160.8 Block.java L177-179) — superseded by allowedInPayloads
+   *  (same default/semantics; kept because the payloads wave still reads it). */
   canPickup = true;
+  /** If false, this block cannot be placed in payloads (v160.8 Block.java L71,
+   *  default true — W20R-R7 handover: deprecates canPickup). */
+  allowedInPayloads = true;
   /** if false, only incinerable liquids are dropped when deconstructing. */
   deconstructDropAllLiquid = false;
   /** Whether to use this block's color in the minimap. Only used for overlays. */
@@ -838,6 +843,10 @@ export class Block extends UnlockableContent {
   commandable = false;
   /** If true, the building inventory can be shown with the config. */
   allowConfigInventory = true;
+  /** If true, the building inventory will be placed diagonally on the top
+   *  right (v160.8 Block.java L271, default false — W20R-R7 handover; consumed
+   *  by the ItemBridge family config UI once blocks-def sets it). */
+  diagonalConfigInventory = false;
   /** Defines how large selection menus, such as that of sorters, should be. */
   selectionRows = 5;
   selectionColumns = 4;
@@ -960,6 +969,10 @@ export class Block extends UnlockableContent {
   forceTeam: Team | null = null;
   /** Whether this block has instant transfer. */
   instantTransfer = false;
+  /** Maximum number of instantTransfer consecutive blocks (v160.8 Block.java
+   *  L395, default 2 — W20R-R7 handover; instant-transfer chains longer than
+   *  this fall back to normal transfer). */
+  maxConsecutive = 2;
   /** Whether you can rotate this block after it is placed. */
   quickRotate = true;
   /** If true, this derelict block can be repaired by clicking it. */

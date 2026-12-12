@@ -537,9 +537,11 @@ function updateCrawlPhysics(unit: Unit, ps: UnitPhysState): void {
   const type = unit.type;
   const tilesize = Vars.tilesize;
 
-  // Java: L56 — only while moving (VelComp.moving = !vel.isZero(0.01f),
-  // arc per-component |v| < 0.01 test).
-  const moving = Math.abs(unit.vel.x) >= 0.01 || Math.abs(unit.vel.y) >= 0.01;
+  // Java: L56 — only while moving. moving() is VelComp L57-59
+  // `!vel.isZero(0.01f)` — arc isZero(margin) compares SQUARED length
+  // (Vec2.java L679-681: len2() < margin), i.e. speed >= 0.1 — NOT a
+  // per-component 0.01 test (W21-B2 numeric fix).
+  const moving = unit.vel.x * unit.vel.x + unit.vel.y * unit.vel.y >= 0.01;
   if (!moving) return;
 
   // Java: L59 — (int)max(0, hitSize / tilesize * 2f).

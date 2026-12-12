@@ -1,136 +1,327 @@
 /**
- * tooltable.ts — port of the MindustryX floating tool bar.
+ * tooltable.ts — port of the MindustryX NewToolTable (the quickTool window).
  *
- * Java source: TinyLake/MindustryX
- *   `src/mindustryX/features/ui/toolTable/NewToolTable.kt` L31-104 — a
- *   compact always-available button strip (black6 background, icon buttons
- *   with tooltips) holding the client's feature toggles (scan mode, block/
- *   unit/bullet render filters, effects, minimap, radar, ...) and quick
- *   commands. The upstream table lives in `ui.hudGroup` and is the single
- *   entry point to the mod's features (AdvanceToolTable adds the desktop
- *   detail panels behind it).
- *   The speed controls come from TimeControl.draw L66-87 (label x{speed} +
- *   /2, ×2, S, N buttons with tooltips).
+ * Java sources: TinyLake/MindustryX
+ *   - `src/mindustryX/features/ui/toolTable/NewToolTable.kt` L31-104 — the
+ *     quick settings grid: a Table with `Styles.black6` background holding a
+ *     GridTable whose buttons are `Vars.iconLarge`-sized. Upstream order
+ *     L39-73: 信/S/观/版/雾/法/扫 (multiplayer chat commands — not ported),
+ *     then the render toggles 块/兵/弹/效/墙 + `${Iconc.map}` minimap +
+ *     `${Iconc.blockRadar}` radar; L75-101 the custom-buttons row with the
+ *     `${Iconc.settings}` gear opening `Dialog("@settings")` filled by
+ *     `SettingsV2.buildSettingsTable` (non-modal, centered, margin 16,
+ *     ≤600×800). Only the ported features' buttons are present (the W20
+ *     feature selection); every button keeps its upstream icon glyph,
+ *     tooltip and checked-semantics:
+ *       · 块 (建筑显示) checked `blockRenderLevel > 0`, click cycles
+ *         blockRenderLevel0 (+1 mod 3, RenderExt.java L80 / SettingsV2.kt
+ *         L286-288),
+ *       · 兵 (兵种显示) checked `!unitHide`, click `unitHide.toggle()`,
+ *       · 弹 (子弹显示) checked `!noBulletShow`, click `noBulletShow.toggle()`,
+ *       · 效 (特效显示) checked `renderer.enableEffects`, click toggles the
+ *         vanilla "effects" setting and pushes it to the renderer,
+ *       · 墙 (墙体阴影显示) checked `Vars.enableDarkness`, click flips it,
+ *       · `${Iconc.blockRadar}` (雷达开关) plain button → ArcRadar toggle.
+ *   - `src/mindustryX/features/SettingsV2.kt` L130-386 — the settings dialog
+ *     content: search field + Icon.filter "only modified" toggle, categories
+ *     (accent title + 3px underline) with CheckPref checkboxes, reset
+ *     buttons (L152-155) and the ChoosePref slider row (L262-289).
+ *   - `src/mindustryX/features/ui/toolTable/AdvanceToolTable.kt` L34-133 —
+ *     the mappingTool window: warning line + 单位/队伍/建筑/规则 cheat
+ *     sections (not ported — W20 decision) + the 沙漏 (hourglass) row
+ *     holding TimeControl.draw (L131-132).
  *
  * Deviations (documented):
- *   - Only the ported features appear here (damage popups, wave info,
- *     spawner show, mouse info) — the upstream chat-command buttons
- *     (S/观察者/法国军礼 …) are multiplayer server commands, not applicable
- *     to the singleplayer web port.
- *   - Positioned top-center (upstream: bottom-left of the placement area);
- *     the vanilla web HUD already occupies the top-left (wave pane) and
- *     top-right (minimap), and the paused banner in the top-center is a
- *     transient overlay that does not collide with a small button strip.
+ *   - The vanilla "minimap" toggle button (`${Iconc.map}`, kt L56) is not
+ *     ported: this port's HUD minimap has no `Core.settings.minimap`
+ *     visibility wiring (mindustry/ui/hud.ts, another agent's file) —
+ *     handover item.
+ *   - Custom quick-buttons (quickButtons.customButtons — chat/script macros)
+ *     are not ported (multiplayer); the gear row shows the settings gear
+ *     only, with the upstream 自定义指令 tooltip (kt L100).
+ *   - The vanilla settings-menu "MindustryX" category (patch
+ *     0022-HC-Settings, settings.category.settingV2) lives in
+ *     mindustry/ui/dialogs.ts (another agent's file) — handover item; the
+ *     in-game entry is the gear button here (upstream NewToolTable.kt L82).
  */
 import { Table } from '@/game/arc/scene/table';
-import { Styles } from '@/game/mindustry/ui/styles';
+import { CheckBox, Slider } from '@/game/arc/scene/widgets';
+import { Dialog } from '@/game/arc/scene/dialog';
+import { Core } from '@/game/core';
+import { Color } from '@/game/arc/graphics/color';
+import { appSettings } from '@/game/mindustry/core/vars';
+import { renderer } from '@/game/mindustry/graphics/renderer';
+import * as blockrenderer from '@/game/mindustry/graphics/blockrenderer';
+import { Styles, Pal } from '@/game/mindustry/ui/styles';
+import { Icon, getUnicodeStr } from '@/game/mindustry/ui/icons';
 import { UI } from '@/game/mindustry/ui/ui';
-import { state } from '@/game/mindustry/core/state';
 import { mdt } from './mdtx-bundle';
+import { GridTable, overlayButtonPref } from './overlayui';
 import {
-  getGameSpeed, setGameSpeed, formatSpeed,
-} from './timecontrol';
-import { buildWaveInfoPanel, waveInfoVisible } from './waveinfo';
-import {
-  damagePopupPref, waveInfoPref, spawnerShowPref, mouseInfoPref,
-  unitHidePref, noBulletShowPref, blockRenderLevelPref, drawBarsPref,
-  unitHealthBarPref, radarPref, minimapExtPref, coreItemsExtPref,
+  unitHidePref, noBulletShowPref, blockRenderLevelPref,
+  damagePopupPref, healPopupPref, spawnerShowPref, mouseInfoPref,
+  unitHideExcludePlayersPref, drawBarsPref, drawBarsMendPref,
+  unitHealthBarPref, radarPref, type CheckPref,
 } from './settings';
+import { drawTimeControl } from './timecontrol';
 
-/** The wave-info panel row (waveinfo.ts owns the content). */
-let wavePanelHolder: Table | null = null;
+/** Vars.java L139: iconLarge = 8*5, iconMed = 8*4 (Scl.scl() is 1 on web). */
+const iconLarge = 8 * 5;
+const iconMed = 8 * 4;
 
-/** The block-render-level cycle button label (ChoosePref names, RenderExt L80). */
-function blockLevelShort(): string {
-  const level = ((blockRenderLevelPref.get() % 3) + 3) % 3;
-  if (level === 0) return '建:无';
-  if (level === 1) return '建:态';
-  return '建:全';
+/** `${Iconc.settings}` (icons.properties 59388=settings|icon-settings). */
+const settingsGlyph = '\uE87C';
+/** `${Iconc.blockRadar}` (icons.properties 63149=radar|block-radar-ui). */
+const radarGlyph = '\uF6ED';
+
+// ---------------------------------------------------------------------------
+// the settings dialog (SettingsV2.buildSettingsTable, NewToolTable.kt L82-99)
+// ---------------------------------------------------------------------------
+
+/** One SettingsV2 row: category + title + buildUI + modified (SettingsV2.Data). */
+interface SettingRow {
+  /** SettingsV2 Data.category — the name up to the first dot (kt L161). */
+  category: string;
+  /** Data.title — bundle settingV2.<name>.name (kt L162). */
+  title: string;
+  /** Data.buildUI() — the row element. */
+  build(table: Table): void;
+  /** Data.modified — `get() != default` (the onlyModified filter, kt L180). */
+  modified(): boolean;
 }
-function cycleBlockLevel(): void {
-  blockRenderLevelPref.set(((blockRenderLevelPref.get() + 2) % 3 + 3) % 3); // 2→1→0→2
-  const level = ((blockRenderLevelPref.get() % 3) + 3) % 3;
-  UI.announce(mdt(`mdtx.blockLevel.${level}`), 2);
+
+/** SettingsV2.addResetButton (SettingsV2.kt L152-155): Icon.undo, disabled
+ * while at the default, tooltip "@settingV2.reset". */
+function resetButton(t: Table, reset: () => void, disabled: () => boolean): void {
+  const cell = t.button(Icon.undo, Styles.clearNonei, reset)
+    .fillY().padLeft(8).tooltip(mdt('mdtx.settings.reset'));
+  cell.get().setDisabled(disabled);
 }
 
-/** NewToolTable init block — builds the whole strip. */
-function buildStrip(): Table {
+/** SettingsV2.CheckPref.UI (SettingsV2.kt L231-246): a CheckBox row. */
+function checkRow(category: string, title: string, pref: CheckPref): SettingRow {
+  return {
+    category,
+    title,
+    modified: () => pref.get() !== pref.getDefault(),
+    build(t: Table): void {
+      const box = new CheckBox(title);
+      box.changed(() => pref.set(box.isChecked));
+      box.update(() => box.setChecked(pref.get()));
+      t.add(box);
+      t.add().expandX();
+      resetButton(t, () => pref.set(pref.getDefault()), () => pref.get() === pref.getDefault());
+    },
+  };
+}
+
+/** The ported SettingsV2.ALL subset (upstream key per row in the comments). */
+function settingRows(): SettingRow[] {
+  return [
+    // damagePopup.* (DamagePopup.java L41-44)
+    checkRow('damagePopup', mdt('mdtx.settings.damagePopup.enable'), damagePopupPref),
+    checkRow('damagePopup', mdt('mdtx.settings.damagePopup.showHeal'), healPopupPref),
+    // entityRender.* (RenderExt.java L61-66)
+    checkRow('entityRender', mdt('mdtx.settings.entityRender.unitHide'), unitHidePref),
+    checkRow('entityRender', mdt('mdtx.settings.entityRender.unitHideExcludePlayers'), unitHideExcludePlayersPref),
+    checkRow('entityRender', mdt('mdtx.settings.entityRender.noBulletShow'), noBulletShowPref),
+    // gameUI.* (RenderExt.java L68-70 + OverlayUI.kt L451)
+    checkRow('gameUI', mdt('mdtx.settings.gameUI.spawnerWaveDisplay'), spawnerShowPref),
+    checkRow('gameUI', mdt('mdtx.settings.gameUI.mouseInfo'), mouseInfoPref),
+    // gameUI.overlayButton (OverlayUI.kt L451 CheckPref("gameUI.overlayButton",
+    // true) — registered into SettingsV2.ALL, so it shows in this dialog)
+    checkRow('gameUI', mdt('mdtx.settings.gameUI.overlayButton'), overlayButtonPref),
+    // block.renderLevel — ChoosePref (RenderExt.java L80 + SettingsV2.kt L285-289)
+    {
+      category: 'block',
+      title: mdt('mdtx.settings.block.renderLevel'),
+      modified: () => blockRenderLevelPref.get() !== blockRenderLevelPref.getDefault(),
+      build(t: Table): void {
+        // ChoosePref = SliderPref over the value names (SettingsV2.kt L262-281):
+        // Stack(slider, title+value label), minWidth 220, growX
+        const slider = new Slider(0, 2, 1, false);
+        slider.setValue(blockRenderLevelPref.get(), false);
+        slider.moved((v) => blockRenderLevelPref.set(Math.trunc(v)));
+        slider.update(() => slider.setValue(blockRenderLevelPref.get(), false));
+
+        const content = new Table();
+        content.touchable = 'disabled';
+        content.add(mdt('mdtx.settings.block.renderLevel')).left().growX();
+        content.label(() => mdt(`mdtx.blockLevel.${blockRenderLevelPref.get()}`))
+          .padLeft(10).right();
+
+        t.stack(slider, content).minWidth(220).growX();
+        resetButton(t, () => blockRenderLevelPref.set(2),
+          () => blockRenderLevelPref.get() === 2);
+      },
+    },
+    // old ARC settings MindustryX surfaces (bundle setting.*.name)
+    checkRow('arc', mdt('mdtx.settings.blockBars'), drawBarsPref),
+    checkRow('arc', mdt('mdtx.settings.blockBarsMend'), drawBarsMendPref),
+    checkRow('arc', mdt('mdtx.settings.unitHealthBar'), unitHealthBarPref),
+  ];
+}
+
+/** The category header (SettingsV2.CategoryUI.buildUI, SettingsV2.kt L335-343). */
+function categoryHeader(t: Table, title: string): void {
+  t.add(title).color(Pal.accent).padTop(10).padBottom(5).center().row();
+  t.image(Styles.accentDrawable, Pal.accent).growX().height(3).padBottom(10).row();
+}
+
+/**
+ * SettingsV2.buildSettingsTable (SettingsV2.kt L348-386): a search row
+ * (Icon.zoom + field + the Icon.filter onlyModified toggle) above the
+ * categorized setting rows, rebuilt on every search/filter change.
+ */
+function buildSettingsTable(): Table {
+  const root = new Table();
+  const searchTable = root.table().growX().get();
+  root.row();
+  const contentTable = root.table().growX().get();
+  root.row();
+
+  let settingSearch = '';
+  let onlyModified = false;
+  const rebuildContent = (): void => {
+    contentTable.clearChildren();
+    const categories = new Map<string, SettingRow[]>();
+    for (const row of settingRows()) {
+      if (onlyModified && !row.modified()) continue;
+      if (settingSearch.length > 0) {
+        // SettingsV2.kt L362-364 — match against the category + setting name
+        const q = settingSearch.toLowerCase();
+        const rowText = `${row.category} ${row.title}`.toLowerCase();
+        if (!rowText.includes(q)) continue;
+      }
+      const list = categories.get(row.category) ?? [];
+      list.push(row);
+      categories.set(row.category, list);
+    }
+    for (const [key, rows] of [...categories.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      contentTable.table((cat) => {
+        categoryHeader(cat, mdt(`mdtx.settings.cat.${key}`));
+        for (const row of rows) {
+          cat.table((r) => row.build(r)).growX().padBottom(4).row();
+        }
+      }).growX().padBottom(8).row();
+    }
+  };
+
+  searchTable.image(Icon.zoom);
+  searchTable.field('', (text) => {
+    settingSearch = text;
+    rebuildContent();
+  }).growX();
+  searchTable.button(Icon.filter, Styles.squareTogglei, iconMed, () => {
+    onlyModified = !onlyModified;
+    rebuildContent();
+  }).checked(() => onlyModified).tooltip(mdt('mdtx.settings.onlyModified'));
+
+  rebuildContent();
+  return root;
+}
+
+/** NewToolTable.kt L82-99 — the gear's "@settings" dialog (non-modal). */
+export function showMindustryXSettings(): void {
+  const scene = Core.scene;
+  if (scene == null) return;
+
+  const dialog = new Dialog(UI.get('settings'));
+  const content = buildSettingsTable();
+  dialog.cont.pane(content).grow().row();
+  dialog.cont.button(UI.get('close'), Icon.left, () => dialog.hide()).fillX().row();
+  dialog.closeOnBack();
+  dialog.isModal = false;
+  dialog.margin(16);
+  dialog.show();
+  // width = parent.width.coerceAtMost(600), height ≤ 800 (kt L97-98)
+  dialog.update(() => {
+    dialog.setWidth(Math.min(scene.getWidth(), 600));
+    dialog.setHeight(Math.min(scene.getHeight(), 800));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// NewToolTable (NewToolTable.kt L31-104)
+// ---------------------------------------------------------------------------
+
+/** NewToolTable toggle — flatToggleMenut + checked provider (kt L110-113). */
+function toggleButton(
+  grid: Table, icon: string, tooltip: string,
+  checked: () => boolean, action: () => void,
+): void {
+  grid.button(icon, Styles.flatToggleMenut, action)
+    .checked(() => checked())
+    .tooltip(tooltip);
+}
+
+/** NewToolTable plain button — cleart style (kt L106-108). */
+function plainButton(grid: Table, icon: string, tooltip: string, action: () => void): void {
+  grid.button(icon, Styles.cleart, action).tooltip(tooltip);
+}
+
+/** The quickTool window content (NewToolTable.init L34-103, ported subset). */
+export function buildNewToolTable(): Table {
   const root = new Table(Styles.black6);
-  root.touchable = 'childrenOnly';
-  root.margin(4);
+  const grid = new GridTable();
+  root.add(grid).growX().row();
+  grid.defaults().size(iconLarge);
 
-  // ── row 1: controls ─────────────────────────────────────────────────────
-  const row = new Table();
+  // L51-56 — the ported render toggles, in upstream order
+  toggleButton(grid, '块', mdt('mdtx.tool.blockRender'),
+    () => blockRenderLevelPref.get() > 0,
+    () => {
+      // RenderExt.blockRenderLevel0.cycle(): (get()+1) % 3
+      blockRenderLevelPref.set((blockRenderLevelPref.get() + 1) % 3);
+      UI.announce(mdt(`mdtx.blockLevel.${blockRenderLevelPref.get()}`), 2);
+    });
+  toggleButton(grid, '兵', mdt('mdtx.tool.unitShow'),
+    () => !unitHidePref.get(), () => unitHidePref.toggle());
+  toggleButton(grid, '弹', mdt('mdtx.tool.bulletShow'),
+    () => !noBulletShowPref.get(), () => noBulletShowPref.toggle());
+  toggleButton(grid, '效', mdt('mdtx.tool.effectsShow'),
+    () => renderer.enableEffects,
+    () => {
+      // Settings.toggle("effects") + Java Renderer.update applying it (the
+      // port pushes the value instead of polling — dialogs.ts applyGraphics
+      // is the vanilla equivalent)
+      const next = !appSettings().getBool('effects', true);
+      appSettings().putBool('effects', next);
+      renderer.enableEffects = next;
+    });
+  toggleButton(grid, '墙', mdt('mdtx.tool.darknessShow'),
+    () => blockrenderer.enableDarkness,
+    () => blockrenderer.setEnableDarkness(!blockrenderer.enableDarkness));
+  // L58 — the radar button: plain (not checked), toggles ArcRadar.mobileRadar
+  plainButton(grid, getUnicodeStr('radar') || radarGlyph, mdt('mdtx.tool.radar'),
+    () => radarPref.toggle());
 
-  row.add('[accent]MDTX').padRight(8);
-
-  // TimeControl.draw L66-73: label + /2 ×2 S N
-  row.label(() => formatSpeed(getGameSpeed())).width(48)
-    .tooltip(mdt('mdtx.toolbar.speed'));
-  row.button('/2', () => setGameSpeed(getGameSpeed() * 0.5))
-    .tooltip(mdt('mdtx.toolbar.speed.half')).size(44, 32);
-  row.button('×2', () => setGameSpeed(getGameSpeed() * 2))
-    .tooltip(mdt('mdtx.toolbar.speed.double')).size(44, 32);
-  row.button('[red]S', () => setGameSpeed(0))
-    .tooltip(mdt('mdtx.toolbar.speed.stop')).size(36, 32);
-  row.button('[green]N', () => setGameSpeed(1))
-    .tooltip(mdt('mdtx.toolbar.speed.normal')).size(36, 32);
-
-  // NewToolTable.kt L49-56 toggle-button pattern (flatToggleMenut + checked).
-  // R10c fix: row-2 labels must be DISTINCT 2-char shorts — the previous
-  // `.slice(0,2)` of 隐藏单位/隐藏弹丸 both produced 隐藏 (two identical
-  // buttons). Upstream NewToolTable uses ICONS per feature; the port uses
-  // explicit short bundle strings instead (see mdtx.toolbar.short.*).
-  addToggle(row, mdt('mdtx.toolbar.damagePopup').slice(0, 2), mdt('mdtx.toolbar.damagePopup'), damagePopupPref);
-  addToggle(row, mdt('mdtx.toolbar.waveInfo').slice(0, 2), mdt('mdtx.toolbar.waveInfo'), waveInfoPref);
-  addToggle(row, mdt('mdtx.toolbar.spawnerShow').slice(0, 3), mdt('mdtx.toolbar.spawnerShow'), spawnerShowPref);
-  addToggle(row, mdt('mdtx.toolbar.mouseInfo').slice(0, 2), mdt('mdtx.toolbar.mouseInfo'), mouseInfoPref);
-
-  root.add(row).row();
-
-  // ── row 2: batch-2 render filters + panels (RenderExt/ArcRadar/…) ────────
-  // R10c: distinct 2-char shorts via mdtx.toolbar.short.* (slice(0,2) made
-  // 隐藏单位 and 隐藏弹丸 both render 隐藏)
-  const row2 = new Table();
-  addToggle(row2, mdt('mdtx.toolbar.short.unitHide'), mdt('mdtx.toolbar.unitHide'), unitHidePref);
-  addToggle(row2, mdt('mdtx.toolbar.short.noBullet'), mdt('mdtx.toolbar.noBullet'), noBulletShowPref);
-  // ChoosePref cycle (SettingsV2 ChoosePref — no settings UI in the port; the
-  // button cycles the three levels and announces the new one)
-  const levelCell = row2.button(blockLevelShort(), cycleBlockLevel)
-    .tooltip(mdt('mdtx.toolbar.blockLevel')).size(52, 32);
-  levelCell.get().getLabel().setText(() => blockLevelShort());
-  addToggle(row2, mdt('mdtx.toolbar.short.blockBars'), mdt('mdtx.toolbar.blockBars'), drawBarsPref);
-  addToggle(row2, mdt('mdtx.toolbar.short.unitBars'), mdt('mdtx.toolbar.unitBars'), unitHealthBarPref);
-  addToggle(row2, mdt('mdtx.toolbar.short.radar'), mdt('mdtx.toolbar.radar'), radarPref);
-  addToggle(row2, mdt('mdtx.toolbar.short.minimapExt'), mdt('mdtx.toolbar.minimapExt'), minimapExtPref);
-  addToggle(row2, mdt('mdtx.toolbar.short.coreItems'), mdt('mdtx.toolbar.coreItems'), coreItemsExtPref);
-  root.add(row2).row();
-
-  // ── row 3: wave info panel (WaveInfoDisplay) ────────────────────────────
-  wavePanelHolder = new Table();
-  wavePanelHolder.add(buildWaveInfoPanel());
-  // panel visibility re-evaluated every frame (pref + wavy game gate)
-  wavePanelHolder.setVisible(() => waveInfoVisible());
-  root.add(wavePanelHolder).row();
+  // L75-101 — the custom-buttons GridTable row; only the settings gear is
+  // ported (custom chat/script macros are multiplayer-only)
+  const custom = new GridTable();
+  custom.defaults().size(iconLarge);
+  plainButton(custom, settingsGlyph, mdt('mdtx.tool.customButtons'), () => showMindustryXSettings());
+  root.add(custom).fillX().row();
 
   return root;
 }
 
-/** NewToolTable.toggle L110-113: flatToggleMenut button + checked provider. */
-function addToggle(row: Table, label: string, tooltip: string, pref: { get(): boolean; toggle(): void }): void {
-  row.button(label, () => pref.toggle())
-    .checked(() => pref.get())
-    .tooltip(tooltip)
-    .size(44, 32);
-}
+// ---------------------------------------------------------------------------
+// AdvanceToolTable — the mappingTool window (AdvanceToolTable.kt L34-133)
+// ---------------------------------------------------------------------------
 
-/** Builds and mounts the strip into the HUD group (ui.hudGroup.addChild). */
-export function initToolTable(): void {
-  const hud = UI.hudGroup;
-  if (hud == null) return;
-  const strip = buildStrip();
-  strip.setFillParent(true);
-  strip.top(); // top-center (default horizontal centering, no left/right bits)
-  strip.setVisible(() => state.isGame && !state.isEditor);
-  hud.addChild(strip);
+/**
+ * The mappingTool window content: the upstream warning line + the 沙漏
+ * (hourglass) row with TimeControl.draw. The 单位/队伍/建筑/规则 cheat
+ * sections are not ported (W20 decision — single-player map-making cheats
+ * out of scope for this port).
+ */
+export function buildAdvanceToolTable(): Table {
+  const root = new Table(Styles.black6);
+  // kt L45 — the yellow warning line
+  root.add(mdt('mdtx.mapping.warning')).color(Color.yellow).colspan(2).row();
+  // kt L131-132 — 沙漏： + table(TimeControl::draw)
+  root.add(mdt('mdtx.mapping.hourglass'));
+  root.table((t) => drawTimeControl(t));
+  return root;
 }

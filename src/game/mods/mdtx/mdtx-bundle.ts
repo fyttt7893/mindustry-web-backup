@@ -1,14 +1,21 @@
 /**
- * mdtx-bundle.ts — MindustryX mod strings (zh/en).
+ * mdtx-bundle.ts — MindustryX mod strings (zh/en), 1:1 with upstream.
  *
- * Java source: TinyLake/MindustryX `assets/bundles/bundle-mdtx.properties`
- * (zh, the upstream default — its `i(...)` inline helper returns Chinese) and
- * `bundle-mdtx_en.properties`. MindustryX keeps every user-visible string in
- * its own bundle files instead of hardcoding (AGENTS.md "用户可见文案应走
- * bundle/资源文件"); this port cannot touch the game's asset bundles (file
- * ownership), so the same key→string table lives here and resolves through
- * the active game locale (bundle.getLocale(), zh* → Chinese, else English —
- * matching the upstream zh-default split).
+ * Java sources: TinyLake/MindustryX
+ *   - `assets/bundles/bundle-mdtx.properties` (zh, the upstream default)
+ *     and `assets/bundles/bundle-mdtx_en.properties` (en) — the
+ *     `settingV2.*` / `overlayUI.tips` / `mdtx.wave.*` keys, copied verbatim
+ *     (markup included).
+ *   - `src/mindustryX/bundles/UiTextBundle.kt` (zh `i(...)` inline strings)
+ *     and `UiTextBundleEn.kt` L128-400 (`zhToEn` map) — every hardcoded UI
+ *     string MindustryX shows (tooltips, window chrome, dialogs), with the
+ *     official English translations.
+ *
+ * MindustryX keeps every user-visible string in its own bundles (AGENTS.md
+ * "用户可见文案应走 bundle/资源文件"); this port cannot touch the game's
+ * asset bundles (file ownership), so the same key→string table lives here
+ * and resolves through the active game locale (bundle.getLocale(), zh* →
+ * Chinese, else English — matching the upstream zh-default split).
  */
 import { bundle } from '@/game/mindustry/core/bundles';
 
@@ -16,56 +23,110 @@ import { bundle } from '@/game/mindustry/core/bundles';
 type MdtxEntry = readonly [string, string];
 
 const STRINGS: Record<string, MdtxEntry> = {
-  // -- tool table (NewToolTable.kt L39-73 tooltips) --------------------------
-  'mdtx.toolbar.speed': ['时间流速', 'Game speed'],
-  'mdtx.toolbar.speed.half': ['将时间流速放慢到一半', 'Halve the game speed'],
-  'mdtx.toolbar.speed.double': ['将时间流速加快到两倍', 'Double the game speed'],
-  'mdtx.toolbar.speed.stop': ['暂停时间', 'Pause time'],
-  'mdtx.toolbar.speed.normal': ['恢复原速', 'Restore normal speed'],
-  'mdtx.toolbar.damagePopup': ['伤害跳字', 'Damage popups'],
-  'mdtx.toolbar.waveInfo': ['波次信息', 'Wave info panel'],
-  'mdtx.toolbar.spawnerShow': ['出怪点显示', 'Spawn point info'],
-  'mdtx.toolbar.mouseInfo': ['鼠标坐标', 'Cursor coordinates'],
-  // -- TimeControl.java L47-49 bundle.currentGameSpeed ------------------------
-  'mdtx.speed.current': ['当前游戏速度: x{0}', 'Game speed: x{0}'],
-  // -- WaveInfoDisplay.java L39-51 --------------------------------------------
-  'mdtx.wave.prev': ['上一波', 'Previous wave'],
-  'mdtx.wave.next': ['下一波', 'Next wave'],
-  'mdtx.wave.reset': ['恢复当前波次', 'Back to current wave'],
-  'mdtx.wave.amount': ['数量', 'Units'],
-  'mdtx.wave.health': ['总血量', 'Total HP'],
-  'mdtx.wave.effHealth': ['有效血量', 'Effective HP'],
-  'mdtx.wave.dps': ['DPS', 'DPS'],
+  // -- OverlayUI (bundle overlayUI.tips + OverlayUI.kt/UIExtKt.kt i() texts) --
+  'mdtx.overlay.tips': [
+    '[gold]Tips:[]\n1. PC默认快捷键为Z，可在设置中修改。\n2. 面板锁定后可在游戏内显示。\n3. 并非所有面板需要锁定，左侧开关可当作折叠按钮。\n4. 面板锁定后内容区域保持不变，吸附会自动跟随。\n5. 手机可在窗口设置里面调整缩放，信息展示可以缩写，按钮可以放大。',
+    '[gold]Tips:[]\n1. Default PC shortcut is Z, you can change it in settings.\n2. After locking the panel, it can be displayed in-game.\n3. Not all panels need to be locked, the left switch can be used as a collapse button.\n4. After locking, the content area remains unchanged, and will snap to the edge.\n5. On mobile, you can adjust zoom in window settings, information display can be abbreviated, buttons can be enlarged.',
+  ],
+  'mdtx.overlay.addPanel': ['添加面板', 'Add Panel'],
+  'mdtx.overlay.notAvailable': ['当前不可用的面板:', 'Panels currently unavailable:'],
+  // the built-in WindowSetting row buttons (OverlayUI.kt L91-96, UiTextBundle
+  // "开关"/"锁定" → UiTextBundleEn L264 "Toggle" / L389 "Lock")
+  'mdtx.overlay.enable': ['开关', 'Toggle'],
+  'mdtx.overlay.lock': ['锁定', 'Lock'],
+  // window titles — bundle settingV2.overlayUI.*.name
+  'mdtx.overlayUI.quickTool': ['快速设置', 'Quick Settings'],
+  'mdtx.overlayUI.mappingTool': ['作图工具箱', 'Mapping Toolbox'],
+  'mdtx.overlayUI.coreItems': ['队伍资源显示', 'Team Resource Display'],
+  'mdtx.overlayUI.waveInfo': ['新波次信息显示', 'New Wave Info Display'],
+
+  // -- NewToolTable.kt L39-73 button tooltips (i() → UiTextBundleEn) --------
+  'mdtx.tool.blockRender': ['建筑显示', 'Block Rendering'],
+  'mdtx.tool.unitShow': ['兵种显示', 'Unit Rendering'],
+  'mdtx.tool.bulletShow': ['子弹显示', 'Bullet Rendering'],
+  'mdtx.tool.effectsShow': ['特效显示', 'Effects Rendering'],
+  'mdtx.tool.darknessShow': ['墙体阴影显示', 'Wall Shadow Rendering'],
+  'mdtx.tool.minimapShow': ['小地图显示', 'Minimap'],
+  'mdtx.tool.radar': ['雷达开关', 'Radar Toggle'],
+  // the gear tooltip — NewToolTable.customButtons.title
+  // (bundle settingV2.quickButtons.customButtons.name)
+  'mdtx.tool.customButtons': ['自定义指令', 'Custom Commands'],
+
+  // -- TimeControl.java L47-49/L69-86 (UiTextBundle + i()) -------------------
+  'mdtx.speed.current': ['当前游戏速度：{0}倍', 'Current game speed: {0} times'],
+  'mdtx.time.slow': ['将时间流速放慢到一半', 'Slow the flow of time to half'],
+  'mdtx.time.fast': ['将时间流速加快到两倍', 'Speed up time to 2x'],
+  'mdtx.time.pause': ['暂停时间', 'Pause time'],
+  'mdtx.time.normal': ['恢复原速', 'Return to original speed'],
+  'mdtx.time.fpsLock': ['帧率模拟', 'Frame rate simulation'],
+  'mdtx.time.fpsRange': ['允许的范围：2~9999', 'Allowed range: 2~9999'],
+
+  // -- AdvanceToolTable.kt L45/L131 (the mappingTool window) -----------------
+  'mdtx.mapping.warning': ['警告：该页功能主要供单机作图使用', 'Single-player map tools only.'],
+  'mdtx.mapping.hourglass': ['沙漏：', 'Hourglass:'],
+
+  // -- WaveInfoDisplay.java L39-51 + patch 0060 (bundle mdtx.wave.*) --------
+  'mdtx.wave.info': ['波次信息', 'Wave Info'],
+  'mdtx.wave.reset': ['恢复当前波次', 'Restore current wave'],
+  'mdtx.wave.jump': ['强制跳波', 'Force skip waves'],
+  'mdtx.wave.jumpConfirm': [
+    '[red]这是一个作弊功能[]\n快速跳转到目标波次(不刷兵)',
+    '[red]This is a cheat feature[]\nJump to the target wave instantly (without spawning enemies)',
+  ],
+  'mdtx.wave.set': ['波次设定', 'Wave Settings'],
+  'mdtx.wave.setLabel': ['设定查询波次', 'Set target wave'],
+  'mdtx.wave.noEnemies': ['该波次没有敌人', 'There are no enemies in this wave'],
+  // bundle mdtx.wave.legend / mdtx.wave.number (glyphs \uE86D \uE813 \uE810 \uE86E)
+  'mdtx.wave.legend': [
+    '\uE86D 为单位数量；\uE813 为单位血+盾；\uE810 为计算buff的血+盾；\uE86E 为预估DPS。在游戏中时会考虑地图出怪点数目',
+    '\uE86D Unit count; \uE813 Unit HP+Shield; \uE810 HP+Shield with Buffs; \uE86E Estimated DPS. Spawn points are considered in-game.',
+  ],
+  'mdtx.wave.number': ['第[accent]{0}[]波', 'Wave [accent]{0}[]'],
+  // bundle-mdtx.properties L316 mdtx.wave.loadMore
+  'mdtx.wave.loadMore': ['加载更多波次', 'Load More Waves'],
+
+  // -- SettingsV2 (bundle settingV2.*.name, category titles) ----------------
+  'mdtx.settings.onlyModified': ['只看已修改的设置', 'Only show modified settings'],
+  // bundle-mdtx.properties L64 settingV2.reset
+  'mdtx.settings.reset': ['[red]恢复默认设置', '[red]Reset to Default'],
+  'mdtx.settings.cat.entityRender': ['实体渲染相关', 'Entity Rendering'],
+  'mdtx.settings.cat.gameUI': ['游戏界面', 'Game UI'],
+  'mdtx.settings.cat.damagePopup': ['血量跳字(伤害跳字)', 'Health Popups (Damage Popups)'],
+  'mdtx.settings.cat.block': ['建筑相关设置', 'Block Settings'],
+  'mdtx.settings.cat.arc': ['学术功能', 'ARC Features'],
+  'mdtx.settings.entityRender.unitHide': ['隐藏单位', 'Hide Units'],
+  'mdtx.settings.entityRender.unitHideExcludePlayers': ['始终显示玩家单位', 'Always Show Player Units'],
+  'mdtx.settings.entityRender.noBulletShow': ['隐藏弹丸[grey]显著降低渲染(DW)开销', 'Hide Bullets [grey]Significantly reduces render (DW) cost'],
+  'mdtx.settings.gameUI.spawnerWaveDisplay': ['出生点波次信息显示', 'Spawn Point Wave Info Display'],
+  'mdtx.settings.gameUI.mouseInfo': ['显示鼠标坐标与距离', 'Display Mouse Info'],
+  'mdtx.settings.gameUI.overlayButton': ['OverlayUI按钮[grey]推荐PC使用快捷键Z', 'OverlayUI Button [grey]PC recommended shortcut: Z'],
+  'mdtx.settings.damagePopup.enable': ['开启血量跳字显示', 'Enable Health Popups'],
+  'mdtx.settings.damagePopup.showHeal': ['回血跳字[grey](否则只显示伤害)', 'Show Heal Popups [grey](Otherwise Only Shows Damage)'],
+  'mdtx.settings.block.renderLevel': ['建筑渲染等级', 'Block Render Level'],
+  // old ARC settings shown by MindustryX (bundle setting.*.name)
+  'mdtx.settings.blockBars': ['建筑属性', 'Building Attributes'],
+  'mdtx.settings.blockBarsMend': ['修复：进度条', 'Repair: Progress Bar'],
+  'mdtx.settings.unitHealthBar': ['单位属性', 'Unit Attributes'],
+
+  // -- RenderExt.java L80 ChoosePref block.renderLevel values ----------------
+  'mdtx.blockLevel.0': ['隐藏全部建筑', 'Hide all buildings'],
+  'mdtx.blockLevel.1': ['只显示建筑状态', 'Show building status only'],
+  'mdtx.blockLevel.2': ['全部显示', 'Show all'],
+
+  // -- NewCoreItemsDisplay window settings (bundle settingV2.coreItems.*) ----
+  'mdtx.coreItems.showItem': ['显示核心物品', 'Show Core Items'],
+  'mdtx.coreItems.showUnit': ['显示单位数量', 'Show Unit Count'],
+  'mdtx.coreItems.showPlan': ['显示建筑中数量', 'Show Building Count'],
+  'mdtx.coreItems.showPower': ['显示电网信息', 'Show Power Grid Info'],
+
   // -- ArcSpawnerShow.java (countdown label) ----------------------------------
   'mdtx.spawner.ground': ['地面', 'ground'],
   'mdtx.spawner.air': ['空军', 'air'],
-  'mdtx.spawner.none': ['该波次没有敌人', 'No enemies this wave'],
-  // -- RenderExt.drawMouseInfo L333-342 coordinateDistance --------------------
-  'mdtx.mouse.info': ['({0},{1}) 距离:{2}', '({0},{1}) dst:{2}'],
-  // -- RenderExt.java L80 ChoosePref block.renderLevel names -------------------
-  'mdtx.blockLevel.0': ['隐藏全部建筑', 'Hide all blocks'],
-  'mdtx.blockLevel.1': ['只显示建筑状态', 'Block status only'],
-  'mdtx.blockLevel.2': ['全部显示', 'Show everything'],
-  // -- NewToolTable toggle tooltips (batch 2) ----------------------------------
-  'mdtx.toolbar.unitHide': ['隐藏单位', 'Hide units'],
-  'mdtx.toolbar.noBullet': ['隐藏弹丸', 'Hide bullets'],
-  'mdtx.toolbar.blockLevel': ['建筑渲染层级', 'Block render level'],
-  'mdtx.toolbar.blockBars': ['建筑血条', 'Block health bars'],
-  'mdtx.toolbar.unitBars': ['单位血条', 'Unit health bars'],
-  'mdtx.toolbar.radar': ['雷达', 'Radar'],
-  'mdtx.toolbar.minimapExt': ['小地图增强', 'Minimap extras'],
-  'mdtx.toolbar.coreItems': ['核心资源面板', 'Core resource panel'],
-  // -- row-2 button shorts (R10c: distinct labels — upstream uses icons) -------
-  'mdtx.toolbar.short.unitHide': ['隐单', 'UnH'],
-  'mdtx.toolbar.short.noBullet': ['隐弹', 'NoB'],
-  'mdtx.toolbar.short.blockBars': ['建血', 'BHp'],
-  'mdtx.toolbar.short.unitBars': ['单血', 'UHp'],
-  'mdtx.toolbar.short.radar': ['雷达', 'Rdr'],
-  'mdtx.toolbar.short.minimapExt': ['小图', 'Map'],
-  'mdtx.toolbar.short.coreItems': ['资源', 'Res'],
-  // -- ArcRadar.java L88 ">> 雷达扫描中 <<" ------------------------------------
-  'mdtx.radar.scanning': ['>> 雷达扫描中 <<', '>> Radar scanning <<'],
-  // -- NewCoreItemsDisplay.java (bar.powerbalance / bar.powerstored semantics) --
+  // -- RenderExt.drawMouseInfo L333-342 (UiTextBundle.coordinateDistance) ----
+  'mdtx.mouse.info': ['{0},{1}\n距离: {2}', '{0},{1}\nDistance: {2}'],
+  // -- ArcRadar.java L88 (UiTextBundleEn ">> 雷达扫描中 <<") ------------------
+  'mdtx.radar.scanning': ['>> 雷达扫描中 <<', '>> Radar Scanning <<'],
+  // -- NewCoreItemsDisplay.java (bar.powerbalance / bar.powerstored) ---------
   'mdtx.power.balance': ['电力余额: {0}', 'Power balance: {0}'],
   'mdtx.power.stored': ['电力储备: {0} / {1}', 'Power stored: {0} / {1}'],
   // -- generic ----------------------------------------------------------------

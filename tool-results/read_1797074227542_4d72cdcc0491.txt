@@ -1,0 +1,658 @@
+    30→    30→import { getSound } from '@/game/arc/audio/audio';
+    31→    31→import { content, ContentType } from '@/game/mindustry/core/content';
+    32→    32→import { state, SpawnGroup, ItemStack } from '@/game/mindustry/core/state';
+    33→    33→import { Events, TileOverlayChangeEvent, WorldLoadEvent, UnitSpawnEvent, WaveEvent } from '@/game/mindustry/core/events';
+    34→    34→import { Team } from '@/game/mindustry/core/teams';
+    35→    35→import { Vars } from '@/game/mindustry/core/vars';
+    36→    36→import { world } from '@/game/mindustry/world/world';
+    37→    37→import { Geometry } from '@/game/mindustry/world/tile';
+    38→    38→import type { Tile } from '@/game/mindustry/world/tile';
+    39→    39→import type { Building } from '@/game/mindustry/world/building';
+    40→    40→import { Blocks } from '@/game/mindustry/content/blocks';
+    41→    41→import type { UnitType } from '@/game/mindustry/content/units';
+    42→    42→import type { Item } from '@/game/mindustry/type/types';
+    43→    43→import { StatusEffects } from '@/game/mindustry/content/statuses';
+    44→    44→import { Angles2 } from '@/game/mindustry/entities/groups';
+    45→    45→import type { Unit } from '@/game/mindustry/entities/unit';
+    46→    46→import type { StatusEffect } from '@/game/mindustry/type/types';
+    47→    47→import { Fx } from '@/game/mindustry/entities/effects';
+    48→    48→import { Damage } from '@/game/mindustry/entities/damage';
+    49→    49→import { assignSpawnAI } from '@/game/mindustry/ai';
+    50→    50→
+    51→    51→const tilesize = Vars.tilesize;
+    52→    52→
+    53→    53→/** Java WaveSpawner constants. */
+    54→    54→const margin = 0;
+    55→    55→const coreMargin = tilesize * 2;
+    56→    56→const maxSteps = 30;
+    57→    57→
+    58→    58→// ---------------------------------------------------------------------------
+    59→    59→// Waves (mindustry.game.Waves) — spawn layouts
+    60→    60→// ---------------------------------------------------------------------------
+    61→    61→
+    62→    62→function group(type: string, init: (g: SpawnGroup) => void): SpawnGroup {
+    63→    63→  const g = new SpawnGroup(type);
+    64→    64→  init(g);
+    65→    65→  return g;
+    66→    66→}
+    67→    67→
+    68→    68→/**
+    69→    69→ * Waves.get() — the default spawn layout (exact port): dagger → crawler →
+    70→    70→ * flare progression, pulsars/maces mid-game, bosses (scepter/reign/vela...)
+    71→    71→ * late.
+    72→    72→ */
+    73→    73→export function defaultSpawns(): SpawnGroup[] {
+    74→    74→  return [
+    75→    75→    group('dagger', (g) => { g.end = 10; g.unitScaling = 2; g.max = 30; }),
+    76→    76→    group('crawler', (g) => { g.begin = 4; g.end = 13; g.unitAmount = 2; g.unitScaling = 1.5; }),
+    77→    77→    group('flare', (g) => { g.begin = 12; g.end = 16; g.unitScaling = 1; }),
+    78→    78→    group('dagger', (g) => { g.begin = 11; g.unitScaling = 1.7; g.spacing = 2; g.max = 4; g.shieldScaling = 25; }),
+    79→    79→    group('pulsar', (g) => { g.begin = 13; g.spacing = 3; g.unitScaling = 0.5; g.max = 25; }),
+    80→    80→    group('mace', (g) => { g.begin = 7; g.spacing = 3; g.unitScaling = 2; g.end = 30; }),
+    81→    81→    group('dagger', (g) => { g.begin = 12; g.unitScaling = 1; g.unitAmount = 4; g.spacing = 2; g.shieldScaling = 20; g.max = 14; }),
+    82→    82→    group('mace', (g) => { g.begin = 28; g.spacing = 3; g.unitScaling = 1; g.end = 40; g.shieldScaling = 20; }),
+    83→    83→    group('spiroct', (g) => { g.begin = 45; g.spacing = 3; g.unitScaling = 1; g.max = 10; g.shieldScaling = 30; g.shields = 100; g.effect = 'overdrive'; }),
+    84→    84→    group('pulsar', (g) => { g.begin = 120; g.spacing = 2; g.unitScaling = 3; g.unitAmount = 5; g.effect = 'overdrive'; }),
+    85→    85→    group('flare', (g) => { g.begin = 16; g.unitScaling = 1; g.spacing = 2; g.shieldScaling = 20; g.max = 20; }),
+    86→    86→    group('quasar', (g) => { g.begin = 82; g.spacing = 3; g.unitAmount = 4; g.unitScaling = 3; g.shieldScaling = 30; g.effect = 'overdrive'; }),
+    87→    87→    group('pulsar', (g) => { g.begin = 41; g.spacing = 5; g.unitAmount = 1; g.unitScaling = 3; g.shields = 640; g.max = 25; }),
+    88→    88→    group('fortress', (g) => { g.begin = 40; g.spacing = 5; g.unitAmount = 2; g.unitScaling = 2; g.max = 20; g.shieldScaling = 30; }),
+    89→    89→    group('nova', (g) => { g.begin = 35; g.spacing = 3; g.unitAmount = 4; g.effect = 'overdrive'; g.end = 60; g.items = new ItemStack('blast-compound', 60); }),
+    90→    90→    group('dagger', (g) => { g.begin = 42; g.spacing = 3; g.unitAmount = 4; g.effect = 'overdrive'; g.end = 130; g.max = 30; g.items = new ItemStack('pyratite', 100); }),
+    91→    91→    group('horizon', (g) => { g.begin = 40; g.unitAmount = 2; g.spacing = 2; g.unitScaling = 2; g.shieldScaling = 20; }),
+    92→    92→    group('flare', (g) => { g.begin = 50; g.unitAmount = 4; g.unitScaling = 3; g.spacing = 5; g.shields = 100; g.shieldScaling = 10; g.effect = 'overdrive'; g.max = 20; }),
+    93→    93→    group('zenith', (g) => { g.begin = 50; g.unitAmount = 2; g.unitScaling = 3; g.spacing = 5; g.max = 16; g.shieldScaling = 30; }),
+    94→    94→    group('nova', (g) => { g.begin = 53; g.unitAmount = 2; g.unitScaling = 3; g.spacing = 4; g.shieldScaling = 30; }),
+    95→    95→    group('atrax', (g) => { g.begin = 31; g.unitAmount = 4; g.unitScaling = 1; g.spacing = 3; g.shieldScaling = 10; }),
+    96→    96→    group('scepter', (g) => { g.begin = 41; g.unitAmount = 1; g.unitScaling = 1; g.spacing = 30; g.shieldScaling = 30; }),
+    97→    97→    group('reign', (g) => { g.begin = 81; g.unitAmount = 1; g.unitScaling = 1; g.spacing = 40; g.shieldScaling = 30; }),
+    98→    98→    group('antumbra', (g) => { g.begin = 120; g.unitAmount = 1; g.unitScaling = 1; g.spacing = 40; g.shieldScaling = 30; }),
+    99→    99→    group('vela', (g) => { g.begin = 100; g.unitAmount = 1; g.unitScaling = 1; g.spacing = 30; g.shieldScaling = 30; }),
+   100→   100→    group('corvus', (g) => { g.begin = 145; g.unitAmount = 1; g.unitScaling = 1; g.spacing = 35; g.shieldScaling = 30; g.shields = 100; }),
+   101→   101→    group('horizon', (g) => { g.begin = 90; g.unitAmount = 2; g.unitScaling = 3; g.spacing = 4; g.shields = 40; g.shieldScaling = 30; }),
+   102→   102→    group('toxopid', (g) => { g.begin = 210; g.unitAmount = 1; g.unitScaling = 1; g.spacing = 35; g.shields = 1000; g.shieldScaling = 35; }),
+   103→   103→  ];
+   104→   104→}
+   105→   105→
+   106→   106→/** rand.chance (arc Rand). */
+   107→   107→function chance(rand: Rand, p: number): boolean {
+   108→   108→  return rand.nextFloat() < p;
+   109→   109→}
+   110→   110→
+   111→   111→/** Structs.random(rand, arr) — uniform random element. */
+   112→   112→function randomOf(rand: Rand, arr: string[][]): string[] {
+   113→   113→  return arr[rand.nextIntBound(arr.length)];
+   114→   114→}
+   115→   115→
+   116→   116→/**
+   117→   117→ * Waves.generate — procedural spawn layout for a difficulty in [0, 1] (port
+   118→   118→ * of the Java algorithm, driven by our seeded Rand so maps are reproducible
+   119→   119→ * from the map seed).
+   120→   120→ *
+   121→   121→ * Overloads mirror Java (Waves.java):
+   122→   122→ * - generateSpawns(difficulty) — the 1-param overload (Java L258-260): applies
+   123→   123→ *   the pow(difficulty, 1.12) power curve "to make starting sectors easier"
+   124→   124→ *   and uses a fresh Rand;
+   125→   125→ * - generateSpawns(difficulty, rand, ...) — the 5-param chain (Java L263+):
+   126→   126→ *   NO power curve. Planet generators (SerpuloPlanetGenerator.java L741) call
+   127→   127→ *   this form with the sector's raw difficulty. W20R-F1 D6c: the curve used
+   128→   128→ *   to be (incorrectly) applied inside this path as well, double-curving
+   129→   129→ *   every planet-generator wave table.
+   130→   130→ */
+   131→   131→export function generateSpawns(difficulty: number): SpawnGroup[];
+   132→   132→export function generateSpawns(difficulty: number, rand: Rand, attack?: boolean, airOnly?: boolean, naval?: boolean): SpawnGroup[];
+   133→   133→export function generateSpawns(difficulty: number, rand?: Rand, attack = false, airOnly = false, naval = false): SpawnGroup[] {
+   134→   134→  if (rand === undefined) {
+   135→   135→    // Java Waves.generate(float) — 1-param overload (L258-260): curve + new Rand().
+   136→   136→    // The port has no unseeded Rand (Java seeds from nanoTime) — random seed.
+   137→   137→    return generateSpawns(Math.pow(difficulty, 1.12), new Rand(BigInt(Math.floor(Math.random() * 1e9))), attack, airOnly, naval);
+   138→   138→  }
+   139→   139→  // (W20R-F1 D6c: the power curve used to be re-applied here, double-curving
+   140→   140→  // every planet-generator wave table — Java's 5-param overload has no pow.)
+   141→   141→
+   142→   142→  const speciesAll: string[][] = [
+   143→   143→    ['dagger', 'mace', 'fortress', 'scepter', 'reign'],
+   144→   144→    ['nova', 'pulsar', 'quasar', 'vela', 'corvus'],
+   145→   145→    ['crawler', 'atrax', 'spiroct', 'arkyid', 'toxopid'],
+   146→   146→    ['risso', 'minke', 'bryde', 'sei', 'omura'],
+   147→   147→    ['retusa', 'oxynoe', 'cyerce', 'aegires', 'navanax'],
+   148→   148→    ['flare', 'horizon', 'zenith', chance(rand, 0.5) ? 'quad' : 'antumbra', chance(rand, 0.1) ? 'quad' : 'eclipse'],
+   149→   149→  ];
+   150→   150→
+   151→   151→  const unit = (name: string): UnitType | null => content.getByName<UnitType>(ContentType.unit, name);
+   152→   152→
+   153→   153→  let species = airOnly
+   154→   154→    ? speciesAll.filter((v) => unit(v[0])?.flying === true)
+   155→   155→    : speciesAll.slice();
+   156→   156→
+   157→   157→  if (naval) {
+   158→   158→    species = species.filter((v) => {
+   159→   159→      const t = unit(v[0]);
+   160→   160→      return t?.flying === true || t?.naval === true;
+   161→   161→    });
+   162→   162→  } else {
+   163→   163→    species = species.filter((v) => unit(v[0])?.naval !== true);
+   164→   164→  }
+   165→   165→
+   166→   166→  const fspec = species;
+   167→   167→
+   168→   168→  const out: SpawnGroup[] = [];
+   169→   169→
+   170→   170→  // max reasonable wave, after which everything gets boring
+   171→   171→  const cap = 150;
+   172→   172→
+   173→   173→  const shieldStart = 30;
+   174→   174→  const shieldsPerWave = 20 + difficulty * 30;
+   175→   175→  const scaling = [1, 2, 3, 4, 5];
+   176→   176→
+   177→   177→  const createProgression = (start: number): void => {
+   178→   178→    // main sequence
+   179→   179→    let curSpecies = randomOf(rand, fspec);
+   180→   180→    let curTier = 0;
+   181→   181→
+   182→   182→    for (let i = start; i < cap;) {
+   183→   183→      const f = i;
+   184→   184→      // Java: rand.random(8, 16) + (int)Mathf.lerp(5f, 0f, difficulty) + curTier * 4
+   185→   185→      const next = (rand.nextIntBound(9) + 8) + Math.trunc(5 + (0 - 5) * difficulty) + curTier * 4;
+   186→   186→
+   187→   187→      const shieldAmount = Math.max((i - shieldStart) * shieldsPerWave, 0);
+   188→   188→      const space = start === 0 ? 1 : rand.nextIntBound(2) + 1; // rand.random(1, 2)
+   189→   189→      const ctier = curTier;
+   190→   190→
+   191→   191→      // main progression
+   192→   192→      out.push(group(curSpecies[Math.min(curTier, curSpecies.length - 1)], (g) => {
+   193→   193→        g.unitAmount = f === start ? 1 : Math.max(1, Math.trunc(6 / scaling[ctier]));
+   194→   194→        g.begin = f;
+   195→   195→        g.end = f + next >= cap ? SpawnGroup.never : f + next;
+   196→   196→        g.max = 13;
+   197→   197→        g.unitScaling = (difficulty < 0.4 ? rand.range(2.5, 5) : rand.range(1, 4)) * scaling[ctier];
+   198→   198→        g.shields = shieldAmount;
+   199→   199→        g.shieldScaling = shieldsPerWave;
+   200→   200→        g.spacing = space;
+   201→   201→      }));
+   202→   202→
+   203→   203→      // extra progression that tails out, blends in
+   204→   204→      out.push(group(curSpecies[Math.min(curTier, curSpecies.length - 1)], (g) => {
+   205→   205→        // Java L331: unitAmount = 3 / (int)scaling[ctier] — INTEGER division,
+   206→   206→        // 0 at tier ≥ 4 (no Math.max clamp; W20R-F1 D6a).
+   207→   207→        g.unitAmount = Math.trunc(3 / scaling[ctier]);
+   208→   208→        g.begin = f + next - 1;
+   209→   209→        g.end = f + next + (rand.nextIntBound(5) + 6); // rand.random(6, 10)
+   210→   210→        g.max = 6;
+   211→   211→        g.unitScaling = rand.range(2, 4);
+   212→   212→        g.spacing = rand.nextIntBound(3) + 2; // rand.random(2, 4)
+   213→   213→        g.shields = shieldAmount / 2;
+   214→   214→        g.shieldScaling = shieldsPerWave;
+   215→   215→      }));
+   216→   216→
+   217→   217→      i += next + 1;
+   218→   218→      if (curTier < 3 || (chance(rand, 0.05) && difficulty > 0.8)) {
+   219→   219→        curTier++;
+   220→   220→      }
+   221→   221→
+   222→   222→      // do not spawn bosses
+   223→   223→      curTier = Math.min(curTier, 3);
+   224→   224→
+   225→   225→      // small chance to switch species
+   226→   226→      if (chance(rand, 0.3)) {
+   227→   227→        curSpecies = randomOf(rand, fspec);
+   228→   228→      }
+   229→   229→    }
+   230→   230→  };
+   231→   231→
+   232→   232→  createProgression(0);
+   233→   233→
+   234→   234→  // Java L358: step = 5 + rand.random(5) — arc Rand.random(int) = nextInt(max+1)
+   235→   235→  // (Rand.java L199-201), so the range is [5, 10] (W20R-F1 D6b).
+   236→   236→  let step = 5 + rand.nextIntBound(6);
+   237→   237→
+   238→   238→  while (step <= cap) {
+   239→   239→    createProgression(step);
+   240→   240→    // Java: step += (int)(rand.random(15, 30) * Mathf.lerp(1f, 0.5f, difficulty))
+   241→   241→    step += Math.trunc(rand.range(15, 30) * (1 - 0.5 * difficulty));
+   242→   242→  }
+   243→   243→
+   244→   244→  const bossWave = Math.trunc(rand.range(50, 70) * (1 - 0.5 * difficulty));
+   245→   245→  const bossSpacing = Math.max(1, Math.trunc(rand.range(25, 40) * (1 - 0.5 * difficulty)));
+   246→   246→
+   247→   247→  const bossTier = difficulty < 0.6 ? 3 : 4;
+   248→   248→
+   249→   249→  // main boss progression
+   250→   250→  out.push(group(randomOf(rand, species)[bossTier], (g) => {
+   251→   251→    g.unitAmount = 1;
+   252→   252→    g.begin = bossWave;
+   253→   253→    g.spacing = bossSpacing;
+   254→   254→    g.end = SpawnGroup.never;
+   255→   255→    g.max = 16;
+   256→   256→    g.unitScaling = bossSpacing;
+   257→   257→    g.shieldScaling = shieldsPerWave;
+   258→   258→    g.effect = 'boss';
+   259→   259→  }));
+   260→   260→
+   261→   261→  // alt boss progression
+   262→   262→  out.push(group(randomOf(rand, species)[bossTier], (g) => {
+   263→   263→    g.unitAmount = 1;
+   264→   264→    g.begin = bossWave + (rand.nextIntBound(3) + 3) * bossSpacing; // rand.random(3, 5)
+   265→   265→    g.spacing = bossSpacing;
+   266→   266→    g.end = SpawnGroup.never;
+   267→   267→    g.max = 16;
+   268→   268→    g.unitScaling = bossSpacing;
+   269→   269→    g.shieldScaling = shieldsPerWave;
+   270→   270→    g.effect = 'boss';
+   271→   271→  }));
+   272→   272→
+   273→   273→  const finalBossStart = 120 + rand.nextIntBound(30);
+   274→   274→
+   275→   275→  // final boss waves
+   276→   276→  out.push(group(randomOf(rand, species)[bossTier], (g) => {
+   277→   277→    g.unitAmount = 1;
+   278→   278→    g.begin = finalBossStart;
+   279→   279→    g.spacing = Math.max(1, Math.trunc(bossSpacing / 2));
+   280→   280→    g.end = SpawnGroup.never;
+   281→   281→    g.unitScaling = bossSpacing;
+   282→   282→    g.shields = 500;
+   283→   283→    g.shieldScaling = shieldsPerWave * 4;
+   284→   284→    g.effect = 'boss';
+   285→   285→  }));
+   286→   286→
+   287→   287→  // final boss waves (alt)
+   288→   288→  out.push(group(randomOf(rand, species)[bossTier], (g) => {
+   289→   289→    g.unitAmount = 1;
+   290→   290→    g.begin = finalBossStart + 15;
+   291→   291→    g.spacing = Math.max(1, Math.trunc(bossSpacing / 2));
+   292→   292→    g.end = SpawnGroup.never;
+   293→   293→    g.unitScaling = bossSpacing;
+   294→   294→    g.shields = 500;
+   295→   295→    g.shieldScaling = shieldsPerWave * 4;
+   296→   296→    g.effect = 'boss';
+   297→   297→  }));
+   298→   298→
+   299→   299→  // add megas to heal the base
+   300→   300→  if (attack && difficulty >= 0.5) {
+   301→   301→    // Java: rand.random(1, 3 + (int)(difficulty*2))
+   302→   302→    const amount = rand.nextIntBound(Math.max(1, 3 + Math.trunc(difficulty * 2))) + 1;
+   303→   303→
+   304→   304→    for (let i = 0; i < amount; i++) {
+   305→   305→      const wave = rand.nextIntBound(18) + 3; // rand.random(3, 20)
+   306→   306→      out.push(group('mega', (g) => {
+   307→   307→        g.unitAmount = 1;
+   308→   308→        g.begin = wave;
+   309→   309→        g.end = wave;
+   310→   310→        g.max = 16;
+   311→   311→      }));
+   312→   312→    }
+   313→   313→  }
+   314→   314→
+   315→   315→  // shift back waves on higher difficulty for a harder start
+   316→   316→  const shift = Math.max(Math.trunc(difficulty * 14 - 5), 0);
+   317→   317→
+   318→   318→  for (const g of out) {
+   319→   319→    g.begin -= shift;
+   320→   320→    g.end -= shift;
+   321→   321→  }
+   322→   322→
+   323→   323→  return out;
+   324→   324→}
+   325→   325→
+   326→   326→// ---------------------------------------------------------------------------
+   327→   327→// generated-spawn stash (see module header note)
+   328→   328→// ---------------------------------------------------------------------------
+   329→   329→
+   330→   330→let generatedSpawns: SpawnGroup[] | null = null;
+   331→   331→
+   332→   332→/**
+   333→   333→ * Registers a generator-produced spawn layout (gen/generators.ts). Used when a
+   334→   334→ * fresh rules object would otherwise wipe `rules.spawns` (sibling startGame
+   335→   335→ * replaces state.rules after world generation).
+   336→   336→ */
+   337→   337→export function setGeneratedSpawns(groups: SpawnGroup[] | null): void {
+   338→   338→  generatedSpawns = groups;
+   339→   339→}
+   340→   340→
+   341→   341→/** Installs default/generated spawns when the rules have none (SaveVersion behavior). */
+   342→   342→function ensureSpawns(): void {
+   343→   343→  if (!state.rules.waves) return;
+   344→   344→  if (state.rules.spawns.length > 0) return;
+   345→   345→  state.rules.spawns = generatedSpawns !== null ? generatedSpawns.slice() : defaultSpawns();
+   346→   346→}
+   347→   347→
+   348→   348→// ---------------------------------------------------------------------------
+   349→   349→// WaveSpawner
+   350→   350→// ---------------------------------------------------------------------------
+   351→   351→
+   352→   352→interface GroundSpawnCons {
+   353→   353→  (x: number, y: number, shockwave: boolean): void;
+   354→   354→}
+   355→   355→
+   356→   356→interface FlyerSpawnCons {
+   357→   357→  (x: number, y: number): void;
+   358→   358→}
+   359→   359→
+   360→   360→class WaveSpawnerImpl {
+   361→   361→  /** Java private members (kept public here for introspection/tests). */
+   362→   362→  readonly tmp = new Vec2();
+   363→   363→  spawns: Tile[] = [];
+   364→   364→  spawning = false;
+   365→   365→  any = false;
+   366→   366→  firstSpawn: Tile | null = null;
+   367→   367→
+   368→   368→  /** countdown for the `spawning` window (Java Time.run(121f)). */
+   369→   369→  private spawnTimer = 0;
+   370→   370→
+   371→   371→  constructor() {
+   372→   372→    Events.on(WorldLoadEvent, () => this.reset());
+   373→   373→
+   374→   374→    Events.on(TileOverlayChangeEvent, (e) => {
+   375→   375→      if (e.previous === Blocks.spawn) {
+   376→   376→        const idx = this.spawns.indexOf(e.tile as Tile);
+   377→   377→        if (idx !== -1) this.spawns.splice(idx, 1);
+   378→   378→      }
+   379→   379→      if (e.overlay === Blocks.spawn) {
+   380→   380→        this.spawns.push(e.tile as Tile);
+   381→   381→      }
+   382→   382→    });
+   383→   383→  }
+   384→   384→
+   385→   385→  /** Java getFirstSpawn. */
+   386→   386→  getFirstSpawn(): Tile | null {
+   387→   387→    this.firstSpawn = null;
+   388→   388→    this.eachGroundSpawn2((cx, cy) => {
+   389→   389→      this.firstSpawn = world.tile(cx, cy);
+   390→   390→    });
+   391→   391→    return this.firstSpawn;
+   392→   392→  }
+   393→   393→
+   394→   394→  countSpawns(): number {
+   395→   395→    return this.spawns.length;
+   396→   396→  }
+   397→   397→
+   398→   398→  getSpawns(): Tile[] {
+   399→   399→    return this.spawns;
+   400→   400→  }
+   401→   401→
+   402→   402→  /** @return true if the given position of a non-wave-team unit is near a ground spawn point. */
+   403→   403→  playerNear(x: number, y: number, team: { id: number }): boolean {
+   404→   404→    return state.hasSpawns() && this.spawns.some((g) =>
+   405→   405→      Mathf.dst(g.x * tilesize, g.y * tilesize, x, y) < state.rules.dropZoneRadius &&
+   406→   406→      team.id !== state.rules.waveTeam.id);
+   407→   407→  }
+   408→   408→
+   409→   409→  // -- spawning (Logic.runWave target) --------------------------------------
+   410→   410→
+   411→   411→  /** Logic.runWave → spawner.spawnEnemies(). */
+   412→   412→  spawnEnemies(): void {
+   413→   413→    this.spawning = true;
+   414→   414→    this.spawnTimer = 121;
+   415→   415→
+   416→   416→    ensureSpawns();
+   417→   417→
+   418→   418→    this.eachGroundSpawn(-1, (spawnX, spawnY, doShockwave) => {
+   419→   419→      if (doShockwave) {
+   420→   420→        this.doShockwave(spawnX, spawnY);
+   421→   421→      }
+   422→   422→    });
+   423→   423→
+   424→   424→    for (const g of state.rules.spawns) {
+   425→   425→      if (g.type == null) continue;
+   426→   426→
+   427→   427→      let spawned = g.getSpawned(state.wave - 1);
+   428→   428→      if (spawned === 0) continue;
+   429→   429→
+   430→   430→      // Java WaveSpawner.java L76-82: campaign waves scale by the planet
+   431→   431→      // difficulty enemySpawn multiplier (boss squads floor, others round)
+   432→   432→      // — W12-A7c D7a.
+   433→   433→      if (state.isCampaign) {
+   434→   434→        const mult = state.campaignEnemySpawnMultiplier;
+   435→   435→        const boss = g.effect != null && g.effect === 'boss';
+   436→   436→        spawned = Math.max(1, boss ? Math.trunc(spawned * mult) : Math.round(spawned * mult)); // Java Mathf.round
+   437→   437→      }
+   438→   438→
+   439→   439→      const type = content.getByName<UnitType>(ContentType.unit, g.type);
+   440→   440→      if (type == null) continue;
+   441→   441→
+   442→   442→      if (type.flying) {
+   443→   443→        const spread = margin / 1.5;
+   444→   444→
+   445→   445→        this.eachFlyerSpawn(g.spawn, (spawnX, spawnY) => {
+   446→   446→          for (let i = 0; i < spawned; i++) {
+   447→   447→            // Java Mathf.range(x) = random(-x, x) — the arc port has no range()
+   448→   448→            this.spawnUnit(g, spawnX + Mathf.random(-spread, spread), spawnY + Mathf.random(-spread, spread));
+   449→   449→          }
+   450→   450→        });
+   451→   451→      } else {
+   452→   452→        const spread = tilesize * 2;
+   453→   453→
+   454→   454→        this.eachGroundSpawn(g.spawn, (spawnX, spawnY, _shockwave) => {
+   455→   455→          for (let i = 0; i < spawned; i++) {
+   456→   456→            // Tmp.v1.rnd(spread) (Vec2.java L408-411): random angle,
+   457→   457→            // CONSTANT radius — a RING, not a disc (W12-A7c D7b).
+   458→   458→            const ang = Math.random() * Math.PI * 2;
+   459→   459→            this.spawnUnit(g, spawnX + Math.cos(ang) * spread, spawnY + Math.sin(ang) * spread);
+   460→   460→          }
+   461→   461→        });
+   462→   462→      }
+   463→   463→    }
+   464→   464→  }
+   465→   465→
+   466→   466→  /** Task contract alias. */
+   467→   467→  spawn(): void {
+   468→   468→    this.spawnEnemies();
+   469→   469→  }
+   470→   470→
+   471→   471→  /** WaveSpawner.spawnUnit + SpawnGroup.createUnit. */
+   472→   472→  spawnUnit(g: SpawnGroup, x: number, y: number): void {
+   473→   473→    const type = content.getByName<UnitType>(ContentType.unit, g.type);
+   474→   474→    if (type == null) return;
+   475→   475→
+   476→   476→    const team = g.team == null ? state.rules.waveTeam : Team.get(g.team);
+   477→   477→    const rotation = Angles2.angle(x, y, (world.width() / 2) * tilesize, (world.height() / 2) * tilesize);
+   478→   478→
+   479→   479→    // SpawnGroup.createUnit
+   480→   480→    const spawned = type.spawn(team, x, y, rotation);
+   481→   481→
+   482→   482→    if (g.effect != null) {
+   483→   483→      const effect = content.getByName<StatusEffect>(ContentType.status, g.effect);
+   484→   484→      if (effect != null && effect.name !== 'none') spawned.apply(effect, 999999);
+   485→   485→    }
+   486→   486→
+   487→   487→    if (g.items != null) {
+   488→   488→      const it = content.getByName<Item>(ContentType.item, g.items.item);
+   489→   489→      if (it != null) spawned.addItem(it, g.items.amount);
+   490→   490→    }
+   491→   491→
+   492→   492→    spawned.shield = g.getShield(state.wave - 1);
+   493→   493→
+   494→   494→    this.spawnEffect(spawned);
+   495→   495→  }
+   496→   496→
+   497→   497→  /** WaveSpawner.doShockwave. */
+   498→   498→  doShockwave(x: number, y: number): void {
+   499→   499→    Fx.spawnShockwave.at(x, y, state.rules.dropZoneRadius);
+   500→   500→    Damage.damage(state.rules.waveTeam, x, y, state.rules.dropZoneRadius, 99999999, true);
+   501→   501→  }
+   502→   502→
+   503→   503→  // -- spawn point iteration (exact Java ports) -------------------------------
+   504→   504→
+   505→   505→  eachGroundSpawn2(cons: (x: number, y: number) => void): void {
+   506→   506→    this.eachGroundSpawn(-1, (x, y, _shock) => cons(Math.round(x / tilesize), Math.round(y / tilesize)));
+   507→   507→  }
+   508→   508→
+   509→   509→  private eachGroundSpawn(filterPos: number, cons: GroundSpawnCons): void {
+   510→   510→    if (state.hasSpawns()) {
+   511→   511→      for (const spawn of this.spawns) {
+   512→   512→        if (filterPos !== -1 && filterPos !== spawn.pos()) continue;
+   513→   513→
+   514→   514→        cons(spawn.worldx(), spawn.worldy(), true);
+   515→   515→      }
+   516→   516→    }
+   517→   517→
+   518→   518→    if (state.rules.wavesSpawnAtCores && state.rules.attackMode && state.teams.isActive(state.rules.waveTeam) &&
+   519→   519→      state.teams.playerCores().length > 0) {
+   520→   520→      const firstCore = state.teams.playerCores()[0] as Building;
+   521→   521→      for (const core of state.rules.waveTeam.cores() as Building[]) {
+   522→   522→        if (filterPos !== -1 && filterPos !== core.pos()) continue;
+   523→   523→        // core.commandPos not ported — walk toward the player core instead
+   524→   524→
+   525→   525→        this.tmp.set(firstCore.x - core.x, firstCore.y - core.y);
+   526→   526→        const limit = coreMargin + core.block!.size * tilesize / 2 * Math.SQRT2;
+   527→   527→        const l0 = this.tmp.len();
+   528→   528→        if (l0 > 0) {
+   529→   529→          this.tmp.scl(limit / l0);
+   530→   530→        }
+   531→   531→
+   532→   532→        let steps = 0;
+   533→   533→        let valid = false;
+   534→   534→
+   535→   535→        // keep moving forward until the max step amount is reached
+   536→   536→        while (steps++ < maxSteps) {
+   537→   537→          const tx = Math.round((core.x + this.tmp.x) / tilesize);
+   538→   538→          const ty = Math.round((core.y + this.tmp.y) / tilesize);
+   539→   539→          this.any = false;
+   540→   540→          Geometry.circle(tx, ty, world.width(), world.height(), 3, (x, y) => {
+   541→   541→            if (world.solid(x, y)) this.any = true;
+   542→   542→          });
+   543→   543→
+   544→   544→          // nothing is in the way, spawn it
+   545→   545→          if (!this.any) {
+   546→   546→            valid = true;
+   547→   547→            break;
+   548→   548→          }
+   549→   549→
+   550→   550→          // make the vector longer
+   551→   551→          const len = this.tmp.len();
+   552→   552→          if (len === 0) break;
+   553→   553→          this.tmp.scl((len + tilesize * 1.1) / len);
+   554→   554→        }
+   555→   555→
+   556→   556→        if (valid) {
+   557→   557→          cons(core.x + this.tmp.x, core.y + this.tmp.y, false);
+   558→   558→        }
+   559→   559→      }
+   560→   560→    }
+   561→   561→  }
+   562→   562→
+   563→   563→  private eachFlyerSpawn(filterPos: number, cons: FlyerSpawnCons): void {
+   564→   564→    for (const tile of this.spawns) {
+   565→   565→      if (filterPos !== -1 && filterPos !== tile.pos()) continue;
+   566→   566→
+   567→   567→      if (!state.rules.airUseSpawns) {
+   568→   568→        const angle = Angles2.angle(world.width() / 2, world.height() / 2, tile.x, tile.y);
+   569→   569→        const trns = Math.max(world.width(), world.height()) * Math.SQRT2 * tilesize;
+   570→   570→        const spawnX = Mathf.clamp((world.width() * tilesize) / 2 + Angles2.trnsx(angle, trns), -margin, world.width() * tilesize + margin);
+   571→   571→        const spawnY = Mathf.clamp((world.height() * tilesize) / 2 + Angles2.trnsy(angle, trns), -margin, world.height() * tilesize + margin);
+   572→   572→        cons(spawnX, spawnY);
+   573→   573→      } else {
+   574→   574→        cons(tile.worldx(), tile.worldy());
+   575→   575→      }
+   576→   576→    }
+   577→   577→
+   578→   578→    if (state.rules.wavesSpawnAtCores && state.rules.attackMode && state.teams.isActive(state.rules.waveTeam)) {
+   579→   579→      for (const core of state.rules.waveTeam.cores() as Building[]) {
+   580→   580→        if (filterPos !== -1 && filterPos !== core.pos()) continue;
+   581→   581→
+   582→   582→        cons(core.x, core.y);
+   583→   583→      }
+   584→   584→    }
+   585→   585→  }
+   586→   586→
+   587→   587→  countGroundSpawns(): number {
+   588→   588→    let count = 0;
+   589→   589→    this.eachGroundSpawn2(() => count++);
+   590→   590→    return count;
+   591→   591→  }
+   592→   592→
+   593→   593→  countFlyerSpawns(): number {
+   594→   594→    let count = 0;
+   595→   595→    this.eachFlyerSpawn(-1, () => count++);
+   596→   596→    return count;
+   597→   597→  }
+   598→   598→
+   599→   599→  isSpawning(): boolean {
+   600→   600→    return this.spawning;
+   601→   601→  }
+   602→   602→
+   603→   603→  reset(): void {
+   604→   604→    this.spawning = false;
+   605→   605→    this.spawns.length = 0;
+   606→   606→
+   607→   607→    for (const tile of world.tiles) {
+   608→   608→      if (tile.overlay === Blocks.spawn) {
+   609→   609→        this.spawns.push(tile);
+   610→   610→      }
+   611→   611→    }
+   612→   612→  }
+   613→   613→
+   614→   614→  /** Applies the standard wave spawn effects to a unit - invincibility, unmoving. */
+   615→   615→  spawnEffect(unit: Unit): void {
+   616→   616→    unit.apply(StatusEffects.unmoving, 30);
+   617→   617→    unit.apply(StatusEffects.invincible, 60);
+   618→   618→    unit.spawnedByCore = false;
+   619→   619→    // Java: UnitType.create → controller prov (per-type aiController; default
+   620→   620→    // GroundAI/FlyingAI). Types with a dedicated AI (crawler/oct/quell/disrupt/
+   621→   621→    // renale/latum/manifold — see ai/index.ts) get it; others keep 'attack'.
+   622→   622→    unit.controller = assignSpawnAI(unit) ? 'ai' : 'attack';
+   623→   623→
+   624→   624→    Events.fire(new UnitSpawnEvent(unit));
+   625→   625→    // Call.spawnEffect (client side)
+   626→   626→    Fx.unitSpawn.at(unit.x, unit.y, unit.rotation);
+   627→   627→    Time.run(30, () => Fx.spawn.at(unit.x, unit.y));
+   628→   628→  }
+   629→   629→
+   630→   630→  // -- per-frame (logic driver hook) -----------------------------------------
+   631→   631→
+   632→   632→  /**
+   633→   633→   * Called by logic.update() every tick. Handles:
+   634→   634→   * - lazily binding the state.runWave hook (waveRunner),
+   635→   635→   * - the `spawning` window countdown,
+   636→   636→   * - installing default spawn layouts.
+   637→   637→   */
+   638→   638→  update(): void {
+   639→   639→    // bind the runWave hook once (state.reset() does not clear it)
+   640→   640→    if (state.waveRunner == null) {
+   641→   641→      state.waveRunner = () => this.spawnEnemies();
+   642→   642→    }
+   643→   643→
+   644→   644→    if (this.spawning) {
+   645→   645→      this.spawnTimer -= Time.delta;
+   646→   646→      if (this.spawnTimer <= 0) this.spawning = false;
+   647→   647→    }
+   648→   648→
+   649→   649→    if (state.rules.waves && state.rules.spawns.length === 0) {
+   650→   650→      ensureSpawns();
+   651→   651→    }
+   652→   652→  }
+   653→   653→}
+   654→   654→
+   655→   655→/** The WaveSpawner singleton (`Vars.spawner`). */
+   656→   656→export const waves = new WaveSpawnerImpl();
+   657→   657→
+   658→   658→// bind immediately so any state.runWave() call spawns enemies (module side effect)
+   659→   659→state.waveRunner = () => waves.spawnEnemies();
+   660→   660→
+   661→   661→/** Fires the waveSpawn announcement sound (Java: Control's WaveEvent listener). */
+   662→   662→export function playWaveSpawnSound(): void {
+   663→   663→  getSound('waveSpawn').play();
+   664→   664→}
+   665→   665→
+   666→   666→// Java Control: Events.on(WaveEvent.class, e -> Sounds.waveSpawn.play())
+   667→   667→Events.on(WaveEvent, () => {
+   668→   668→  playWaveSpawnSound();
+   669→   669→});
+   670→   670→
+   671→   671→/**
+   672→   672→ * Java Teams.updateTeamStats L238-240 — the Groups.player pass: every player
+   673→   673→ * is re-added to its team's TeamData.players each frame (the list was cleared
+   674→   674→ * by Teams.updateTeamStats just before). Lives here instead of teams.ts
+   675→   675→ * because teams.ts cannot import Vars (vars.ts imports teams.ts — cycle);
+   676→   676→ * logic.update calls this immediately after state.teams.updateTeamStats().
+   677→   677→ * (W20R-F1 D1: the old updateTeamUnitStats unit/boss rebuild moved into
+   678→   678→ * Teams.updateTeamStats itself — Java's single-function structure.)
+   679→   679→ */
+   680→   680→export function updateTeamPlayerStats(): void {
+   681→   681→  // Java Groups.player — singleplayer: the one local player.
+   682→   682→  const player = Vars.player;
+   683→   683→  if (player != null) {
+   684→   684→    state.teams.get(player.team).players.push(player);
+   685→   685→  }
+   686→   686→}
+   687→   687→

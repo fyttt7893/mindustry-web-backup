@@ -11,11 +11,18 @@
  *  - arc FrameworkMessage ids: Ping=0, DiscoverHost=1, KeepAlive=2,
  *    RegisterUDP=3, RegisterTCP=4 (ArcNetProvider L590-631),
  *  - net.Packets ids (Net.java static block L46-56 + Call.registerPackets
- *    order, extracted from the v159.7 release jar — W16-A5 F4):
- *    0 StreamBegin, 1 StreamChunk, 2 WorldStream, 3 ConnectPacket,
- *    4 AssetRequirementStream, 5 AssetStream, then CallPackets 6..164
- *    (28 ClientSnapshot, 33 ConnectConfirm, 60 Kick(KickReason),
- *    61 Kick(String), 117 SetPosition, 133 StateSnapshot …).
+ *    order): the CallPacket ids are assigned alphabetically by the @Remote
+ *    annotation processor and SHIFT BETWEEN RELEASES when new packets are
+ *    added. W21-A8 extracted the registry of BOTH release jars by reflection
+ *    (mindustry.net.Net.packetToId dump; evidence:
+ *    /tmp/W21-A8-v160.8-packet-ids.txt, 173 entries):
+ *      v159.7: 33 ConnectConfirm, 60 Kick(KickReason), 61 Kick(String);
+ *      v160.8: 33 ConnectCall, 34 ConnectConfirm, 65 Kick(KickReason),
+ *              66 Kick(String) — base ids 0..6 unchanged in both.
+ *    The port advertises v160.8 (core/vars.ts Version.build 160), so the
+ *    v160.8 registry is authoritative here.
+ *    (28 ClientSnapshot, 117 SetPosition, 133 StateSnapshot are v159.7 ids —
+ *    in-world sync is unported and only reads them for logging.)
  *
  * LZ4 block decompression is implemented here (no npm packages allowed; the
  * format is the public LZ4 block format — sequences of token/literals/offset/
@@ -34,12 +41,14 @@ export const PACKET_WORLD_STREAM = 2;
 export const PACKET_CONNECT = 3;
 export const PACKET_ASSET_REQUIREMENT_STREAM = 4;
 export const PACKET_ASSET_STREAM = 5;
-/** Call.connectConfirm — client→server after the world stream (empty payload). */
-export const PACKET_CONNECT_CONFIRM = 33;
-/** Call.kick(KickReason) — 1 byte ordinal (TypeIO.writeKick L825-827). */
-export const PACKET_KICK_REASON = 60;
-/** Call.kick(String) — TypeIO.writeString payload. */
-export const PACKET_KICK_STRING = 61;
+/** Call.connectConfirm — client→server after the world stream (empty payload).
+ *  v160.8 id 34 (v159.7 was 33; sending the stale 33 makes the server parse a
+ *  ConnectCallPacket whose payload is missing → read error → disconnect). */
+export const PACKET_CONNECT_CONFIRM = 34;
+/** Call.kick(KickReason) — 1 byte ordinal (TypeIO.writeKick L939-941 v160.8). */
+export const PACKET_KICK_REASON = 65;
+/** Call.kick(String) — TypeIO.writeString payload. v160.8 id 66 (v159.7: 61). */
+export const PACKET_KICK_STRING = 66;
 
 /** Framework message tag (signed -2 on the wire). */
 export const FRAMEWORK_TAG = 0xfe;

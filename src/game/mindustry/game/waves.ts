@@ -615,10 +615,15 @@ class WaveSpawnerImpl {
   spawnEffect(unit: Unit): void {
     unit.apply(StatusEffects.unmoving, 30);
     unit.apply(StatusEffects.invincible, 60);
-    unit.spawnedByCore = false;
+    // Java WaveSpawner.spawnEffect: unit.unloaded() — an EMPTY hook in v159.7
+    // (UnitComp.java L110-113; W21-B2 note: the old port-only
+    // `spawnedByCore = false` line was removed — wave units are never
+    // core-spawned, and Unit.add's cap check exempts them anyway).
     // Java: UnitType.create → controller prov (per-type aiController; default
     // GroundAI/FlyingAI). Types with a dedicated AI (crawler/oct/quell/disrupt/
-    // renale/latum/manifold — see ai/index.ts) get it; others keep 'attack'.
+    // renale/latum/manifold — see ai/index.ts) get it; AI-team unlisted types
+    // get the real GroundAI/FlyingAI via assignSpawnAI's default-prov fallback
+    // (W21-B2); player-team unlisted units keep 'attack' (lazy-CommandAI).
     unit.controller = assignSpawnAI(unit) ? 'ai' : 'attack';
 
     Events.fire(new UnitSpawnEvent(unit));

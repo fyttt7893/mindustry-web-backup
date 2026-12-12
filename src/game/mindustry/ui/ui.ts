@@ -50,7 +50,10 @@ import { campaignDialog } from './dialogs-campaign';
 import { researchDialog } from './dialogs-techtree';
 import { schematicsDialog } from './dialogs-schematics';
 import { aboutDialog } from './dialogs-about';
-import { modsDialog } from './dialogs-mods';
+// W21-A9b: the real mod-loading ModsDialog (IndexedDB store + JSON content
+// registration). The W8-I1a stub (ui/dialogs-mods.ts) stays on disk for its
+// mod-browser/GitHub-import flows — see agent-ctx/W21-A9.md 移交.
+import { modsDialog } from '@/game/mods/loader/mods-dialog';
 import { editorDialog, editorMapsDialog } from './dialogs-editor';
 import { fullTextDialog } from './dialogs-fulltext';
 // W19-B3 R4: safe-inset scene margins (leaf module — see safemargins.ts for

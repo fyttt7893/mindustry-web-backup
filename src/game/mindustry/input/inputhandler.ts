@@ -90,7 +90,8 @@ import { getSound } from '@/game/arc/audio/audio';
 import { lastViewPos } from '@/game/mindustry/io/saveio';
 import { logicCutsceneState } from '@/game/mindustry/logic/env-binding'; // W12-R10 D1
 import { state } from '@/game/mindustry/core/state';
-import { Events, LineConfirmEvent, ResetEvent, BlockBuildBeginEvent, BuildRotateEvent, Trigger } from '@/game/mindustry/core/events'; // W17-A7: Trigger.unitCommandChange/Position/Attack
+import { Events, LineConfirmEvent, ResetEvent, BlockBuildBeginEvent, BuildRotateEvent, Trigger, UnitControlEvent, UnitChangeEvent, SaveLoadEvent } from '@/game/mindustry/core/events'; // W17-A7: Trigger.unitCommandChange/Position/Attack; W21-A4: possession events + SaveLoadEvent → checkUnit (Control.java L108-110)
+import type { UnitRef } from '@/game/mindustry/core/events'; // W21-A4: UnitChangeEvent fires with a null unit (PlayerComp.java L318)
 import { Team } from '@/game/mindustry/core/teams';
 import { Vars } from '@/game/mindustry/core/vars';
 import { content, ContentType } from '@/game/mindustry/core/content';
@@ -164,9 +165,11 @@ import { chatfrag, minimapfrag } from '@/game/mindustry/ui/hud';
 import { UI } from '@/game/mindustry/ui/ui';
 import { settings } from '@/game/arc/settings';
 import { Color } from '@/game/arc/graphics/color';
+import { Interval } from '@/game/mindustry/world/building'; // W21-A4: InputHandler.controlInterval (L86)
 import { contentUnlockedNow, placementUnlocked } from '@/game/mindustry/game/research';
 import { fogControl } from '@/game/mindustry/game/fogcontrol'; // W14-FOG3 G4: Build.validPlace static-fog term
 import { getOrAssignCommandAI, getUnitAI, isUnitCommandable, CommandAI, CommandGroup, UnitCommands, collisionLayer } from '@/game/mindustry/ai'; // W10-C4b-R2 Diff A: command mode → CommandAI (W18-A6: isUnitCommandable — UnitComp.isCommandable)
+import type { UnitCommandDef } from '@/game/mindustry/ai'; // W21-A4: PlayerComp.lastCommand (possession)
 // W17-A7: drawCommanded ground/flying passes queue at the renderer's static-Z
 // boundaries (blockrenderer queueZDraw flushes at Layer.groundUnit / bullet).
 import { queueZDraw } from '@/game/mindustry/graphics/blockrenderer';
@@ -493,6 +496,26 @@ class InputHandlerImpl {
   /** Java InputHandler.java L91 — item deposit cooldown in seconds (counts down). */
   private itemDepositCooldown = 0;
 
+  // W21-A4 — possession state (Java InputHandler.java L94-95 + L86 Interval):
+  /** Java InputHandler.controlledType — the last player-unit type; while the
+   *  player is dead, the closest unit of this type is auto-re-controlled
+   *  instead of respawning at the core (InputHandler.java L1000-1016). */
+  controlledType: UnitType | null = null;
+  /** Java InputHandler.recentRespawnTimer — ~1s lockout after a control
+   *  switch (counts down by Time.delta/70, InputHandler.java L1002). */
+  recentRespawnTimer = 0;
+  /** Java InputHandler.controlInterval — once-per-70t auto-control attempts
+   *  (InputHandler.java L86, used L1011). */
+  private controlInterval = new Interval(1);
+  /** Java PlayerComp.lastCommand — the possessed unit's last command, restored
+   *  when the player leaves it (PlayerComp.java L290-292/L298-300). */
+  private playerLastCommand: UnitCommandDef | null = null;
+  /** W21-A4 — suppresses shooting on the possession frame: Java sets the
+   *  DesktopInput.shouldShoot FIELD to false (DesktopInput.java L429); the
+   *  port recomputes shouldShoot() per tap, so this frame flag carries the
+   *  same one-frame suppression. */
+  private suppressShootTap = false;
+
   /**
    * PlayerComp.shooting mirror (DesktopInput drives it as STATE, not polled
    * input): set true on an unconsumed left tap, cleared on release — in
@@ -531,6 +554,9 @@ class InputHandlerImpl {
 
   constructor() {
     Events.on(ResetEvent, () => this.reset());
+    // W21-A4: Java Control.java L108-110 — Events.on(SaveLoadEvent, e ->
+    // input.checkUnit()): re-control the last unit type after a save load.
+    Events.on(SaveLoadEvent, () => this.checkUnit());
   }
 
   // -- lifecycle --------------------------------------------------------------
@@ -566,6 +592,19 @@ class InputHandlerImpl {
     this.splan = null;
     this.movedPlan = false;
     this.deleting = false;
+    // W21-A5 (Issue 5): capture the player binding a save load just restored
+    // BEFORE clearUnit() wipes it. Unit.read (entities region) re-binds the
+    // player to the unit restored from the save — Java TypeIO.readController
+    // type 0 (TypeIO.java L724-732: Groups.player.getByID) + UnitComp.controller
+    // (UnitComp.java L455-457). setPlayerUnit keeps playerUnitRef and
+    // Vars.player.unit in sync, so the two can ONLY diverge when a load set
+    // the binding — a stale binding from the previous run is always identical
+    // to playerUnitRef (Java clears it in logic.reset → player.reset(),
+    // PlayerComp.java L162-165, BEFORE the save is read — same ordering).
+    const loadedBinding = Vars.player.unit as Unit | null;
+    const restoredUnit = loadedBinding !== null && loadedBinding !== this.playerUnitRef
+      ? loadedBinding
+      : null;
     this.clearUnit();
 
     // W11-A1: resume build sites loaded from the save (ConstructBuild.write/
@@ -594,9 +633,22 @@ class InputHandlerImpl {
     renderer.clamp();
     renderer.camera.update();
 
-    // initial player unit at the spawn position (Control.java L90-95 spawns
-    // the player's unit at the player position on PlayEvent)
-    if (core !== null) {
+    // W21-A5 (Issue 5): Java NEVER spawns a new player unit when loading a
+    // save — the player re-binds to the unit restored from the save's
+    // entities region (TypeIO.readController type 0, TypeIO.java L724-732;
+    // fallback: SaveLoadEvent → input.checkUnit, Control.java L109-111 /
+    // InputHandler.java L1019-1034 — both bind only, never create). A new
+    // unit is only ever created by CoreBlock.playerSpawn (CoreBlock.java
+    // L94-121, at the core) via PlayerComp.update's delayed respawn
+    // (PlayerComp.java L233-241). The previous unconditional respawnAt()
+    // here spawned a SECOND unit on top of the restored one — the reported
+    // duplicate core unit on sector re-entry. Restored binding wins;
+    // otherwise (fresh entry, or a save whose player was dead at save time —
+    // viewpos (0,0), Java: requestSpawn at the core) keep the port's
+    // established spawn-at-(cx,cy) behavior.
+    if (restoredUnit !== null && restoredUnit.added && !restoredUnit.dead) {
+      this.setPlayerUnit(restoredUnit);
+    } else if (core !== null) {
       this.respawnAt(core, cx, cy);
     }
 
@@ -692,6 +744,11 @@ class InputHandlerImpl {
     if (!this.commandMode) {
       this.commandRect = false;
     }
+
+    // W21-A4 — one-frame possession shoot suppression (Java recomputes the
+    // DesktopInput.shouldShoot FIELD every frame at L298 BEFORE the Ctrl+click
+    // block zeroes it at L429; the port's shouldShoot() reads this flag).
+    this.suppressShootTap = false;
 
     // Java InputHandler.java:982-984 — a dead player drops any item-drop
     // gesture (droppingItem stuck true would block canShoot forever).
@@ -1040,7 +1097,38 @@ class InputHandlerImpl {
       }
     }
 
+    // -- possession (Java DesktopInput.java L423-436) — W21-A4 ----------------
+    // Ctrl (Binding.control = controlLeft, Binding.java L17) + select tap:
+    // possess the own AI unit under the cursor (Call.unitControl). Gated on
+    // !scene.hasMouse() && !locked() && rules.possessionAllowed exactly like
+    // Java. The `else buildingControlSelect` branch (L431-434) is not ported:
+    // the port has no ControlBlock player-ridden buildings (W10-A2); payload
+    // blocks already control-select via tileTapped (see there).
+    if (scene !== null && !scene.hasMouse() && !this.locked() && state.rules.possessionAllowed) {
+      if (input.keyDown(KeyCode.controlLeft) && input.keyTap(KeyCode.mouseLeft)) {
+        const on = this.selectedUnit();
+        if (on !== null) {
+          this.unitControl(on);
+          this.suppressShootTap = true; // Java L429: shouldShoot = false
+          this.recentRespawnTimer = 1;  // Java L430
+        }
+      }
+    }
+
     // -- player unit movement + respawn -------------------------------------
+    // W21-A4: Java DesktopInput.java L441-446 — Binding.respawn (V,
+    // Binding.java L16): respawn / dock back into a core unit
+    // (Call.unitClear → InputHandler.unitClear L819-873). Gate 1:1: alive +
+    // !paused + !scene.hasField() + !locked (NOT hasDialog — this block runs
+    // before the dialog early-return in Java).
+    if (playerAlive && !state.isPaused && !(scene !== null && scene.hasField())
+      && !this.locked() && input.keyTap(KeyCode.v)) {
+      this.controlledType = null;
+      this.recentRespawnTimer = 1;
+      this.droppingItem = false;
+      this.unitClear();
+    }
+
     this.updatePlayer();
 
     // DesktopInput.java:438-439 — movement + weapon control run EVERY frame
@@ -1749,7 +1837,9 @@ class InputHandlerImpl {
    */
   private shouldShoot(): boolean {
     const scene = Core.scene;
-    return !(scene !== null && scene.hasMouse()) && !this.locked() && !state.isEditor;
+    // W21-A4: !this.suppressShootTap — the possession frame's shouldShoot =
+    // false (Java DesktopInput.java L429).
+    return !(scene !== null && scene.hasMouse()) && !this.locked() && !state.isEditor && !this.suppressShootTap;
   }
 
   /**
@@ -4192,6 +4282,218 @@ class InputHandlerImpl {
     }
   }
 
+  // -- possession: InputHandler.unitControl/unitClear + PlayerComp.unit — W21-A4
+
+  /**
+   * Java UnitComp.playerControllable (UnitComp.java L553-554):
+   * `type.playerControllable && !(controller instanceof LogicAI ai && ai.controller != null
+   * && ai.controller.block.privileged)` — world-processor-controlled units
+   * cannot be possessed (logic units from a plain micro-processor CAN).
+   */
+  private unitPlayerControllable(u: Unit): boolean {
+    if (!u.type.playerControllable) return false;
+    const ctrl = u.controller() as {
+      isLogicAI?: boolean;
+      controller?: { block?: { privileged?: boolean } } | null;
+    } | null;
+    if (ctrl?.isLogicAI === true && ctrl.controller != null && ctrl.controller.block?.privileged === true) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Java InputHandler.selectedUnit (L2148-2164): the own AI unit under the
+   * cursor — the closest one within 40f of the mouse that isAI() &&
+   * playerControllable(), accepted only when its hitbox grown by 6f contains
+   * the mouse. (The ControlBlock fallback L2158-2161 — riding a block unit —
+   * is not ported: no control blocks, W10-A2.)
+   */
+  selectedUnit(): Unit | null {
+    const mouse = this.mouseWorld();
+    const unit = Groups.unit.closest(Vars.player.team, mouse.x, mouse.y, 40,
+      (u) => u.isAI() && this.unitPlayerControllable(u));
+    if (unit !== null) {
+      // Java: unit.hitbox(Tmp.r1); Tmp.r1.grow(6f); Tmp.r1.contains(mouseWorld())
+      const rad = unit.hitSize / 2 + 6;
+      if (mouse.x >= unit.x - rad && mouse.x <= unit.x + rad
+        && mouse.y >= unit.y - rad && mouse.y <= unit.y + rad) {
+        return unit;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Java PlayerComp.unit(next) (PlayerComp.java L281-319), single-player
+   * subset: un-control the previous unit (resetController + restore its last
+   * command), take the new one (player controller + block selection reset)
+   * and fire UnitChangeEvent. The justSwitchFrom/To net guard (L283-285) is
+   * net-client-only state and is not ported.
+   */
+  private switchPlayerUnit(next: Unit | null): void {
+    const prev = this.playerUnitRef;
+    if (prev === next) return;
+
+    // save last command this unit had (L290-292)
+    if (prev !== null) {
+      const prevAi = getUnitAI(prev);
+      if (prevAi instanceof CommandAI) this.playerLastCommand = prevAi.command;
+    }
+
+    if (prev !== null) {
+      // un-control the old unit (L296: resetController)
+      prev.player = null;
+      prev.resetController();
+
+      // restore last command issued before it was controlled (L298-300);
+      // resume the registry CommandAI if one exists (its state — targetPos,
+      // queue — survives the possession, a benign port deviation).
+      const ai = getUnitAI(prev);
+      if (this.playerLastCommand != null && ai instanceof CommandAI) {
+        ai.commandWith(this.playerLastCommand);
+        prev.controller = 'ai';
+      }
+    }
+
+    this.setPlayerUnit(next);
+
+    if (next !== null) {
+      // Java L303-305: unit.team(team) — always the player team here
+      // (unitControl validates); unit.controller(this) → the player drives it.
+      next.player = Vars.player;
+      next.controller = 'idle';
+      // reset selected block when switching units (L313-315)
+      this.block = null;
+    }
+
+    // Java L318: Events.fire(new UnitChangeEvent(self(), unit)) — unit may be
+    // null (un-control); the port's event field is non-null EntityLike.
+    Events.fire(new UnitChangeEvent(Vars.player, next as UnitRef));
+  }
+
+  /**
+   * Java InputHandler.unitControl (L770-817, the @Remote body — the
+   * net.server() admin check and net.client() branches are not ported):
+   * possess an own AI unit. The previous CORE-spawned unit despawns
+   * (Call.unitDespawn → Units.java L97-101: effect + remove) and its type is
+   * remembered as the new unit's dockedType so V (unitClear) can dock back.
+   */
+  unitControl(unit: Unit | null): void {
+    if (unit === null) {
+      // Java L780-782: just clear the unit
+      this.switchPlayerUnit(null);
+      Events.fire(new UnitControlEvent(Vars.player, null));
+      return;
+    }
+
+    // Java L783: make sure the player is allowed to control the unit
+    if (unit.isAI() && unit.team === Vars.player.team && !unit.dead && this.unitPlayerControllable(unit)) {
+      const before = this.playerUnit();
+
+      this.switchPlayerUnit(unit);
+
+      if (before !== null && before !== unit) {
+        const dock = before as { dockedType?: UnitType | null };
+        if (before.spawnedByCore) {
+          // Java L795-796: unit.dockedType = before.type
+          (unit as { dockedType?: UnitType | null }).dockedType = before.type;
+        } else if (dock.dockedType != null && dock.dockedType.coreUnitDock) {
+          // Java L797-800: direct dock transfer
+          (unit as { dockedType?: UnitType | null }).dockedType = dock.dockedType;
+        }
+
+        // Java L802-804: Call.unitDespawn(before) — the old CORE unit
+        // despawns (Units.java L97-101: Fx.unitDespawn + remove).
+        if (before.spawnedByCore && !before.isPlayer()) {
+          Fx.unitDespawn.at(before.x, before.y, 0, before);
+          before.remove();
+        }
+      }
+
+      // Java L807-810: possession effects — unitControl lands after
+      // Fx.unitSpirit.lifetime ticks at the new unit; unitSpirit fires at the
+      // OLD player position (PlayerComp.set(unit) only applies next update).
+      Time.run(Fx.unitControl.lifetime, () => { Fx.unitControl.at(unit.x, unit.y, 0, unit); });
+      if (this.playerUnit() !== null) {
+        Fx.unitSpirit.at((Vars.player as { x?: number }).x ?? unit.x,
+          (Vars.player as { y?: number }).y ?? unit.y, 0, unit);
+      }
+    }
+
+    // Java L816: Events.fire(new UnitControlEvent(player, unit))
+    Events.fire(new UnitControlEvent(Vars.player, unit));
+  }
+
+  /**
+   * Java InputHandler.unitClear (L819-873, the @Remote body): the respawn-key
+   * (V) body. A possessed non-core unit docks back into a fresh CORE unit at
+   * the player position (dockedType → Fx.spawn → create → controller(player)
+   * → spawnedByCore); otherwise the standard respawn clears the player unit
+   * (the old unit is un-controlled and becomes AI — it is NOT removed) and
+   * flags an instant core respawn.
+   */
+  unitClear(): void {
+    const unit = this.playerUnit();
+
+    if (unit !== null && !unit.spawnedByCore) {
+      // Java L829-838: docked = unit.dockedType, else the best core's
+      // CoreBlock.unitType
+      let docked: UnitType | null = (unit as { dockedType?: UnitType | null }).dockedType ?? null;
+      if (docked == null) {
+        const core = this.bestCore();
+        const typeName = core != null ? ((core.block as { unitType?: string | null }).unitType ?? null) : null;
+        docked = typeName != null ? content.getByName<UnitType>(ContentType.unit, typeName) : null;
+      }
+
+      // Java L840-862: spawn the docking core unit AT the player position
+      if (docked != null && docked.coreUnitDock) {
+        Fx.spawn.at(unit.x, unit.y);
+
+        const nu = docked.spawn(Vars.player.team, unit.x, unit.y);
+        // Java L848-852: translate backwards so it doesn't spawn stuck in the
+        // old unit (both flying) — Tmp.v1.trns(rotation+180, hs/2 + hs/2).
+        if (unit.type.flying && nu.type.flying) {
+          const dist = unit.hitSize / 2 + nu.hitSize / 2;
+          nu.x += Angles2.trnsx(unit.rotation + 180, dist);
+          nu.y += Angles2.trnsy(unit.rotation + 180, dist);
+        }
+        nu.rotation = unit.rotation;
+        this.switchPlayerUnit(nu); // Java L856: unit.controller(player)
+        nu.spawnedByCore = true;   // Java L857
+        // skip standard respawn code (Java L861-862)
+        return;
+      }
+    }
+
+    // Java L866-872: standard respawn — the current unit (if any) is
+    // un-controlled and becomes AI; the player respawns at the core.
+    Fx.spawn.at((Vars.player as { x?: number }).x ?? 0, (Vars.player as { y?: number }).y ?? 0);
+    this.switchPlayerUnit(null);  // Java L870: player.clearUnit()
+    this.deathTimer = deathDelay + 1; // Java L872: instant respawn (PlayerComp.checkSpawn next tick)
+  }
+
+  /**
+   * Java InputHandler.checkUnit (L1019-1034) — called on save load
+   * (Control.java L108-110, Events.on(SaveLoadEvent)): re-control the closest
+   * unit of the last controlled type. controlledType is not serialized (Java
+   * too — InputHandler state is transient), so this is a no-op on a fresh
+   * load; kept 1:1 for the structure.
+   */
+  checkUnit(): void {
+    if (this.controlledType !== null && this.controlledType.playerControllable) {
+      const px = (Vars.player as { x?: number }).x ?? 0;
+      const py = (Vars.player as { y?: number }).y ?? 0;
+      const unit = Groups.unit.closest(Vars.player.team, px, py, 1e9,
+        (u) => !u.isPlayer() && u.type === this.controlledType && !u.dead);
+      // Java L1022-1024: the UnitTypes.block ControlBlock branch — not ported.
+      if (unit != null) {
+        // single player: unit.controller(player) (Java L1029-1031)
+        this.switchPlayerUnit(unit);
+      }
+    }
+  }
+
   // -- player unit (PlayerComp subset) ------------------------------------------
 
   playerUnit(): Unit | null {
@@ -4233,17 +4535,44 @@ class InputHandlerImpl {
     return best;
   }
 
-  /** PlayerComp.update subset: respawn after deathDelay at the core. */
+  /** PlayerComp.update subset: respawn after deathDelay at the core.
+   *  W21-A4: + InputHandler.update L1000-1016 — controlledType tracking and
+   *  the dead-player auto re-control of the closest same-type unit. */
   updatePlayer(): void {
     if (!state.isGame) return;
 
     const unit = this.playerUnitRef;
 
     if (unit !== null && !unit.dead && unit.added) {
-      (Vars.player as { x?: number; y?: number }).x = unit.x;
-      (Vars.player as { x?: number; y?: number }).y = unit.y;
+      (Vars.player as { x?: number }).x = unit.x;
+      (Vars.player as { y?: number }).y = unit.y;
       this.deathTimer = 0;
+
+      // W21-A4: Java InputHandler.java L1002-1004 — remember the controlled
+      // type once the ~1s respawn lockout expires. (The justSwitchFrom guard
+      // is net-client-only state — PlayerComp.java L283-285/L784-787 — and
+      // is not ported.)
+      if ((this.recentRespawnTimer -= Time.delta / 70) <= 0) {
+        this.controlledType = unit.type;
+      }
       return;
+    }
+
+    // W21-A4: Java InputHandler.java L1006-1016 — dead: try to re-control the
+    // closest playerControllable unit of the last controlled type (at most
+    // once per 70t) before falling back to the core respawn.
+    if (this.controlledType !== null && this.controlledType.playerControllable) {
+      const px = (Vars.player as { x?: number }).x ?? 0;
+      const py = (Vars.player as { y?: number }).y ?? 0;
+      // Java Units.closest(team, x, y, filter) — NO range (infinite); the
+      // port's closest() square query passes with a huge range.
+      const found = Groups.unit.closest(Vars.player.team, px, py, 1e9,
+        (u) => !u.isPlayer() && u.type === this.controlledType && !u.dead && this.unitPlayerControllable(u));
+      if (found !== null && this.controlInterval.get(70)) {
+        this.recentRespawnTimer = 1; // Java L1012
+        this.unitControl(found);     // Java L1013: Call.unitControl(player, unit)
+        return;
+      }
     }
 
     if (unit !== null) {

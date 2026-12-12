@@ -38,6 +38,11 @@ import { world } from '../world';
 import type { Item } from '../../type/types';
 import { Liquid } from '../../type/types';
 import { Layer } from '../../graphics/layer';
+// W21-A1: under-z deferral for conduit/duct/conveyor sprites + bridge spans —
+// blockrenderer's queueZDraw/flushStaticZ is the port's equivalent of Java's
+// single z-sorted batch (Renderer.java L326 Draw.sort(true)); verified no
+// import cycle (blockrenderer imports world/block+building only).
+import { queueZDraw } from '../../graphics/blockrenderer';
 import { renderer } from '../../graphics/renderer';
 import { Drawf } from '../../graphics/drawf';
 import { Pal } from '../../entities/effects';
@@ -459,17 +464,41 @@ export class ConveyorBuild extends BehaviorBuild {
   }
 
   draw(): void {
-    if (!canDraw()) return;
-    // Java ConveyorBuild.draw (Conveyor.java L144-178, v160.8 L145):
+    // W21-A1: Java ConveyorBuild.draw (Conveyor.java L144-178) submits every
+    // sprite BELOW Layer.block — blends at Layer.blockUnder (L148), the belt
+    // body at Layer.block-0.2 (L158) and items at Layer.block-0.1 (L162) — so
+    // nothing of a conveyor ever covers a z=30 building sprite in the sorted
+    // batch. This port's batch is pass-ordered (no per-sprite sort), so draw()
+    // is empty here and the whole belt is queued BELOW the block pass via
+    // drawUnderDynamic; blockrenderer's under pre-pass flushes it at the
+    // Layer.block-0.09 boundary (before the walls layer and every block),
+    // reproducing the Java sorted order 29.5/29.8/29.9 → walls 29.91 → 30.
+  }
+
+  /**
+   * W21-A1 hook: the under-z portions of Java ConveyorBuild.draw
+   * (Conveyor.java L144-178), queued at their exact Java layers.
+   */
+  drawUnderDynamic(): void {
+    queueZDraw(Layer.blockUnder, () => this.drawConveyorBlends());
+    queueZDraw(Layer.block - 0.2, () => this.drawConveyorBody());
+    queueZDraw(Layer.block - 0.1, () => this.drawConveyorItems());
+  }
+
+  /** Java ConveyorBuild.draw frame pick (Conveyor.java L145-147, v160.8 L146). */
+  private conveyorFrame(): number {
     // frame = enabled && clogHeat <= 0.5f && !state.rules.editor
     //   ? (int)((Time.time * speed * 8f * timeScale * efficiency) % 4) : 0
     // (v160.8 freezes belt animation in the editor)
-    const frame = this.enabled && this.clogHeat <= 0.5 && !state.rules.editor
+    return this.enabled && this.clogHeat <= 0.5 && !state.rules.editor
       ? Math.trunc((Time.time * this.speed * 8 * this.timeScaleValue() * this.efficiency) % 4)
       : 0;
+  }
 
-    // draw extra conveyors facing this one for non-square tiling purposes
-    // (Conveyor.java L147-156) — the `blending` mask bits (Autotiler bits[4]).
+  /** Java Conveyor.java L147-156 — blend slices at Layer.blockUnder. */
+  private drawConveyorBlends(): void {
+    if (!canDraw()) return;
+    const frame = this.conveyorFrame();
     Draw.z(Layer.blockUnder);
     for (let i = 0; i < 4; i++) {
       if ((this.blending & (1 << i)) !== 0) {
@@ -490,27 +519,56 @@ export class ConveyorBuild extends BehaviorBuild {
         }
       }
     }
+  }
 
-    // Conveyor.java L158-160 — Draw.z(Layer.block - 0.2f) + the blend-scaled
-    // belt body (negative scale flips the sprite, arc Draw.rect semantics).
+  /** Java Conveyor.java L158-160 — belt body at Layer.block-0.2. */
+  private drawConveyorBody(): void {
+    if (!canDraw()) return;
+    const frame = this.conveyorFrame();
+    // Draw.z(Layer.block - 0.2f) + the blend-scaled belt body (negative scale
+    // flips the sprite, arc Draw.rect semantics).
     Draw.z(Layer.block - 0.2);
     const region = cachedRegion(`${this.block.name}-${this.blendbits}-${frame}`);
     if (region !== null) {
       Draw.rect(region, this.x, this.y, tilesize * this.blendsclx, tilesize * this.blendscly, this.rotation * 90);
     }
+  }
 
-    // items (Conveyor.java L162-177) — Draw.z(Layer.block - 0.1f);
+  /**
+   * Java Conveyor.java L162-177 — belt items at Layer.block-0.1 (29.9), ABOVE
+   * every conveyor body (block-0.2, L158) and blend slice (blockUnder, L148),
+   * BELOW plain blocks (Layer.block, BlockRenderer.java L721) — the leading
+   * half of an item slides under a router's rim at handoff. Reached through
+   * W21-A1's drawUnderDynamic queue (blockrenderer's under pre-pass flushes
+   * it at the Layer.block-0.09 boundary), so this renders in the Java sorted
+   * position even though the port's batch is pass-ordered. W21-A3 owns the
+   * item-sprite specifics; verified line-for-line against Conveyor.java
+   * (agent-ctx/W21-A3.md verification table).
+   */
+  private drawConveyorItems(): void {
+    if (!canDraw()) return;
     // Tmp.v1.trns(rot*90, tilesize, 0) and Tmp.v2.trns(rot*90, -tilesize/2,
-    // xs[i]*tilesize/2): Vec2.trns rotates (x,y) → (x·cos−y·sin, x·sin+y·cos).
-    // Java draws item.fullIcon; in this port's atlas the item world sprite is
-    // the 'item-<name>' region (Item.icon()) — the bare '<name>' regions are
-    // not shipped in sprites.aatls.
+    // xs[i]*tilesize/2): Vec2.trns rotates (x,y) → (x·cos−y·sin, x·sin+y·cos)
+    // (Vec2.java L44-46 → set(x,y).rotate(deg), Mathf.cosDeg/sinDeg — the
+    // radian conversion below is equivalent).
+    // Java draws item.fullIcon; the resolve chain (UnlockableContent.loadIcon,
+    // UnlockableContent.java L108-118: item-<name>-full → <name>-full →
+    // <name> → item-<name>) ends at 'item-<name>' — the ONLY item world-sprite
+    // regions shipped in sprites.aatls (verified for all 21 items) — so
+    // Item.icon() === Java fullIcon here. Drawn at itemSize=5 world units
+    // (Vars.java L115); explicit w/h bypasses Draw.scl/xscl exactly like arc
+    // Draw.rect(region,x,y,w,h) (arc Draw.java L377-379).
     Draw.z(Layer.block - 0.1);
-    // Java Conveyor.java L172-173: per-item deterministic Draw.z — the sorted
-    // batch (arc SpriteBatch sort mode, Renderer.java Draw.sort(true)) orders
-    // overlapping items from ADJACENT conveyors stably by world position
-    // instead of submission order, killing z-fighting flicker between belts.
-    // (Port batch is pass-ordered, so this is a parity no-op here — kept 1:1.)
+    // Java Conveyor.java L172-175: per-item deterministic Draw.z epsilon
+    // (ix/wwidth + iy/wheight) * 0.01 — in Java's sorted batch it orders
+    // overlapping items from ADJACENT conveyors by world position. Here the
+    // whole loop is one queueZDraw(Layer.block-0.1) entry, so the epsilon
+    // cannot drive the queue z: an epsilon up to +0.02 (ix/ww+iy/wheight → 2
+    // at the far map corner) would cross the Layer.block-0.09 flush boundary
+    // and leak above the walls layer. Determinism is preserved instead by
+    // the queue's (z, seq) order = tileview order; the only residual vs Java
+    // is the tie-break of two items overlapping on perpendicular belts
+    // (documented in agent-ctx/W21-A3.md, residual deviations).
     const layer = Layer.block - 0.1;
     const wwidth = world.unitWidth(), wheight = world.unitHeight(), scaling = 0.01;
     for (let i = 0; i < this.len; i++) {
@@ -1956,26 +2014,48 @@ export class DuctBuild extends BehaviorBuild {
   }
 
   draw(): void {
-    if (!canDraw()) return;
-    // Java splits this into the cached under pass (drawCached → draw(true),
-    // botRegions) and the dynamic pass (draw → draw(false), topRegions + item);
-    // the port renders everything dynamically, so paint under first.
-    this.drawDuct(true);
-    this.drawDuct(false);
+    // W21-A1: Java DuctBuild.draw() → draw(false) (Duct.java L139-141)
+    // submits EVERYTHING below Layer.block — the blend loop and body at
+    // Layer.blockUnder+0.2 (L152/L174) and the item at Layer.blockUnder+0.1
+    // (L165) — so nothing of a duct ever covers a z=30 building in the sorted
+    // batch. This port's batch is pass-ordered, so draw() is empty and the
+    // whole duct is queued below the block pass via drawUnderDynamic
+    // (drawCached bottoms at 29.5, item at 29.6, top at 29.7 — flushed by
+    // blockrenderer's under pre-pass at the Layer.block-0.09 boundary,
+    // before the walls layer and every z=30 block, the Java sorted order).
   }
 
-  /** Java DuctBuild.draw(boolean under) (Duct.java L148-177). */
+  /** Java DuctBuild.drawCached (Duct.java L144-146) → draw(true): botRegions + caps at BuildingCacheLayer.under (29.5). */
+  drawCached(): void {
+    if (!canDraw()) return;
+    this.drawDuct(true);
+  }
+
+  /**
+   * W21-A1 hook: the under-z portions of Java DuctBuild.draw(false)
+   * (Duct.java L148-177) — item at Layer.blockUnder+0.1 (L165), blends+body
+   * at Layer.blockUnder+0.2 (L152/L174). Queued separately so the global
+   * (z, seq) flush orders them exactly like Java's sorted batch.
+   */
+  drawUnderDynamic(): void {
+    queueZDraw(Layer.blockUnder + 0.1, () => {
+      if (canDraw()) this.drawDuctItem();
+    });
+    queueZDraw(Layer.blockUnder + 0.2, () => {
+      if (canDraw()) this.drawDuct(false);
+    });
+  }
+
+  /** Java DuctBuild.draw(boolean under) (Duct.java L148-177) — blends + body (+ caps when under); the !under item moved to drawDuctItem (W21-A1). */
   protected drawDuct(under: boolean): void {
     const rotation = this.rotdeg();
-    const r = this.rotation;
-    const name = this.block.name;
 
     Draw.z(Layer.blockUnder + 0.2);
 
     //draw extra ducts facing this one for tiling purposes (Duct.java L154-161)
     for (let i = 0; i < 4; i++) {
       if ((this.blending & (1 << i)) !== 0) {
-        const dir = r - i;
+        const dir = this.rotation - i;
         const rot = i === 0 ? rotation : dir * 90;
         this.drawAt(
           this.x + Geometry.d4xi(dir) * tilesize * 0.75,
@@ -1983,18 +2063,6 @@ export class DuctBuild extends BehaviorBuild {
           0, rot, i !== 0 ? SliceMode.bottom : SliceMode.top, under,
         );
       }
-    }
-
-    //draw item (Duct.java L163-171): Tmp.v1.set(recDir edge).lerp(rot edge, clamp((progress+1)/(2-1/speed)))
-    if (!under && this.current !== null) {
-      Draw.z(Layer.blockUnder + 0.1);
-      const f = Mathf.clamp((this.progressv + 1) / (2 - 1 / this.speed));
-      const fromX = Geometry.d4xi(this.recDir) * tilesize / 2;
-      const fromY = Geometry.d4yi(this.recDir) * tilesize / 2;
-      const toX = Geometry.d4xi(r) * tilesize / 2;
-      const toY = Geometry.d4yi(r) * tilesize / 2;
-      const ir = cachedRegion(this.current.icon());
-      if (ir !== null) Draw.rect(ir, this.x + fromX + (toX - fromX) * f, this.y + fromY + (toY - fromY) * f, itemSize, itemSize);
     }
 
     drawScl(this.xscl, this.yscl);
@@ -2011,6 +2079,31 @@ export class DuctBuild extends BehaviorBuild {
     const cap = cachedRegion(`${this.block.name}-cap`);
     if (this.capped && cap !== null) Draw.rect(cap, this.x, this.y, this.rotdeg());
     if (this.backCapped && cap !== null) Draw.rect(cap, this.x, this.y, this.rotdeg() + 180);
+  }
+
+  /**
+   * Java Duct.java L163-171 — the in-transit item at z=Layer.blockUnder+0.1
+   * (29.6, under the 29.7 duct top of ANY duct, the Java sorted position);
+   * visible only through the top sprite's transparent window, and under the
+   * CACHED bottoms at BuildingCacheLayer.under = Layer.block-0.5 (Duct.java
+   * L53-54 drawCached + BuildingCacheLayer.java L4-5). Path: lerp(recDir edge
+   * → rotation edge, clamp((progress+1)/(2-1/speed))) — exactly Tmp.v1.
+   * set(...).lerp(...) (Vec2.lerp = from + (to-from)*t). W21-A3 owns the
+   * item-sprite specifics; verified line-for-line against Duct.java
+   * (agent-ctx/W21-A3.md) — 'item-<name>' region === Java fullIcon
+   * (UnlockableContent.java L108-118 chain), itemSize=5 (Vars.java L115).
+   */
+  protected drawDuctItem(): void {
+    if (this.current === null) return;
+    Draw.z(Layer.blockUnder + 0.1);
+    const r = this.rotation;
+    const f = Mathf.clamp((this.progressv + 1) / (2 - 1 / this.speed));
+    const fromX = Geometry.d4xi(this.recDir) * tilesize / 2;
+    const fromY = Geometry.d4yi(this.recDir) * tilesize / 2;
+    const toX = Geometry.d4xi(r) * tilesize / 2;
+    const toY = Geometry.d4yi(r) * tilesize / 2;
+    const ir = cachedRegion(this.current.icon());
+    if (ir !== null) Draw.rect(ir, this.x + fromX + (toX - fromX) * f, this.y + fromY + (toY - fromY) * f, itemSize, itemSize);
   }
 
   /** Java DuctBuild.drawAt (Duct.java L184-190). */
@@ -2127,9 +2220,12 @@ export class DirectionBridgeBuild extends BehaviorBuild {
   draw(): void {
     if (!canDraw()) return;
     // Java: the base sprites (region + dir) come from the cache layer
-    // (DirectionBridgeBuild.drawCached, DirectionBridge.java L213-216); the
-    // dynamic draw below only draws the bridge (L219-225). The port renders
-    // everything dynamically, so paint the base first.
+    // (DirectionBridgeBuild.drawCached, DirectionBridge.java L213-216) at
+    // BuildingCacheLayer.normal=30 — drawn inline at the block pass like
+    // every z=30 building; the dynamic draw (L219-225) only draws the bridge
+    // at Draw.z(Layer.power - 1) = 69 — over ground units (60), under power
+    // lasers (70) and the darkness overlay (80). W21-A1: queued and flushed
+    // at the renderer's Layer.darkness boundary (the Java sorted position).
     const region = cachedRegion(this.block.name);
     if (region !== null) Draw.rect(region, this.x, this.y);
     const dir = cachedRegion(`${this.block.name}-dir`);
@@ -2137,8 +2233,11 @@ export class DirectionBridgeBuild extends BehaviorBuild {
 
     const link = this.findLink();
     if (link !== null) {
-      Draw.z(Layer.power - 1);
-      this.drawBridge(this.rotation, this.x, this.y, link.x, link.y, null);
+      queueZDraw(Layer.power - 1, () => {
+        if (!canDraw()) return;
+        Draw.z(Layer.power - 1);
+        this.drawBridge(this.rotation, this.x, this.y, link.x, link.y, null);
+      });
     }
   }
 
@@ -2293,8 +2392,11 @@ export class DirectionLiquidBridgeBuild extends DirectionBridgeBuild {
 
   draw(): void {
     // Java DuctBridgeBuild.draw (DirectionLiquidBridge.java L44-57); the bottom
-    // region comes from drawCached (L39-41: Draw.rect(bottomRegion, x, y)) —
-    // the port renders dynamically, so paint it first.
+    // region comes from drawCached (L39-41: Draw.rect(bottomRegion, x, y)) at
+    // BuildingCacheLayer.normal=30 — drawn inline at the block pass; the
+    // bridge is Draw.z(Layer.power - 1) = 69 (L54) — W21-A1: queued and
+    // flushed at the renderer's Layer.darkness boundary (the Java sorted
+    // position: over ground units 60, under power lasers 70 / darkness 80).
     if (!canDraw()) return;
     const bottom = cachedRegion(`${this.block.name}-bottom`);
     if (bottom !== null) Draw.rect(bottom, this.x, this.y);
@@ -2312,13 +2414,16 @@ export class DirectionLiquidBridgeBuild extends DirectionBridgeBuild {
 
     const link = this.findLink();
     if (link !== null) {
-      Draw.z(Layer.power - 1);
-      const liquid = this.liquids!.current();
-      // Java L55: Tmp.c1.set(color).a(amount / capacity * color.a)
-      const color = tmpC1.setc(liquid.color).aof(
-        Math.min(1, this.liquids!.currentAmount() / this.block.liquidCapacity) * liquid.color.a,
-      );
-      this.drawBridge(this.rotation, this.x, this.y, link.x, link.y, color);
+      queueZDraw(Layer.power - 1, () => {
+        if (!canDraw()) return;
+        Draw.z(Layer.power - 1);
+        const liquid = this.liquids!.current();
+        // Java L55: Tmp.c1.set(color).a(amount / capacity * color.a)
+        const color = tmpC1.setc(liquid.color).aof(
+          Math.min(1, this.liquids!.currentAmount() / this.block.liquidCapacity) * liquid.color.a,
+        );
+        this.drawBridge(this.rotation, this.x, this.y, link.x, link.y, color);
+      });
     }
   }
 }
@@ -2815,11 +2920,24 @@ export class ItemBridgeBuild extends BehaviorBuild {
   }
 
   draw(): void {
-    // Java ItemBridgeBuild.draw (ItemBridge.java L371-421).
+    // Java ItemBridgeBuild.draw (ItemBridge.java L371-421): super.draw() (the
+    // base region) is submitted by BlockRenderer's Draw.z(Layer.block)
+    // (BlockRenderer.java L721) — z=30, drawn inline at the block pass; the
+    // bridge span/end caps/arrows go to Draw.z(Layer.power) (L374) = 70 —
+    // ABOVE every block (30) and ground unit (60), under the darkness overlay
+    // (80). W21-A1: the span is queued at Layer.power and flushed at the
+    // renderer's Layer.darkness boundary (the Java sorted-batch position,
+    // alongside the power-node lasers queued by powerblocks.ts).
     if (!canDraw()) return;
     const base = cachedRegion(this.block.name);
     if (base !== null) Draw.rect(base, this.x, this.y);
 
+    queueZDraw(Layer.power, () => this.drawBridgeSpan());
+  }
+
+  /** Java ItemBridgeBuild.draw bridge portion (ItemBridge.java L374-420) at z=Layer.power. */
+  private drawBridgeSpan(): void {
+    if (!canDraw()) return;
     Draw.z(Layer.power);
 
     const other = world.tile(this.link);
@@ -3153,7 +3271,9 @@ export class DuctRouterBuild extends BehaviorBuild {
   draw(): void {
     // Java DuctRouterBuild.draw (DuctRouter.java L83-92): base region, then
     // either the sort item's colored center square or the rotated top sprite.
-    // (No in-transit item is drawn — unlike Router.Building.draw.)
+    // (No in-transit item is drawn; Java Router has no draw override either —
+    // Router.java L29-130 — items vanish inside both. v160.8 DuctRouter.java
+    // L83-92 is identical.)
     if (!canDraw()) return;
     const region = cachedRegion(this.block.name);
     if (region !== null) Draw.rect(region, this.x, this.y);
@@ -3488,14 +3608,44 @@ export class ConduitBuild extends LiquidBlockBuild {
   }
 
   draw(): void {
+    // W21-A1: Java ConduitBuild.draw() → draw(false) (Conduit.java L166-168)
+    // submits the blend loop at z=Layer.blockUnder=29.5 (L176-182) and the
+    // body (liquid + topRegions) at z=Layer.block=30 (L184-188). Only the
+    // body belongs to the z=30 block pass here; the blend tops are queued
+    // BELOW every block by drawUnderDynamic (blockrenderer's under pre-pass
+    // flushes them before the walls layer, the Java sorted-batch position —
+    // this is the fix for conduit sprites overlapping adjacent buildings).
     if (!canDraw()) return;
-    // Java splits this into drawCached (under pass: botRegions + caps) and
-    // draw (top pass: liquid + topRegions); the port paints under first.
-    this.drawConduit(true);
-    this.drawConduit(false);
+    Draw.z(Layer.block);
+    drawScl(this.xscl, this.yscl);
+    this.drawAt(this.x, this.y, this.blendbits, this.rotation, SliceMode.none, false);
+    Draw.reset();
   }
 
-  /** Java ConduitBuild.draw(boolean under) (Conduit.java L170-194). */
+  /** Java ConduitBuild.drawCached (Conduit.java L161-163) → draw(true): botRegions + blend bottoms + caps at BuildingCacheLayer.under (29.5). */
+  drawCached(): void {
+    if (!canDraw()) return;
+    this.drawConduit(true);
+  }
+
+  /**
+   * W21-A1 hook: Java ConduitBuild.draw(false) blend loop (Conduit.java
+   * L176-182) at z=Layer.blockUnder — the sliced TOP halves reaching into
+   * neighbor tiles, sorting UNDER every z=30 block sprite like Java.
+   */
+  drawUnderDynamic(): void {
+    queueZDraw(Layer.blockUnder, () => {
+      if (!canDraw()) return;
+      Draw.z(Layer.blockUnder);
+      this.drawConduitBlends(false);
+    });
+  }
+
+  /**
+   * Java ConduitBuild.draw(boolean under) (Conduit.java L170-194) — the
+   * cached under pass (under=true: botColor tint + blend bottoms + body
+   * bottom + caps). The dynamic blend tops live in drawUnderDynamic.
+   */
   protected drawConduit(under: boolean): void {
     const r = this.rotation;
     const name = this.block.name;
@@ -3504,16 +3654,7 @@ export class ConduitBuild extends LiquidBlockBuild {
 
     //draw extra conduits facing this one for tiling purposes (Conduit.java L177-182)
     Draw.z(Layer.blockUnder);
-    for (let i = 0; i < 4; i++) {
-      if ((this.blending & (1 << i)) !== 0) {
-        const dir = r - i;
-        this.drawAt(
-          this.x + Geometry.d4xi(dir) * tilesize * 0.75,
-          this.y + Geometry.d4yi(dir) * tilesize * 0.75,
-          0, i === 0 ? r : dir, i !== 0 ? SliceMode.bottom : SliceMode.top, under,
-        );
-      }
-    }
+    this.drawConduitBlends(under);
 
     Draw.z(Layer.block);
 
@@ -3528,6 +3669,21 @@ export class ConduitBuild extends LiquidBlockBuild {
     if (cap !== null) {
       if (this.capped) Draw.rect(cap, this.x, this.y, this.rotdeg());
       if (this.backCapped) Draw.rect(cap, this.x, this.y, this.rotdeg() + 180);
+    }
+  }
+
+  /** Java Conduit.java L177-182 — the blend loop (sliced halves at 0.75 tile into the neighbor). */
+  protected drawConduitBlends(under: boolean): void {
+    const r = this.rotation;
+    for (let i = 0; i < 4; i++) {
+      if ((this.blending & (1 << i)) !== 0) {
+        const dir = r - i;
+        this.drawAt(
+          this.x + Geometry.d4xi(dir) * tilesize * 0.75,
+          this.y + Geometry.d4yi(dir) * tilesize * 0.75,
+          0, i === 0 ? r : dir, i !== 0 ? SliceMode.bottom : SliceMode.top, under,
+        );
+      }
     }
   }
 

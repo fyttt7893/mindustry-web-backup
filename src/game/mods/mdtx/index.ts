@@ -1,11 +1,13 @@
 /**
- * index.ts — MindustryX client-QoL mod layer (W20-A3 / New Req 1).
+ * index.ts — MindustryX client-QoL mod layer (W20-A3 / W21-A7).
  *
  * Source project: TinyLake/MindustryX ("Optimized mindustry server & client
  * with more API & QoL (v154+, compatible with vanilla)") — the client QoL
  * subset ported to this JS Mindustry port. The Java client wires every
- * feature from `src/mindustryX/Hooks.java` (onClientLoad → feature init
- * calls); activate() below is that single wiring point.
+ * feature from `src/mindustryX/Hooks.java` (init → feature init calls, L39-48)
+ * and the UI from `src/mindustryX/features/UIExtKt.kt` (init → OverlayUI.init
+ * + window registration, L20-70); activate() below is that single wiring
+ * point.
  *
  * Activation contract (from boot/launcher.ts):
  *   - ONLY runs when the page is loaded with `?mdtx=true`
@@ -30,9 +32,15 @@
  *   minimapext.ts   patch 0031            — minimap spawns + camera bounds
  *   coreitems.ts    NewCoreItemsDisplay.java — core items/units/power/plans
  *   shiftreplace.ts patch 0062            — shift-drag conveyor replacement
- *   tooltable.ts    NewToolTable.kt       — the floating toggle bar (UI hub)
+ *   overlayui.ts    OverlayUI.kt          — the window manager (entry UI)
+ *   tooltable.ts    NewToolTable.kt + SettingsV2.kt + AdvanceToolTable.kt
+ *
+ * The UI entry is the MindustryX OverlayUI (UIExtKt.init): a left-edge gear
+ * button (or the Z key) opens the window manager; the feature panels are
+ * draggable windows added from the panel picker. Feature toggles live in
+ * the quickTool window's settings dialog (the gear button inside it).
  */
-import { UI } from '@/game/mindustry/ui/ui';
+import { state } from '@/game/mindustry/core/state';
 import { mdt } from './mdtx-bundle';
 import { initTimeControl } from './timecontrol';
 import { initDamagePopup } from './damagepopup';
@@ -44,36 +52,47 @@ import { initRadar } from './radar';
 import { initMinimapExt } from './minimapext';
 import { initCoreItems } from './coreitems';
 import { initShiftReplace } from './shiftreplace';
-import { initToolTable } from './tooltable';
+import { initOverlayUI, registerWindow } from './overlayui';
+import { buildNewToolTable, buildAdvanceToolTable } from './tooltable';
+import { buildWaveInfoPanel } from './waveinfo';
+import { buildCoreItemsPanel, coreItemsWindowSettings } from './coreitems';
 
 let activated = false;
 
-/** Hooks.onClientLoad equivalent — wires every ported feature once. */
+/** Hooks.init + UIExtKt.init — wires every ported feature once. */
 export function activate(): void {
   if (activated) return;
   activated = true;
 
-  // feature init order mirrors MindustryX Hooks.java: logic features first,
-  // the UI (tool table + wave panel) last — the wave panel is built inside
-  // the tool table strip
+  // Hooks.java L39-48 feature init order (ported subset): logic features
+  // first, UI last
   initTimeControl();
   initDamagePopup();
   initWaveInfo();
   initSpawnShow();
   initMouseInfo();
   // batch 2: render filters (Hooks.java RenderExt.init) before the overlays
-  // that draw on top (ArcRadar), then the panels
+  // that draw on top (ArcRadar), then the data panels
   initRenderExt();
   initRadar();
   initMinimapExt();
-  initCoreItems();
   initShiftReplace();
-  initToolTable();
+  initCoreItems();
 
-  // MindustryX shows a client banner on load (VarsX "MDTX 已启用")
-  try {
-    UI.announce(mdt('mdtx.activated'), 3);
-  } catch {
-    // announce is cosmetic
-  }
+  // UIExtKt.init L23-65: OverlayUI.init() first, then window registration.
+  // `val inGameOnly = Prov { Vars.state.isGame }`
+  initOverlayUI();
+  const inGameOnly = (): boolean => state.isGame;
+  // registration order = the panel-picker order (upstream L29-65 subset)
+  registerWindow('quickTool', buildNewToolTable(), { availability: inGameOnly });
+  registerWindow('mappingTool', buildAdvanceToolTable(), { availability: inGameOnly });
+  registerWindow('coreItems', buildCoreItemsPanel(), {
+    availability: inGameOnly,
+    settings: coreItemsWindowSettings(),
+  });
+  registerWindow('waveInfo', buildWaveInfoPanel(), { availability: inGameOnly });
+
+  // no load announcement: upstream has none either (the entry is the
+  // OverlayUI gear button + the Z key)
+  void mdt;
 }

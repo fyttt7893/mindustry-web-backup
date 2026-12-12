@@ -85,8 +85,14 @@
  *    through the effectBuffer + a verbatim <liquid>.frag SurfaceShader
  *    (CacheLayer.ShaderLayer begin/end); with animateWater=false they draw
  *    directly. No fog of war, no block lighting (Drawf.light no-op).
- *  - TiledFloor/autotile floors (erekir tile-gen) are not ported; they fall
- *    back to the variant path. erekir maps will need a follow-up.
+ *  - TiledFloor (tilingVariants) floors are not ported (no vanilla v159.7
+ *    content uses them); AUTOTILE floors/walls (metal-tiles-1…13, colored-
+ *    floor, metal-wall-1…3, colored-wall — crux occupied zones) ARE ported
+ *    (W21-A2) via graphics/floorrenderer.ts (Floor.drawMain autotile branch,
+ *    Floor.java L258-273; StaticWall.drawBase autotile branch, StaticWall.java
+ *    L41-55; TileBitmask.java). The pre-fix variant fallback missed their
+ *    variant sprites (they have none) → skipped tiles (black gaps) or wrong
+ *    sprite pieces at tile boundaries — the "floor tearing" issue.
  *  - Static wall blocks with a Building (never occurs — StaticWall/Cliff have
  *    no builds) draw their static sprites.
  *
@@ -124,7 +130,8 @@ import { Effect, Fx, Pal } from '../entities/effects';
 import { Time } from '@/game/arc/util/time';
 import { Events, TileChangeEvent, TilePreChangeEvent, TileFloorChangeEvent, TileOverlayChangeEvent, WorldLoadEvent } from '../core/events';
 import { Vars } from '../core/vars';
-import { Layer, randomSeedIndex, randomSeedFloat, randomSeedRange } from './layer';
+import { Layer, BuildingCacheLayer, randomSeedIndex, randomSeedFloat, randomSeedRange } from './layer';
+import { floorAutotileRegion, wallAutotileRegion, clearAutotileCaches } from './floorrenderer'; // W21-A2: Floor/StaticWall autotile (Floor.java L258-273 / StaticWall.java L41-55)
 import { minimap } from './minimap';
 
 /** mindustry.graphics.BlockRenderer constants. */
@@ -1181,6 +1188,20 @@ function floorDrawMain(d: MeshRecorder, tile: Tile, floor: FBlock): void {
     }
     return;
   }
+  if (floor.autotile) {
+    // Java Floor.drawMain autotile branch (Floor.java L258-273 — W21-A2 via
+    // graphics/floorrenderer.ts): autotile floors (metal-tiles-*, colored-
+    // floor) have NO variant sprites — Floor.load() zeroes variants when
+    // autotile (Floor.java L123-125) — and draw the 47-sprite TileBitmask
+    // grid instead. The old variant fallback looked up `metal-tiles-21/22/23`:
+    // missing for metal-tiles-2…13 → atlas.opt → null → quad SKIPPED (black
+    // gap between tiles), and for metal-tiles-1 the names collided with
+    // unrelated tile-gen sprites (metal-tiles-11/12/13) → wrong pieces at
+    // tile boundaries — the reported floor tearing.
+    const autotile = floorAutotileRegion(tile, floor);
+    if (autotile !== null) d.rect(uvOf(autotile), tile.worldx(), tile.worldy());
+    return;
+  }
   const name = floor.variants === 0
     ? floor.name
     : `${floor.name}${randomSeedIndex(tile.pos(), floor.variants - 1) + 1}`;
@@ -1355,6 +1376,17 @@ function wallEq(block: Block, rx: number, ry: number): boolean {
 function staticWallDrawBase(d: MeshRecorder, tile: Tile, block: Block): void {
   const atlas = Core.atlas;
   if (atlas === null) return;
+  // Java StaticWall.drawBase autotile branch (StaticWall.java L41-55 — W21-A2
+  // via graphics/floorrenderer.ts): autotile walls (metal-wall-1…3, colored-
+  // wall) use the 47-sprite TileBitmask grid (StaticWall.load L96-105); their
+  // variant names (`metal-wall-11/12/21/22`) do not exist in the atlas → the
+  // old variant path skipped the quad entirely (black gaps in the walls layer
+  // of crux bases). The wall-ore tail below still runs (Java L69-72 — outside
+  // the autotile if/else).
+  if (block instanceof StaticWallBlock && block.autotile) {
+    const autotile = wallAutotileRegion(tile, block);
+    if (autotile !== null) d.rect(uvOf(autotile), tile.worldx(), tile.worldy());
+  } else {
   const rx = Math.trunc(tile.x / 2) * 2;
   const ry = Math.trunc(tile.y / 2) * 2;
   const large = atlas.opt(`${block.name}-large`);
@@ -1372,6 +1404,7 @@ function staticWallDrawBase(d: MeshRecorder, tile: Tile, block: Block): void {
   } else {
     const region = atlas.opt(block.name);
     if (region !== null) d.rect(uvOf(region), tile.worldx(), tile.worldy());
+  }
   }
 
   // wall ores on top (Java StaticWall.drawBase tail: overlay.drawBase →
@@ -1604,6 +1637,7 @@ export class FloorRendererImpl {
     }
     edgeGridCache.clear();
     splitGridCache.clear();
+    clearAutotileCaches(); // W21-A2: autotile region caches (floorrenderer.ts)
 
     // Java pre-caches all chunks at load (dynamic=false)
     this.quadsTotal = 0;
@@ -2849,6 +2883,7 @@ class BlockRendererImpl {
     // (W12-R8 D11: was deferred to the renderer's groundUnit flush →
     // painted over blocks/walls).
     this.queuePropShadows();
+    this.queueBuildingUnderPass();
     flushStaticZ(Layer.block - 0.09);
     // Java: Draw.draw(Layer.block - 0.09f, floor.beginDraw + drawLayer(walls))
     this.floor.drawWallsLayer();
@@ -2893,6 +2928,77 @@ class BlockRendererImpl {
         Draw.rect(sregion, tile.drawx(), tile.drawy());
         Draw.color();
       });
+    }
+  }
+
+  /**
+   * W21-A1 under-building pre-pass — the port's equivalent of Java's
+   * BuildingCacheLayer.under replay + the under-z dynamic submits.
+   *
+   * Java (v159.7, unchanged in v160.8):
+   *  - BlockRenderer.drawBlocks L674-706 replays every `under` SpriteCache
+   *    chunk via `Draw.draw(BuildingCacheLayer.under = Layer.block-0.5 =
+   *    29.5)` (BuildingCacheLayer.java L4-5) — conduits (Conduit.java L56-57
+   *    drawCached=true, layer=under), ducts (Duct.java L53-54).
+   *  - The per-tile loop (L715+, `Draw.z(Layer.block)` L721 →
+   *    `block.drawBase(tile)` L727) then submits each build's dynamic
+   *    sprites: conduit blend tops at Layer.blockUnder (Conduit.java L176),
+   *    duct blends+body at blockUnder+0.2 and item at blockUnder+0.1
+   *    (Duct.java L152/L165/L174), conveyor blends/body/items at
+   *    blockUnder / block-0.2 / block-0.1 (Conveyor.java L148/L158/L162) —
+   *    ALL strictly below Layer.block, so in the single z-sorted batch
+   *    (Renderer.java L326 Draw.sort(true), arc SpriteBatch sortRequests)
+   *    they can never cover a neighboring building's z=30 sprite.
+   *
+   * This port's batch is pass-ordered (no per-sprite sort), so those sprites
+   * are collected here in TWO waves — cached first (Java submits the cache
+   * replay runnables before the tileview loop, so equal-z 29.5 entries keep
+   * cached-before-dynamic order), then the dynamic `drawUnderDynamic()` hook
+   * which queues at its own exact z — and executed by the
+   * flushStaticZ(Layer.block - 0.09) right after this call, in (z, seq)
+   * order: 29 prop shadows → 29.5 cached bottoms+blend-bottoms → 29.5
+   * dynamic blend tops → 29.6 duct items → 29.7 duct tops → 29.8 conveyor
+   * bodies → 29.9 conveyor items → walls (29.91) → every z=30 block. That
+   * is exactly the Java sorted order (Layer.java L24-27 + Renderer.java
+   * L337-341), and the fix for conduits/ducts/conveyors rendering OVER
+   * adjacent buildings.
+   *
+   * Duck-typed like drawCracks (draw() dispatch above): behaviors expose
+   * optional `drawCached()` / `drawUnderDynamic()` methods. Fog gate mirrors
+   * drawBlocks L723-725 (visible || wasVisible).
+   */
+  private queueBuildingUnderPass(): void {
+    if (Core.atlas === null) return;
+    const pteam = Vars.player.team;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < this.tileview.length; i++) {
+        const tile = this.tileview[i];
+        const block = tile.block;
+        const build = tile.build;
+        if (block.id === 0 || block.cacheLayer !== CacheLayer.normal) continue;
+        if (build === null || !tile.isCenter()) continue;
+        const visible = !build.inFogTo(pteam);
+        if (!(visible || build.wasVisible)) continue;
+
+        if (pass === 0) {
+          // cached wave — Java BuildingCacheLayer.under replay (29.5). Only
+          // behaviors that OVERRIDE the base participate: base
+          // Building.drawCached (building.ts, Java BuildingComp.java
+          // L1287-1289) just delegates to draw(), so plain buildings must
+          // NOT be queued here (hasDrawOverride pattern, see draw() above).
+          const cached = build.drawCached;
+          if (cached !== Building.prototype.drawCached) {
+            queueZDraw(BuildingCacheLayer.under, () => {
+              cached.call(build);
+            });
+          }
+        } else {
+          // dynamic wave — each behavior queues at its own under-z
+          // (duck-typed: no base method, only conduit/duct/conveyor define it)
+          const under = (build as Building & { drawUnderDynamic?(): void }).drawUnderDynamic;
+          if (typeof under === 'function') under.call(build);
+        }
+      }
     }
   }
 

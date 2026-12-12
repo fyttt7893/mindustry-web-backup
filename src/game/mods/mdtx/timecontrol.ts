@@ -11,11 +11,12 @@
  *     provider is restored untouched (L51 `Time.setDeltaProvider(gameSpeed
  *     == 1f ? origin : deltaProvider)`).
  *   - setGameSpeed announces the new speed (L47-50
- *     Vars.ui.announce(bundle.currentGameSpeed(speed))).
+ *     Vars.ui.announce(bundle.currentGameSpeed(speed)) — “当前游戏速度：{0}倍”).
  *   - ResetEvent resets speed to 1 (L35-39) — leaving a world/menu return
  *     never keeps a stale 4x speed.
- *   - UI (L66-87): a label showing `x{speed}` plus buttons /2 (half), ×2
- *     (double), S (pause, speed 0), N (normal, speed 1).
+ *   - UI: TimeControl.draw(table) L66-87 — the label + /2 ×2 S N buttons,
+ *     embedded in the AdvanceToolTable “沙漏：” row (AdvanceToolTable.kt
+ *     L131-132, the mappingTool OverlayUI window).
  *
  * Deviations (documented):
  *   - fpsLock / targetFps (L18-19, L54-59) NOT ported: it simulates low-FPS
@@ -28,6 +29,8 @@
 import { Time, type DeltaProvider } from '@/game/arc/util/time';
 import { Events, ResetEvent } from '@/game/mindustry/core/events';
 import { UI } from '@/game/mindustry/ui/ui';
+import { Table } from '@/game/arc/scene/table';
+import { Styles } from '@/game/mindustry/ui/styles';
 import { mdt } from './mdtx-bundle';
 
 /** TimeControl.java L17 `public static float gameSpeed = 1f`. */
@@ -45,7 +48,8 @@ function scaledProvider(ds: number): number {
 /** TimeControl.java L43-52 setGameSpeed (fpsLock branch dropped). */
 export function setGameSpeed(speed: number): void {
   gameSpeed = speed;
-  UI.announce(mdt('mdtx.speed.current', formatSpeed(speed)));
+  // UiTextBundle.currentGameSpeed: “当前游戏速度：{speed}倍” (autoFixed, 2)
+  UI.announce(mdt('mdtx.speed.current', autoFixed2(speed)));
   Time.setDeltaProvider(gameSpeed === 1 && origin !== null ? origin : scaledProvider);
 }
 
@@ -56,12 +60,31 @@ export function getGameSpeed(): number {
 
 /** TimeControl.java L67 — `x` + autoFixed(speed, 2) label text. */
 export function formatSpeed(speed: number): string {
-  // Strings.autoFixed(v, 2): fixed to 2 decimals with trailing zeros trimmed
-  return 'x' + trimZeros(speed.toFixed(2));
+  return 'x' + autoFixed2(speed);
 }
 
-function trimZeros(s: string): string {
+/** Strings.autoFixed(v, 2): fixed to 2 decimals with trailing zeros trimmed. */
+function autoFixed2(v: number): string {
+  const s = v.toFixed(2);
   return s.includes('.') ? s.replace(/0+$/, '').replace(/\.$/, '') : s;
+}
+
+/**
+ * TimeControl.draw L66-87 — the speed control row (label + /2 ×2 S N).
+ * Upstream lives in the AdvanceToolTable “沙漏：” section; the F button
+ * (fpsLock) and the fps TextField are not ported (see header deviations).
+ */
+export function drawTimeControl(table: Table): void {
+  table.label(() => formatSpeed(getGameSpeed())).width(18 * 3);
+
+  table.button('/2', Styles.cleart, () => setGameSpeed(getGameSpeed() * 0.5))
+    .tooltip(mdt('mdtx.time.slow')).size(40, 30);
+  table.button('×2', Styles.cleart, () => setGameSpeed(getGameSpeed() * 2))
+    .tooltip(mdt('mdtx.time.fast')).size(40, 30);
+  table.button('[red]S', Styles.cleart, () => setGameSpeed(0))
+    .tooltip(mdt('mdtx.time.pause')).size(30, 30);
+  table.button('[green]N', Styles.cleart, () => setGameSpeed(1))
+    .tooltip(mdt('mdtx.time.normal')).size(30, 30);
 }
 
 /** TimeControl.java L33-40 init(). */

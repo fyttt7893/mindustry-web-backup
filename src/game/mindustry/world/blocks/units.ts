@@ -38,6 +38,7 @@ import { state } from '@/game/mindustry/core/state';
 import { Events, Trigger, UnitCreateEvent, WorldLoadBeginEvent } from '@/game/mindustry/core/events';
 import { Vars } from '@/game/mindustry/core/vars';
 import { Layer, drawZ } from '@/game/mindustry/graphics/layer';
+import { queueZDraw } from '@/game/mindustry/graphics/blockrenderer'; // W21-B1: payload/factory z-order queues
 import { Drawf } from '@/game/mindustry/graphics/drawf'; // W17-A10: canonical Drawf.construct
 import { Effect, Fx, Pal } from '@/game/mindustry/entities/effects';
 import { Groups } from '@/game/mindustry/entities/groups';
@@ -409,25 +410,34 @@ export class UnitFactoryBuild extends UnitBuild {
           //   plan.unit, rotdeg() - 90f, progress / plan.time, speedScl, time))
           // → the (t, region, rotation, ...) Building form: Pal.accent + scan
           // line, size default block.size*tilesize - 4 (Drawf.java L582-584).
+          // W21-B1: queueZDraw (flushes at Layer.groundUnit = the Java sorted
+          // position of 35; the old layer.ts drawZ flushed at flyingUnit/115,
+          // over bullets/units).
           const rotation = this.rotdeg() - 90;
           const progress = this.progressv / plan.time;
           const speedScl = this.speedScl;
           const time = this.time;
-          drawZ(Layer.blockOver, () =>
+          queueZDraw(Layer.blockOver, () =>
             Drawf.construct(this, preview, rotation, progress, speedScl, time));
         }
       }
     }
 
+    // Java L381-388: Draw.z(Layer.blockOver) + drawPayload() (the payload
+    // queues itself at 35, W21-B1) then top at Layer.blockOver + 0.1 (35.1)
+    // — the top must ALSO be queued to stay above the deferred payload.
     Draw.z(Layer.blockOver);
 
     this.payRotation = this.rotdeg();
     this.drawPayload();
 
-    Draw.z(Layer.blockOver + 0.1);
-
     const top = findFactoryRegion(this.block, '-top');
-    if (top !== null) Draw.rect(top, this.x, this.y);
+    if (top !== null) {
+      const x = this.x, y = this.y;
+      queueZDraw(Layer.blockOver + 0.1, () => {
+        Draw.rect(top, x, y);
+      });
+    }
   }
 
   /** Java UnitFactoryBuild.version L472-475. */
@@ -692,7 +702,10 @@ export class ReconstructorBuild extends UnitBuild {
       const time = this.time;
       const x = this.x, y = this.y;
       const rotation = unitPayload.rotation() - 90;
-      drawZ(Layer.blockOver, () => {
+      // Java L294-299: Draw.draw(Layer.blockOver, ...) — queueZDraw for the
+      // exact sorted position of 35 (W21-B1; was layer.ts drawZ → flushed at
+      // flyingUnit/115, over bullets/units).
+      queueZDraw(Layer.blockOver, () => {
         // Java L295-297: the OLD unit fading out under the preview
         Draw.alpha(1 - progress);
         const full = findRegion(unitPayload.unit.type.icon()); // fullIcon
@@ -708,15 +721,22 @@ export class ReconstructorBuild extends UnitBuild {
         }
       });
     } else {
+      // Java L300-303: Draw.z(Layer.blockOver) + drawPayload() — the payload
+      // queues itself at 35 (W21-B1).
       Draw.z(Layer.blockOver);
 
       this.drawPayload();
     }
 
-    Draw.z(Layer.blockOver + 0.1);
-
+    // Java L305-307: top at Layer.blockOver + 0.1 (35.1) — queued above the
+    // deferred payload sprite (W21-B1).
     const top = findFactoryRegion(this.block, '-top');
-    if (top !== null) Draw.rect(top, this.x, this.y);
+    if (top !== null) {
+      const x = this.x, y = this.y;
+      queueZDraw(Layer.blockOver + 0.1, () => {
+        Draw.rect(top, x, y);
+      });
+    }
   }
 
   /** Java ReconstructorBuild.version L398-401. */
@@ -1256,14 +1276,21 @@ export class UnitAssemblerBuild extends PayloadBlockBuild {
     const sideRegion = this.rotation >= 2 ? atlasRegions.sideRegion2 : atlasRegions.sideRegion1;
     if (sideRegion !== null) Draw.rect(sideRegion, this.x, this.y, this.rotdeg());
 
+    // Java L584-591: Draw.z(Layer.blockOver) + drawPayload() (the payload
+    // queues itself at 35, W21-B1) then top at Layer.blockOver + 0.1 (35.1,
+    // queued above the deferred payload).
     Draw.z(Layer.blockOver);
 
     this.payRotation = this.rotdeg();
     this.drawPayload();
 
-    Draw.z(Layer.blockOver + 0.1);
-
-    if (atlasRegions.topRegion !== null) Draw.rect(atlasRegions.topRegion, this.x, this.y);
+    if (atlasRegions.topRegion !== null) {
+      const x = this.x, y = this.y;
+      const topRegion = atlasRegions.topRegion;
+      queueZDraw(Layer.blockOver + 0.1, () => {
+        Draw.rect(topRegion, x, y);
+      });
+    }
 
     if (this.isPayload()) return;
 
@@ -1274,8 +1301,13 @@ export class UnitAssemblerBuild extends PayloadBlockBuild {
     if (this.droneWarmup > 0.001) {
       const droneIcon = findRegion(this.droneType.icon());
       if (droneIcon !== null) {
-        drawZ(Layer.blockOver + 0.2, () => {
-          Drawf.construct(this, droneIcon, Pal.accent, 0, this.droneProgress, this.droneWarmup, this.totalDroneProgress, 14);
+        // Java L597-601: Draw.draw(Layer.blockOver + 0.2f, ...) — queueZDraw
+        // (W21-B1; was layer.ts drawZ → flushed at flyingUnit/115).
+        const droneProgress = this.droneProgress;
+        const droneWarmup = this.droneWarmup;
+        const totalDroneProgress = this.totalDroneProgress;
+        queueZDraw(Layer.blockOver + 0.2, () => {
+          Drawf.construct(this, droneIcon, Pal.accent, 0, droneProgress, droneWarmup, totalDroneProgress, 14);
         });
       }
     }
@@ -1289,14 +1321,27 @@ export class UnitAssemblerBuild extends PayloadBlockBuild {
     //draw the unit construction as outline
     const fullIcon = findRegion(unitType.icon());
     if (fullIcon !== null) {
-      drawZ(Layer.blockBuilding, () => {
-        Drawf.constructXY(sx, sy, fullIcon, Pal.accent, this.rotdeg() - 90,
-          Mathf.clamp(this.progressv + 0.05), this.warmupv, Time.time);
+      // Java L608-623: Draw.draw(Layer.blockBuilding, ...) — queueZDraw
+      // (W21-B1; was layer.ts drawZ → flushed at flyingUnit/115).
+      const rotation = this.rotdeg() - 90;
+      const progress = Mathf.clamp(this.progressv + 0.05);
+      const warmup = this.warmupv;
+      queueZDraw(Layer.blockBuilding, () => {
+        Drawf.constructXY(sx, sy, fullIcon, Pal.accent, rotation,
+          progress, warmup, Time.time);
       });
     }
 
     Draw.reset();
 
+    // Java L627-663: the ENTIRE beam/silhouette/area section runs at
+    // Draw.z(Layer.buildBeam) = 122 — ABOVE every block, unit and bullet in
+    // Java's sorted batch (only under shields 125 / weather 130 / fog 155).
+    // W21-B1: wrapped in layer.ts drawZ(122), which the renderer flushes at
+    // the fogOfWar(155) boundary — after the flying-unit pass — the exact
+    // Java position (was drawn inline during the block pass, i.e. UNDER
+    // ground units/bullets).
+    drawZ(Layer.buildBeam, () => {
     Draw.z(Layer.buildBeam);
 
     //draw unit silhouette
@@ -1343,6 +1388,7 @@ export class UnitAssemblerBuild extends PayloadBlockBuild {
     }
 
     Draw.reset();
+    }); // end drawZ(Layer.buildBeam) — W21-B1
   }
 
   /** Java checkSolid (L675-681) — renamed checkSolidAt: the port's Building
@@ -1624,12 +1670,19 @@ export class UnitAssemblerModuleBuild extends PayloadBlockBuild {
       : findRegion(`${this.block.name}-side1`);
     if (sideRegion !== null) Draw.rect(sideRegion, this.x, this.y, this.rotdeg());
 
+    // Java L100-105: Draw.z(Layer.blockOver) + drawPayload() (payload queues
+    // itself at 35, W21-B1) then top at Layer.blockOver + 0.1 — queued so it
+    // stays above the deferred payload sprite.
     Draw.z(Layer.blockOver);
     this.payRotation = this.rotdeg();
     this.drawPayload();
-    Draw.z(Layer.blockOver + 0.1);
     const top = findFactoryRegion(this.block, '-top');
-    if (top !== null) Draw.rect(top, this.x, this.y);
+    if (top !== null) {
+      const x = this.x, y = this.y;
+      queueZDraw(Layer.blockOver + 0.1, () => {
+        Draw.rect(top, x, y);
+      });
+    }
   }
 
   /** Java acceptPayload (L110-112) — delegates to the linked assembler. */
@@ -1771,19 +1824,37 @@ export class UnitTransportSourceBuild extends BehaviorBuild {
     if (this.unitv === null) {
       const icon = findRegion(this.unitType.icon());
       if (icon !== null) {
-        drawZ(Layer.blockOver, () => {
-          Drawf.construct(this, icon, 0, this.buildProgress, this.warmupv, this.totalProgressv);
+        // Java L149-152: Draw.draw(Layer.blockOver, ...) — queueZDraw
+        // (W21-B1; was layer.ts drawZ → flushed at flyingUnit/115).
+        const buildProgress = this.buildProgress;
+        const warmup = this.warmupv;
+        const totalProgress = this.totalProgressv;
+        queueZDraw(Layer.blockOver, () => {
+          Drawf.construct(this, icon, 0, buildProgress, warmup, totalProgress);
         });
       }
     } else {
-      Draw.z(Layer.bullet - 0.01);
-      Draw.color(Pal.accent);
+      // Java L154-159: readiness polygon at Draw.z(Layer.bullet - 0.01f) =
+      // 99.99 — above ALL blocks/turrets/ground units/flying units, just
+      // under the bullets. W21-B1: queueZDraw — the renderer's
+      // flushStaticZ(Layer.bullet + 0.01) executes it right before the
+      // bullets pass, the exact Java sorted position (was drawn inline
+      // during the block pass, under everything).
       const stats = st<UnitCargoLoaderStats>(this.block);
-      Lines.stroke((stats.polyStroke ?? 1.8) * this.readyness);
-      Lines.poly(this.x, this.y, stats.polySides ?? 6, stats.polyRadius ?? 8,
-        Time.time * CARGO_POLY_ROTATE_SPEED);
-      Draw.reset();
-      Draw.z(Layer.block);
+      const polyStroke = stats.polyStroke ?? 1.8;
+      const polySides = stats.polySides ?? 6;
+      const polyRadius = stats.polyRadius ?? 8;
+      const readyness = this.readyness;
+      const x = this.x, y = this.y;
+      queueZDraw(Layer.bullet - 0.01, () => {
+        Draw.z(Layer.bullet - 0.01);
+        Draw.color(Pal.accent);
+        Lines.stroke(polyStroke * readyness);
+        Lines.poly(x, y, polySides, polyRadius,
+          Time.time * CARGO_POLY_ROTATE_SPEED);
+        Draw.reset();
+        Draw.z(Layer.block);
+      });
     }
   }
 

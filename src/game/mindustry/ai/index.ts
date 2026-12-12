@@ -33,8 +33,9 @@
  * WeakMap holding the live controller state per unit. entities/unit.ts and
  * game/waves.ts consult it through runUnitAI()/assignSpawnAI().
  *
- * Default controllers (GroundAI/FlyingAI for unlisted types) remain the
- * existing 'attack' string state in entities/unit.ts.
+ * Default controllers since W21-B2: AI-team units WITHOUT a dedicated AI get
+ * the REAL GroundAI/FlyingAI classes here (Java UnitType.java L278-281) — the
+ * string 'attack' state remains only as the player-team CommandAI stand-in.
  *
  * BATCH 2 (W10-C4b-R2):
  *  - CommandAI (+UnitCommand/UnitStance content, command queue, formation
@@ -58,6 +59,11 @@ import { CommandAI } from '@/game/mindustry/ai/types/command-ai';
 import { BuilderAI } from '@/game/mindustry/ai/types/builder-ai';
 import { MinerAI } from '@/game/mindustry/ai/types/miner-ai';
 import { MissileAI } from '@/game/mindustry/ai/types/missile-ai';
+// W21-B2: default controllers for AI-team units without a dedicated AI —
+// Java UnitType.java L278-281 `aiController = () -> !flying ? new GroundAI()
+// : new FlyingAI()`. Imported at top (the bottom re-export does not bind).
+import { FlyingAI } from '@/game/mindustry/ai/types/flying-ai';
+import { GroundAI } from '@/game/mindustry/ai/types/ground-ai';
 // W19-R2 wiring (W18-A6 10:53 lost, rebuilt): AssemblerAI for the Erekir
 // assembly drone (Java UnitTypes.java L4596 `controller = u -> new AssemblerAI()`).
 import { AssemblerAI } from '@/game/mindustry/ai/types/assembler-ai';
@@ -131,12 +137,24 @@ const controllers = new WeakMap<Unit, AIController>();
  * dedicated AI, or null when the type has none (default Ground/FlyingAI —
  * the port's 'attack' state) or the unit is player-controlled (CommandAI /
  * Player — the port's 'idle'/'move'/'attack' states).
+ *
+ * W21-B2: for units WITHOUT a dedicated factory, the DEFAULT controller prov
+ * (UnitType.java L278-281) still applies: `!playerControllable ||
+ * (u.team.isAI() && !rtsAi) ? aiController.get() : new CommandAI()` — every
+ * vanilla type is playerControllable, so AI-team units get the default
+ * GroundAI/FlyingAI (previously they fell through to the string 'attack'
+ * approximation — W21-A4 handover #1). Player-team units keep the port's
+ * lazy-CommandAI convention ('attack' until the first order).
  */
 export function assignSpawnAI(unit: Unit): boolean {
   if (unit.player != null) return false;
   const factory = unitAiFactories[unit.type.name];
-  if (factory == null) return false;
-  const ai = factory(unit);
+  const ai = factory != null
+    ? factory(unit)
+    : (unit.team.isAI() && !unit.team.rules().rtsAi
+        ? (unit.type.flying ? new FlyingAI() : new GroundAI())
+        : null);
+  if (ai == null) return false;
   ai.setUnit(unit);
   controllers.set(unit, ai);
   return true;

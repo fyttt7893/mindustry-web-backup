@@ -68,10 +68,12 @@ import {
 } from '@/game/mindustry/core/events';
 import { Vars } from '@/game/mindustry/core/vars';
 import { content, ContentType } from '@/game/mindustry/core/content';
-import { contentUnlockedNow, placementUnlocked } from '@/game/mindustry/game/research';
+import { contentUnlockedNow, placementUnlocked, parseSectorKey, sectorDestination, hasSectorBase } from '@/game/mindustry/game/research';
 import { Category, CategoryAll, ConsumeLiquid, Block } from '@/game/mindustry/world/block';
 import type { Item, Liquid, StatusEffect } from '@/game/mindustry/type/types';
 import type { Building } from '@/game/mindustry/world/building';
+import { setBuildingConfigFragment } from '@/game/mindustry/world/building';
+import type { SectorPreset } from '@/game/mindustry/type/types';
 import type { Unit } from '@/game/mindustry/entities/unit';
 import type { Tile, FloorBlock } from '@/game/mindustry/world/tile';
 import { Blocks } from '@/game/mindustry/content/blocks';
@@ -1059,6 +1061,10 @@ class HudFragment {
     // below the wave-info table in z-order; the table itself floats at the
     // tapped building's screen position, it is NOT anchored top-left).
     blockConfig.build(parent);
+    // Java control.input.config singleton — Building.deselect (BuildingComp.java
+    // L400-404, W20R-R5 M2) reads it through the building.ts hook (world cannot
+    // import ui/blockconfig: module-eval cycle; W21-A6).
+    setBuildingConfigFragment(blockConfig);
 
     // menu at top left (HudFragment.build "overlaymarker")
     fillTable(parent, (cont) => {
@@ -2693,6 +2699,40 @@ class PlacementFragment {
         }).width(230).color(Color.lightGray);
       }).left();
     }
+
+    // Java LaunchPadBuild.display (LaunchPad.java L163-177, W20R-R5 M1
+    // handover — W21-A6): the export-destination row, appended after
+    // super.display and shown ONLY for the local player's own launch pads in
+    // a campaign ("Destination: <sector>" — bundle 'launch.destination';
+    // "[lightgray]none (sun)[]" — 'sectors.nonelaunch' when unset or the
+    // destination has no base). Port: the destination persists through
+    // research.sectorDestination (LaunchPad.configTapped writes it,
+    // launch.ts L468-471); Sector.name() resolves via the sector-preset
+    // content registry like dialogs-gameover's sectorDisplayName, falling
+    // back to the sector id (numbered sectors).
+    if (block.name === 'launch-pad' && state.isCampaign && build.team === Vars.player.team) {
+      table.row();
+      labelWrapProv(table, () => {
+        const key = parseSectorKey(state.rules.sector);
+        const dest = key === null ? null : sectorDestination(key.planet, key.id);
+        const name = dest === null || !hasSectorBase(dest.planet, dest.id)
+          ? bundleGet('sectors.nonelaunch')
+          : `[accent]${PlacementFragment.sectorNameOf(dest)}`;
+        return bundleFormat('launch.destination', [name]);
+      }).pad(4).width(200).left();
+    }
+  }
+
+  /** Java Sector.name() for a {planet, id} key — the localized SectorPreset
+   *  display name (content registry), else the raw sector id (numbered
+   *  sectors have no preset; same resolution as dialogs-gameover L119-133). */
+  private static sectorNameOf(dest: { planet: string; id: number }): string {
+    for (const preset of content.byType(ContentType.sector) as SectorPreset[]) {
+      if (preset.planet !== null && preset.planet.name === dest.planet && preset.sector === dest.id) {
+        return preset.localizedName;
+      }
+    }
+    return String(dest.id);
   }
 
   /**

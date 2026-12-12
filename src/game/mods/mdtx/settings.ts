@@ -9,8 +9,15 @@
  * the shared localStorage-backed settings instance, so toggles survive page
  * reloads exactly like the desktop mod.
  *
- * All features default ON (the mod is opt-in as a whole via ?mdtx=true; the
- * upstream defaults vary per feature — documented per module).
+ * All ported feature toggles default ON where the feature was previously
+ * always-on in this port (the whole mod layer is opt-in via ?mdtx=true; the
+ * upstream per-feature defaults vary and are documented per module — this is
+ * the port-wide policy from W20-A3).
+ *
+ * UI rework (W21-A7): the feature toggles live in the SettingsV2-style
+ * dialog (tooltable.ts showMindustryXSettings) with the upstream bundle
+ * texts; waveInfo / coreItems are OverlayUI WINDOWS now (overlayui.ts) and
+ * no longer have standalone prefs.
  */
 import { appSettings } from '@/game/mindustry/core/vars';
 
@@ -29,6 +36,9 @@ export class CheckPref {
   set(value: boolean): void {
     appSettings().putBool(this.key, value);
   }
+
+  /** The upstream default (for the "modified" filter + reset buttons). */
+  getDefault(): boolean { return this.def; }
 
   /** CheckPref.toggle(). */
   toggle(): void {
@@ -53,20 +63,23 @@ export class IntPref {
   set(value: number): void {
     appSettings().putInt(this.key, value);
   }
+
+  getDefault(): number { return this.def; }
 }
 
 // -- feature toggles (upstream keys in comments) -------------------------------
 
-/** DamagePopup.java L41 `damagePopup.enable` (upstream default: on). */
+/** DamagePopup.java L42 `damagePopup.enable` (upstream default: off). */
 export const damagePopupPref = new CheckPref('mdtx.damagePopup', true);
-/** WaveInfoDisplay — part of the upstream HUD (default: on). */
-export const waveInfoPref = new CheckPref('mdtx.waveInfo', true);
+/** DamagePopup.java L44 `damagePopup.showHeal` (upstream default: off). */
+export const healPopupPref = new CheckPref('mdtx.damagePopup.showHeal', true);
+
 /** RenderExt.java L68 `gameUI.spawnerWaveDisplay` (upstream default: true). */
 export const spawnerShowPref = new CheckPref('mdtx.spawnerShow', true);
 /** RenderExt.java L70 `gameUI.mouseInfo` (upstream default: off; demo default on). */
 export const mouseInfoPref = new CheckPref('mdtx.mouseInfo', true);
 
-// -- batch 2: RenderExt render filters (RenderExt.java L61-101) ----------------
+// -- RenderExt render filters (RenderExt.java L61-101) -------------------------
 
 /** RenderExt.java L64 `entityRender.unitHide` (MemoryStore default false). */
 export const unitHidePref = new CheckPref('mdtx.unitHide', false);
@@ -87,12 +100,20 @@ export const healthBarMinHealthPref = new IntPref('mdtx.healthBarMinHealth', 0);
 /** ArcUnits.java L32 `unitHealthBar` (default false). */
 export const unitHealthBarPref = new CheckPref('mdtx.unitHealthBar', false);
 
-// -- batch 2: ArcRadar / minimap / core items ----------------------------------
+// -- ArcRadar / minimap ---------------------------------------------------------
 
-/** ArcRadar activation (upstream: BindingExt.arcDetail keybind, default unset —
- * the port replaces the keybind with a toolbar toggle). */
+/** ArcRadar.mobileRadar activation (upstream: BindingExt.arcDetail keybind,
+ * default unset — the port replaces the keybind with the NewToolTable
+ * 雷达开关 button, which toggles exactly this pref). */
 export const radarPref = new CheckPref('mdtx.radar', false);
-/** Minimap extras in the HUD minimap (patches/client/0031 — always on upstream). */
+/** Minimap extras in the HUD minimap (patches/client/0031 — always on
+ * upstream; the port keeps the always-on pref, no toggle UI). */
 export const minimapExtPref = new CheckPref('mdtx.minimapExt', true);
-/** NewCoreItemsDisplay (replaces the vanilla core items panel while enabled). */
-export const coreItemsExtPref = new CheckPref('mdtx.coreItems', false);
+
+// -- NewCoreItemsDisplay section toggles (upstream keys, default true) ---------
+// Java: NewCoreItemsDisplay.java L53-56 — the coreItems WINDOW's gear-panel
+// checkboxes (settingV2.coreItems.showItem/showUnit/showPlan/showPower).
+export const coreItemsShowItemPref = new CheckPref('mdtx.coreItems.showItem', true);
+export const coreItemsShowUnitPref = new CheckPref('mdtx.coreItems.showUnit', true);
+export const coreItemsShowPlanPref = new CheckPref('mdtx.coreItems.showPlan', true);
+export const coreItemsShowPowerPref = new CheckPref('mdtx.coreItems.showPower', true);

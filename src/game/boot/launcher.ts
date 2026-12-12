@@ -314,8 +314,11 @@ async function runBootTasks(
   content.logContent();
   assets.complete('contentcreate', 'Content');
 
-  // mods (none on web)
+  // mods — JSON content packs persisted in IndexedDB (W21-A9b). Java loads
+  // mods after base content; the port's 'mods' stage sits after
+  // 'contentcreate', so mod content registers right after vanilla.
   assets.current = 'mods';
+  await import('../mods/loader').then((m) => m.initMods());
   assets.complete('mods', 'Mods');
 
   // mergeUI (fonts are pre-merged in this port)

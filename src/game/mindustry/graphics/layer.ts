@@ -153,6 +153,24 @@ export const Layer = {
 
 export type LayerName = keyof typeof Layer;
 
+/**
+ * mindustry.graphics.BuildingCacheLayer (BuildingCacheLayer.java L3-22) —
+ * the replay z of drawCached buildings' SpriteCaches:
+ *   under  = Layer.block - 0.5 = 29.5  (conduits, ducts — Conduit.java L57,
+ *                                       Duct.java L54-55)
+ *   normal = Layer.block        = 30   (junctions, duct-routers — Block.java
+ *                                       L239 default)
+ * Java BlockRenderer.drawBlocks (BlockRenderer.java L674-706) replays each
+ * cache layer via `Draw.draw(BuildingCacheLayer.layers[layer], ...)` in the
+ * single z-sorted batch, so `under` content always sorts below every z=30
+ * block sprite. W21-A1: the port's under pre-pass (blockrenderer.
+ * queueBuildingUnderPass) queues drawCached() at this z.
+ */
+export const BuildingCacheLayer = {
+  under: Layer.block - 0.5,
+  normal: Layer.block,
+} as const;
+
 // ---------------------------------------------------------------------------
 // z-sorted draw queue (Draw.sort replacement — see module header)
 // ---------------------------------------------------------------------------

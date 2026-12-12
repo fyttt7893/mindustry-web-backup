@@ -890,7 +890,7 @@ async function onWorldStreamComplete(join: ActiveJoin, builder: StreamBuilder): 
   const confirm = new Uint8Array(6);
   confirm[0] = 0; // u16 frame length = 4
   confirm[1] = 4;
-  confirm[2] = PACKET_CONNECT_CONFIRM; // packet id 33, empty payload
+  confirm[2] = PACKET_CONNECT_CONFIRM; // v160.8 packet id 34 (W21-A8), empty payload
   confirm[3] = 0; // u16 uncompressed length = 0
   confirm[4] = 0;
   confirm[5] = 0; // no compression

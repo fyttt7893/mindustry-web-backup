@@ -52,15 +52,16 @@ export class FlyingFollowAI extends FlyingAI {
     return this.target != null && (this.following == null || this.u.within(this.target.x, this.target.y, this.u.range()));
   }
 
-  // Java: FlyingFollowAI.updateVisuals
+  // Java: FlyingFollowAI.updateVisuals (L33-40)
   updateVisuals(): void {
     if (this.u.isFlying()) {
-      // Java: if(unit.type.wobble) unit.wobble(); — not ported (visual)
+      // W21-B2: Unit.wobble now exists (UnitComp.java L94-97).
+      if (this.u.type.wobble) this.u.wobble();
 
       if (!this.shouldFaceTarget()) {
-        // Java: unit.lookAt(unit.prefRotation()) — port convention: velocity
-        // heading for flying units (see aicontroller.updateVisuals).
-        if (this.u.vel.len() > 0.01) this.u.lookAt(this.u.vel.angle());
+        // W21-B2: real prefRotation (UnitComp.java L194-202) — mine tile /
+        // movement heading, not just velocity.
+        this.u.lookAt(this.u.prefRotation());
       }
     }
   }

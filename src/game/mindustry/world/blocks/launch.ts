@@ -44,6 +44,7 @@ import { Vars } from '@/game/mindustry/core/vars';
 import { Events, ResetEvent, LaunchItemEvent, Trigger } from '@/game/mindustry/core/events';
 import { Effect, Fx, Pal, Interp } from '@/game/mindustry/entities/effects';
 import { Layer, drawZ } from '@/game/mindustry/graphics/layer';
+import { queueZDraw } from '@/game/mindustry/graphics/blockrenderer'; // W21-B1: Accelerator z-order (blockBuilding/bullet-ε queues)
 import { renderer } from '@/game/mindustry/graphics/renderer';
 import { Drawf } from '@/game/mindustry/graphics/drawf';
 import { world } from '@/game/mindustry/world/world';
@@ -147,11 +148,13 @@ function slerpDeltaLocal(from: number, to: number, frac: number): number {
   return from + (to - from) * Math.min(1, frac * Time.delta);
 }
 
-/** Java Drawf.shadow(x, y, radius) (Drawf.java L350-357): circle-shadow tint. */
-function drawfShadow(x: number, y: number, rad: number): void {
+/** Java Drawf.shadow(x, y, radius[, alpha]) (Drawf.java L350-357):
+ *  circle-shadow tint (alpha default 1 — used by the LandingPad pod branches
+ *  with fin/cooldown, Java LandingPad.java L247/L257). */
+function drawfShadow(x: number, y: number, rad: number, alpha = 1): void {
   const region = findRegion('circle-shadow');
   if (region === null) return;
-  Draw.color(0, 0, 0, 0.4);
+  Draw.color(0, 0, 0, 0.4 * alpha);
   Draw.rect(region, x, y, rad, rad);
   Draw.color();
 }
@@ -292,9 +295,8 @@ class LaunchPayload {
     const scale = (1 - alpha) * 1.3 + 1;
     const cx = this.cx(), cy = this.cy();
     const rotation = this.fin() * (130 + randomSeedRange(this.pad.id, 50));
-    const padId = this.pad.id;
 
-    // Java L240-251: engine glow (Layer.effect + 0.001)
+    // Java L240-251: engine glow (Layer.effect + 0.001 = 110.001)
     drawZ(Layer.effect + 0.001, () => {
       Draw.color(Pal.engine);
       const rad = 0.2 + this.fslope();
@@ -307,8 +309,8 @@ class LaunchPayload {
       Draw.color();
     });
 
-    // Java L255-268: the pod + its ground shadow
-    drawZ(Layer.weather - 1, () => {
+    // Java L253-268: the pod at Layer.weather - 1 (129) …
+    const podDraw = (): void => {
       const blockOn = world.tileWorld(cx, cy)?.build?.block;
       const region = (blockOn === this.pad.block
         ? (findRegion(`${this.pad.block.name}-pod`) ?? findRegion('launchpod'))
@@ -319,17 +321,27 @@ class LaunchPayload {
 
       Draw.alpha(alpha);
       Draw.rect(region, cx, cy, rw, rh, rotation);
+    };
+    drawZ(Layer.weather - 1, podDraw);
 
-      // Java L264-268: shadow offset at 225° (Layer.flyingUnit + 1)
+    // … and its ground shadow at Layer.flyingUnit + 1 (116) — UNDER the pod
+    // (129) in Java's sorted batch. W21-B1: queued as a SIBLING, not nested
+    // inside the 129 callback — entries appended during a flushZUpTo run
+    // execute at the END of that same flush (past the ≥129 entries), which
+    // painted the shadow OVER the pod (Java: under).
+    drawZ(Layer.flyingUnit + 1, () => {
+      const blockOn = world.tileWorld(cx, cy)?.build?.block;
+      const region = (blockOn === this.pad.block
+        ? (findRegion(`${this.pad.block.name}-pod`) ?? findRegion('launchpod'))
+        : findRegion('launchpod')) ?? findRegion(this.pad.block.name);
+      if (region === null) return;
+      const rw = region.width * scale, rh = region.height * scale;
       const ox = trnsx(225, Interp.pow3In(this.fin()) * 250);
       const oy = trnsy(225, Interp.pow3In(this.fin()) * 250);
-      drawZ(Layer.flyingUnit + 1, () => {
-        Draw.color(0, 0, 0, 0.22 * alpha);
-        Draw.rect(region, cx + ox, cy + oy, rw, rh, rotation);
-        Draw.reset();
-      });
+      Draw.color(0, 0, 0, 0.22 * alpha);
+      Draw.rect(region, cx + ox, cy + oy, rw, rh, rotation);
+      Draw.reset();
     });
-    void padId;
   }
 }
 
@@ -738,7 +750,12 @@ export class LandingPadBuild extends BehaviorBuild {
     const region = findRegion(this.block.name);
     if (region !== null) Draw.rect(region, this.x, this.y);
 
-    // Java L215-254: the arriving pod (mirror of LaunchPayload.draw)
+    // Java L215-254: the arriving pod (mirror of LaunchPayload.draw). The
+    // three z stops (effect+0.001 = 110.001 glow, weather-1 = 129 pod,
+    // flyingUnit+1 = 116 shadow) sort ABOVE all units/bullets in Java's
+    // batch — W21-B1: queued via drawZ (the old inline Draw.z calls were
+    // no-ops, so the whole landing animation drew during the block pass,
+    // under every unit/bullet/flying unit and under later blocks).
     if (this.arriving !== null) {
       const fin = Mathf.clamp(this.arrivingTimer), fout = 1 - fin;
       const alpha = Interp.pow5Out(fin);
@@ -747,43 +764,51 @@ export class LandingPadBuild extends BehaviorBuild {
       const cy = this.y + Interp.pow4In(fout) * (100 + randomSeedRange(this.id + 2, 30));
       const rotation = fout * (90 + randomSeedRange(this.id, 50));
 
-      Draw.z(Layer.effect + 0.001);
+      // Java L225-236: engine glow (Layer.effect + 0.001)
+      drawZ(Layer.effect + 0.001, () => {
+        Draw.color(Pal.engine);
+        const rad = 0.15 + Interp.pow5Out(Mathf.slope(fin));
 
-      Draw.color(Pal.engine);
-      const rad = 0.15 + Interp.pow5Out(Mathf.slope(fin));
+        Fill.light(cx, cy, 10, 25 * (rad + scale - 1),
+          TMP_C1.setc(Pal.engine).aof(alpha), TMP_C2.setc(Pal.engine).aof(0));
 
-      Fill.light(cx, cy, 10, 25 * (rad + scale - 1),
-        TMP_C1.setc(Pal.engine).aof(alpha), TMP_C2.setc(Pal.engine).aof(0));
+        Draw.alpha(alpha);
+        for (let i = 0; i < 4; i++) {
+          drawfTri(cx, cy, 6, 40 * (rad + scale - 1), i * 90 + rotation);
+        }
 
-      Draw.alpha(alpha);
-      for (let i = 0; i < 4; i++) {
-        drawfTri(cx, cy, 6, 40 * (rad + scale - 1), i * 90 + rotation);
-      }
+        Draw.color();
+      });
 
-      Draw.color();
-
-      Draw.z(Layer.weather - 1);
-
+      // Java L240-251: the pod + its drop shadow (Layer.weather - 1 / 116).
+      // Shadow queued as a SIBLING (a nested drawZ would append to the tail
+      // of the same flush and paint over the pod — see LaunchPayload.draw).
       const podRegion = findRegion(`${this.block.name}-pod`) ?? findRegion('advanced-launch-pad-pod');
       if (podRegion !== null) {
         const rw = podRegion.width * scale, rh = podRegion.height * scale;
 
-        Draw.alpha(alpha);
-        Drawf.shadow(podRegion, cx, cy);
-        Draw.rect(podRegion, cx, cy, rw, rh, rotation);
+        drawZ(Layer.weather - 1, () => {
+          Draw.alpha(alpha);
+          // Java L247: Drawf.shadow(cx, cy, size*tilesize, fin) — the SOFT
+          // circle blob (not the pod silhouette) fading with fin
+          drawfShadow(cx, cy, this.block.size * tilesize, fin);
+          Draw.rect(podRegion, cx, cy, rw, rh, rotation);
+        });
 
         const ox = trnsx(225, Interp.pow3In(fout) * 250);
         const oy = trnsy(225, Interp.pow3In(fout) * 250);
-
-        Draw.z(Layer.flyingUnit + 1);
-        Draw.color(0, 0, 0, 0.22 * alpha);
-        Draw.rect(podRegion, cx + ox, cy + oy, rw, rh, rotation);
+        drawZ(Layer.flyingUnit + 1, () => {
+          Draw.color(0, 0, 0, 0.22 * alpha);
+          Draw.rect(podRegion, cx + ox, cy + oy, rw, rh, rotation);
+          Draw.reset();
+        });
       }
     } else if (this.cooldown > 0) {
-      // Java L256-262: cooldown pod overlay
+      // Java L256-262: cooldown pod overlay (block layer; soft shadow blob
+      // with alpha=cooldown — Java L257 Drawf.shadow(x, y, size*tilesize, cooldown))
       const podRegion = findRegion(`${this.block.name}-pod`) ?? findRegion('advanced-launch-pad-pod');
       if (podRegion !== null) {
-        Drawf.shadow(podRegion, this.x, this.y);
+        drawfShadow(this.x, this.y, this.block.size * tilesize, this.cooldown);
         Draw.alpha(this.cooldown);
         Draw.mixcol(Pal.accent, 1 - this.cooldown);
         Draw.rect(podRegion, this.x, this.y);
@@ -1181,21 +1206,36 @@ export class AcceleratorBuild extends BehaviorBuild {
             TMP_C1.setc(Pal.accent).aof(this.launchTime / chargeDuration),
             TMP_C2.setc(Pal.accent).aof(0));
           Draw.rect(coreRegion, this.x, this.y);
-          Draw.mixcol(Pal.accent, Mathf.clamp(this.launchTime / chargeDuration));
-          Draw.color(1, 1, 1, Interp.pow2In(Mathf.clamp((this.launchTime / chargeDuration) * 0.7)));
-          Draw.rect(coreRegion, this.x, this.y);
-          Draw.reset();
+          // Java L182-185: Draw.z(Layer.bullet) + the accent-tinted second
+          // core draw at z=100 — above every block/unit. W21-B1: queued via
+          // drawZ (the old inline Draw.z was a no-op, so the launch flash
+          // core drew during the block pass, under all units).
+          const x = this.x, y = this.y;
+          const launchT = Mathf.clamp(this.launchTime / chargeDuration);
+          drawZ(Layer.bullet, () => {
+            Draw.mixcol(Pal.accent, launchT);
+            Draw.color(1, 1, 1, Interp.pow2In(Mathf.clamp(launchT * 0.7)));
+            Draw.rect(coreRegion, x, y);
+            Draw.reset();
+          });
         }
       } else if (coreRegion !== null) {
         // Java L186-201: shadow + the blockbuild-shader construct ghost.
         // No blockbuild shader on this port: progress-reveal sprite draw with
         // an accent tint (visual approximation, documented).
         drawfShadow(this.x, this.y, launchBlock.size * tilesize * 2 * this.coreProgress);
-        drawZ(Layer.blockBuilding, () => {
-          Draw.color(Pal.accent, this.heat);
-          const h = coreRegion.height * this.coreProgress;
-          const y0 = this.y - coreRegion.height / 2;
-          if (h > 0.001) Draw.rect(coreRegion, this.x, y0 + h / 2, coreRegion.width, h);
+        // Java L188-206: Draw.draw(Layer.blockBuilding, ...) — queueZDraw so
+        // the ghost flushes at Layer.groundUnit (60), the exact Java sorted
+        // position of 40 (W21-B1; was layer.ts drawZ → flyingUnit/115).
+        const x = this.x, y = this.y;
+        const heat = this.heat;
+        const coreProgress = this.coreProgress;
+        const coreRegionSnapshot = coreRegion;
+        queueZDraw(Layer.blockBuilding, () => {
+          Draw.color(Pal.accent, heat);
+          const h = coreRegionSnapshot.height * coreProgress;
+          const y0 = y - coreRegionSnapshot.height / 2;
+          if (h > 0.001) Draw.rect(coreRegionSnapshot, x, y0 + h / 2, coreRegionSnapshot.width, h);
           Draw.color();
           Draw.alpha(1);
         });
@@ -1209,27 +1249,40 @@ export class AcceleratorBuild extends BehaviorBuild {
     const rad = (this.block.size * tilesize) / 2 * 0.74 * Mathf.lerp(1, 1.3, this.launchHeat);
     const scl = 2;
 
-    Draw.z(Layer.bullet - 0.0001);
-    Lines.stroke(1.75 * this.heat, Pal.accent);
-    Lines.squareRot(this.x, this.y, rad * 1.22, Mathf.lerp(45, 0, this.launchHeat));
+    // Java L212-231: the rotating charge rings at Draw.z(Layer.bullet -
+    // 0.0001f) = 99.9999 — above every block/turret/ground unit/darkness,
+    // just under the bullets. W21-B1: queued via queueZDraw; the renderer's
+    // flushStaticZ(Layer.bullet + 0.01) runs it right before the bullets
+    // pass — the exact Java sorted position (was drawn inline during the
+    // block pass, under all units).
+    const x = this.x, y = this.y;
+    const heat = this.heat;
+    const launchHeat = this.launchHeat;
+    const time = this.time;
+    const teamColor = this.team.color;
+    queueZDraw(Layer.bullet - 0.0001, () => {
+      Draw.z(Layer.bullet - 0.0001);
+      Lines.stroke(1.75 * heat, Pal.accent);
+      Lines.squareRot(x, y, rad * 1.22, Mathf.lerp(45, 0, launchHeat));
 
-    // TODO(Java): lock time when launching (Java L216 note)
-    Lines.stroke(3 * this.heat, Pal.accent);
-    Lines.squareRot(this.x, this.y, rad * Mathf.lerp(1, 1.3, this.launchHeat), 45 + this.time / scl);
-    Lines.squareRot(this.x, this.y, rad * Mathf.lerp(1, 1.8, this.launchHeat), Mathf.lerp(45, 0, this.launchHeat) - this.time / scl);
+      // TODO(Java): lock time when launching (Java L216 note)
+      Lines.stroke(3 * heat, Pal.accent);
+      Lines.squareRot(x, y, rad * Mathf.lerp(1, 1.3, launchHeat), 45 + time / scl);
+      Lines.squareRot(x, y, rad * Mathf.lerp(1, 1.8, launchHeat), Mathf.lerp(45, 0, launchHeat) - time / scl);
 
-    Draw.color(this.team.color);
-    Draw.alpha(Mathf.clamp(this.heat * 3));
+      Draw.color(teamColor);
+      Draw.alpha(Mathf.clamp(heat * 3));
 
-    for (let i = 0; i < 4; i++) {
-      const rot = i * 90 + 45 + (-this.time / 3) % 360;
-      const length = 26 * this.heat * Mathf.lerp(1, 1.5, this.launchHeat);
-      if (arrowRegion !== null) {
-        Draw.rect(arrowRegion, this.x + trnsx(rot, length), this.y + trnsy(rot, length), rot + 180);
+      for (let i = 0; i < 4; i++) {
+        const rot = i * 90 + 45 + (-time / 3) % 360;
+        const length = 26 * heat * Mathf.lerp(1, 1.5, launchHeat);
+        if (arrowRegion !== null) {
+          Draw.rect(arrowRegion, x + trnsx(rot, length), y + trnsy(rot, length), rot + 180);
+        }
       }
-    }
 
-    Draw.reset();
+      Draw.reset();
+    });
   }
 
   /** Java L235-237 — drawLight (no dynamic light renderer on this port). */

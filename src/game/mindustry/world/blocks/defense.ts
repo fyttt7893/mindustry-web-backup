@@ -38,6 +38,7 @@ import { rgbaPacked } from '@/game/mindustry/core/teams';
 import type { BlockPlan, Team } from '@/game/mindustry/core/teams';
 import { Events, Trigger, BlockDestroyEvent, BlockBuildEndEvent } from '@/game/mindustry/core/events';
 import { Layer, drawZ } from '@/game/mindustry/graphics/layer';
+import { queueZDraw } from '@/game/mindustry/graphics/blockrenderer'; // W21-B1: RepairPoint/BuildTurret turret-layer queues
 import { Drawf } from '@/game/mindustry/graphics/drawf';
 import { Angles2, Groups } from '@/game/mindustry/entities/groups';
 import { Effect, Fx, FxFlags, Pal } from '@/game/mindustry/entities/effects';
@@ -387,6 +388,10 @@ const selTmpColor = new Color();
 const overdriveBaseColor = new Color().setHex('feb380');
 const overdrivePhaseColor = new Color().setHex('ffd59e');
 
+/** Java RepairTower.glowColor default (RepairTower.java L23):
+ *  Pal.heal.cpy().a(0.5f) — heal = 98ffa9 (Pal.java L77). */
+const healHalfAlpha = new Color().setHex('98ffa9').aof(0.5);
+
 export class OverdriveProjectorBuild extends BehaviorBuild {
   heat = 0;
   /** -1 = not yet randomized (Java field init: Mathf.random(reload)). */
@@ -570,15 +575,39 @@ export class RepairTowerBuild extends BehaviorBuild {
   }
 
   draw(): void {
+    // Java: RepairTowerBuild.draw (RepairTower.java L95-108).
     if (!canDraw()) return;
     const base = findRegion(this.block.name);
     if (base !== null) Draw.rect(base, this.x, this.y);
-    if (this.warmupv > 0.001) {
-      const mod = this.totalProgressv % 1;
-      Draw.color('#8df8ff');
-      Lines.stroke(3 * (1 - mod) * this.warmupv);
-      Lines.circle(this.x, this.y, this.range * mod);
-      Draw.color();
+    if (this.warmupv <= 0.001) return;
+
+    // Java L99-106: circle + spinning square at Draw.z(Layer.effect) = 110 —
+    // ABOVE all blocks/ground units/bullets, under flying units. W21-B1:
+    // queued via drawZ (the renderer flushes <115 after the bullets pass);
+    // was drawn inline during the block pass (under everything).
+    // Vanilla colors: circleColor = Pal.heal (98ffa9, Pal.java L77);
+    // circleStroke 3 / squareRad 3 / squareSpinScl 0.8 (RepairTower.java L24).
+    const mod = this.totalProgressv % 1;
+    const x = this.x, y = this.y;
+    const warmup = this.warmupv;
+    const range = this.range;
+    drawZ(Layer.effect, () => {
+      Draw.z(Layer.effect);
+      Draw.color(Pal.heal);
+      Lines.stroke(3 * (1 - mod) * warmup);
+      Lines.circle(x, y, range * mod);
+      Draw.color(Pal.heal);
+      // Fill.square 4-arg rotated overload — ported as Fill.squareRot (arc
+      // Fill.java L74-83)
+      Fill.squareRot(x, y, 3 * warmup, Time.time / 0.8);
+      Draw.reset();
+    });
+
+    // Java L108: Drawf.additive(glow, glowColor, ...) at Layer.blockAdditive
+    // — glowColor = Pal.heal.cpy().a(0.5f) (L23), glowMag 0.5 / glowScl 8 (L24).
+    const glowRegion = findRegion(`${this.block.name}-glow`);
+    if (glowRegion !== null) {
+      drawfAdditive(glowRegion, healHalfAlpha, warmup * (1 - 0.5 + Mathf.absin(Time.time, 8, 0.5)), this.x, this.y, 0, Layer.blockAdditive);
     }
   }
 
@@ -693,16 +722,50 @@ export class RepairPointBuild extends BehaviorBuild {
   }
 
   draw(): void {
+    // Java: RepairTurret.RepairPointBuild.draw (RepairTurret.java L164-171)
+    // + drawBeam (L110-151).
     if (!canDraw()) return;
     const base = findRegion(this.block.name);
     if (base !== null) Draw.rect(base, this.x, this.y);
+
+    // Java L167-169: barrel at Draw.z(Layer.turret) = 50 — above every
+    // block, under ground units — with its drop shadow. W21-B1: queued via
+    // queueZDraw (the old inline draw ran during the block pass, in tile
+    // order); the shadow (Java: Drawf.shadow(region, x - size/2, y - size/2,
+    // rotation - 90)) was missing entirely.
     const turret = findRegion(`${this.block.name}-preview`) ?? findRegion(this.block.name);
-    if (turret !== null) Draw.rect(turret, this.x, this.y, this.repairRotation - 90);
+    if (turret !== null) {
+      const x = this.x, y = this.y;
+      const rotation = this.repairRotation - 90;
+      const half = this.block.size / 2;
+      queueZDraw(Layer.turret, () => {
+        Draw.z(Layer.turret);
+        Drawf.shadow(turret, x - half, y - half, rotation);
+        Draw.rect(turret, x, y, rotation);
+      });
+    }
+
+    // Java drawBeam L137-151: the beam at Draw.z(Layer.flyingUnit + 1) = 116
+    // — ABOVE ALL units (RepairTurret.java L134 comment) — laserColor
+    // default 98ffa9 (L53, = Pal.heal), laser top at +1.1. W21-B1: queued
+    // via drawZ (was drawn inline during the block pass, under ground
+    // units). Residual: Java's laser-white textured beam + rand-wobbled end
+    // (L110-135); the port keeps the straight line approximation.
     if (this.strength > 0.01 && this.target != null) {
-      Draw.color('#8df8ff');
-      Lines.stroke(1);
-      Lines.line(this.x, this.y, this.target.x + this.offsetX, this.target.y + this.offsetY);
-      Draw.color();
+      const x = this.x, y = this.y;
+      const tx = this.target.x + this.offsetX, ty = this.target.y + this.offsetY;
+      drawZ(Layer.flyingUnit + 1, () => {
+        Draw.z(Layer.flyingUnit + 1);
+        Draw.color(Pal.heal);
+        Lines.stroke(1);
+        Lines.line(x, y, tx, ty);
+        Draw.color();
+        Draw.z(Layer.flyingUnit + 1.1);
+        Draw.color(Color.white);
+        Lines.stroke(0.5);
+        Lines.line(x, y, tx, ty);
+        Draw.color();
+      });
     }
   }
 }
@@ -2044,17 +2107,35 @@ export class BuildTurretBuild extends TurretBuild {
     if (base !== null) Draw.rect(base, this.x, this.y);
     Draw.color();
 
-    Draw.z(Layer.turret);
+    // Java L237-243: shadow + barrel at Draw.z(Layer.turret) = 50 — above
+    // every block, under ground units (the same layer DrawTurret submits
+    // regular turret barrels to; turrets.ts queues there too). W21-B1:
+    // queued via queueZDraw (was drawn inline during the block pass, in
+    // tile order — a later-drawn neighbor block could clip the barrel).
     const elevation = s.elevation != null && s.elevation >= 0 ? s.elevation : this.block.size / 2;
     const region = findRegion(this.block.name);
     if (region !== null) {
-      drawfShadowRegion(region, this.x - elevation, this.y - elevation, this.turRotation - 90);
-      Draw.rect(region, this.x, this.y, this.turRotation - 90);
+      const x = this.x, y = this.y;
+      const sx = x - elevation, sy = y - elevation;
+      const rotation = this.turRotation - 90;
+      queueZDraw(Layer.turret, () => {
+        Draw.z(Layer.turret);
+        drawfShadowRegion(region, sx, sy, rotation);
+        Draw.rect(region, x, y, rotation);
+      });
     }
 
+    // Java L244-246: glow via Drawf.additive(..., Layer.turretHeat = 50.1) —
+    // queued as a SIBLING (not nested inside the 50 callback: nested entries
+    // would wait for the next flush, past the ground-unit pass).
     const glow = findRegion(`${this.block.name}-glow`);
     if (glow !== null) {
-      drawfAdditive(glow, s.heatColor ?? Pal.accent, this.warmupv, this.x, this.y, this.turRotation - 90, Layer.turretHeat);
+      const x = this.x, y = this.y;
+      const rotation = this.turRotation - 90;
+      const warmup = this.warmupv;
+      queueZDraw(Layer.turretHeat, () => {
+        drawfAdditive(glow, s.heatColor ?? Pal.accent, warmup, x, y, rotation, Layer.turretHeat);
+      });
     }
 
     if (this.efficiency > 0) {

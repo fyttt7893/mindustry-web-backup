@@ -14,6 +14,7 @@
  */
 import { Color } from '@/game/arc/graphics/color';
 import { Rand } from '@/game/arc/util/math';
+import { Time } from '@/game/arc/util/time';
 import { Core } from '@/game/core';
 import { content, ContentType } from './content';
 // Groups is runtime-import-safe here: entities/groups.ts intentionally has NO
@@ -375,6 +376,45 @@ export class TeamData {
 
   public countType(type: { id: number }): number {
     return this.typeCounts === null || this.typeCounts.length <= type.id ? 0 : this.typeCounts[type.id];
+  }
+
+  // -- clustered unit counts (v160.8 Teams.java; W20R-R7 handover) ----------
+
+  /** Java: private IntIntMap clusteredCounts (v160.8 Teams.java L282). */
+  private readonly clusteredCounts = new Map<number, number>();
+  /** Java: private float lastClusterUpdateTimer = -100f (v160.8 Teams.java L283). */
+  private lastClusterUpdateTimer = -100;
+  /** Java: private static final float clusterChunkSize = 70f (v160.8 Teams.java L272). */
+  private static readonly ClusterChunkSize = 70;
+
+  /**
+   * Java Teams.TeamData.getClustered (v160.8 Teams.java L477-490): the
+   * approximate number of clustered GROUND units at a position — refreshed
+   * from this team's live units list at most every 10 ticks ("clusters are
+   * for artillery, which can't hit flying units" — flying units never
+   * count). Consumed by UnitSorts.grouped (turret target preference,
+   * v160.8 UnitSorts.java L19/L27-29) via turrets.ts findBestUnit.
+   */
+  public getClustered(x: number, y: number): number {
+    // update based on ticks passed (no increment) — Java L479-488
+    if (Time.time > this.lastClusterUpdateTimer + 10) {
+      this.lastClusterUpdateTimer = Time.time;
+      this.clusteredCounts.clear();
+      for (const u of this.units) {
+        // clusters are for artillery, which can't hit flying units
+        if (!u.isFlying()) {
+          const key = TeamData.clusterKey(u.x ?? 0, u.y ?? 0);
+          this.clusteredCounts.set(key, (this.clusteredCounts.get(key) ?? 0) + 1);
+        }
+      }
+    }
+    return this.clusteredCounts.get(TeamData.clusterKey(x, y)) ?? 0;
+  }
+
+  /** Java Teams.TeamData.clusterKey (v160.8 Teams.java L492-494). */
+  private static clusterKey(x: number, y: number): number {
+    return ((Math.floor(x / TeamData.ClusterChunkSize) & 0xfff) << 12)
+      | (Math.floor(y / TeamData.ClusterChunkSize) & 0xfff);
   }
 
   public active(): boolean {

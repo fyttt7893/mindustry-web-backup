@@ -66,6 +66,7 @@ import { ConsumeItems, ConsumePower } from '../block';
 import { ItemStack } from '../../type/types';
 import type { Item, Liquid } from '../../type/types';
 import { Layer, drawZ } from '@/game/mindustry/graphics/layer';
+import { queueZDraw } from '@/game/mindustry/graphics/blockrenderer'; // W21-B1: payload z-order (Layer.blockOver queue)
 import { Drawf as GfxDrawf } from '@/game/mindustry/graphics/drawf'; // W17-A10: canonical Drawf.construct (alias: legacy Drawf stub imported below)
 import { Groups } from '../../entities/groups';
 import { Unit } from '../../entities/unit';
@@ -567,19 +568,27 @@ export class UnitPayload implements Payload {
 
     // draw warning (L163-177)
     if (this.overlayTime > 0) {
-      const z = Draw.z();
-      Draw.z(Layer.groundUnit + 1);
-      const region = this.overlayRegion === null ? 'warning' : this.overlayRegion;
-      Draw.color(Color.scarlet);
-      Draw.alpha(0.8 * exp5Out(this.overlayTime));
-
-      const size = 8;
-      Draw.rect(region, unit.x, unit.y, size, size);
-
-      Draw.reset();
+      // Java L164-176: the warning icon draws at Draw.z(Layer.groundUnit + 1)
+      // = 61 — ABOVE all ground units (60) in the sorted batch. W21-B1:
+      // queued via queueZDraw; the renderer flushes z<80 after the ground
+      // unit pass, the exact Java position. (If this payload is itself being
+      // drawn from a queued Layer.blockOver callback, the nested entry simply
+      // waits for the next flush — flushStaticZ mutates the queue before
+      // running callbacks, so nested entries are never re-run.)
+      const regionName = this.overlayRegion === null ? 'warning' : this.overlayRegion;
+      const wx = unit.x, wy = unit.y;
+      const alpha = 0.8 * exp5Out(this.overlayTime);
+      queueZDraw(Layer.groundUnit + 1, () => {
+        const region = findRegion(regionName);
+        if (region !== null) {
+          Draw.color(Color.scarlet);
+          Draw.alpha(alpha);
+          Draw.rect(region, wx, wy, 8, 8);
+          Draw.reset();
+        }
+      });
 
       this.overlayTime = Math.max(this.overlayTime - Time.delta / OVERLAY_DURATION, 0);
-      Draw.z(z);
     }
   }
 
@@ -1086,13 +1095,34 @@ export class PayloadBlockBuild extends BehaviorBuild implements PayloadAcceptor 
     return isZeroMargin(this.payVector, 0.01);
   }
 
-  /** Java drawPayload (L246-253). */
-  drawPayload(): void {
-    if (this.payload !== null) {
+  /** Java drawPayload (L246-253).
+   *
+   * W21-B1 z-order: Java draws the payload at `Draw.z(Layer.blockOver)`
+   * inside the ONE globally z-sorted batch (PayloadBlock.java L246-253), so
+   * the sprite sorts ABOVE every z=30 block sprite regardless of tile
+   * order — mandatory here, because a payload sliding between two
+   * PayloadConveyors spans both 3×3 blocks and an oversize unit payload
+   * (clipSize = size*tilesize*2.1, PayloadConveyor.java L72-73) overhangs
+   * the host block. This port's batch is pass-ordered, so the draw is
+   * QUEUED at Layer.blockOver (blockrenderer queueZDraw; the renderer
+   * flushes z<Layer.groundUnit after the whole block pass — the exact Java
+   * sorted position). `scl` reproduces PayloadSource.draw's Draw.scl(scl)
+   * (PayloadSource.java L162-163) inside the deferred callback, where the
+   * caller's Draw.reset() can no longer reach it. */
+  drawPayload(scl = 1): void {
+    const payload = this.payload;
+    if (payload !== null) {
       this.updatePayload();
 
-      Draw.z(Layer.blockOver);
-      this.payload.draw();
+      queueZDraw(Layer.blockOver, () => {
+        if (scl !== 1) {
+          // Java PayloadSource.draw L162: Draw.scl(scl) → xscl/yscl
+          Draw.xscl = scl;
+          Draw.yscl = scl;
+        }
+        payload.draw();
+        if (scl !== 1) Draw.reset(); // Java L163 Draw.reset()
+      });
     }
   }
 
@@ -1344,10 +1374,15 @@ export class PayloadConveyorBuild extends BehaviorBuild implements PayloadAccept
       }
     }
 
-    Draw.z(Layer.blockOver);
-
-    if (this.item !== null) {
-      this.item.draw();
+    // Java L248-252: Draw.z(Layer.blockOver) + item.draw() — queued for the
+    // z-sorted position (W21-B1; the sliding payload spans two 3×3 blocks —
+    // see PayloadBlockBuild.drawPayload). Equal-z (35) entries keep queue
+    // submission order = Java's tile-order stable sort.
+    const item = this.item;
+    if (item !== null) {
+      queueZDraw(Layer.blockOver, () => {
+        item.draw();
+      });
     }
   }
 
@@ -1663,10 +1698,13 @@ export class PayloadRouterBuild extends PayloadConveyorBuild {
       Draw.rect(overRegion, this.x, this.y);
     }
 
-    Draw.z(Layer.blockOver);
-
-    if (this.item !== null) {
-      this.item.draw();
+    // Java L174-178: Draw.z(Layer.blockOver) + item.draw() — queued (W21-B1,
+    // same as PayloadConveyorBuild.draw).
+    const item = this.item;
+    if (item !== null) {
+      queueZDraw(Layer.blockOver, () => {
+        item.draw();
+      });
     }
   }
 
@@ -1751,11 +1789,12 @@ export class PayloadSourceBuild extends PayloadBlockBuild {
     const top = findFactoryRegion(this.block, '-top');
     if (top !== null) Draw.rect(top, this.x, this.y);
 
-    // Draw.scl(scl) — arc Draw.scl(float) sets xscl/yscl (Draw.java L107-114)
-    Draw.xscl = this.scl;
-    Draw.yscl = this.scl;
-    this.drawPayload();
-    Draw.reset();
+    // Draw.scl(scl) — arc Draw.scl(float) sets xscl/yscl (Draw.java L107-114).
+    // W21-B1: the scale now rides inside the queued payload callback
+    // (drawPayload(scl)) — the caller-side Draw.reset() ran before the
+    // deferred draw executes.
+    this.drawPayload(this.scl);
+    Draw.reset(); // Java L163
   }
 
   /** Java config (L122-124). */
@@ -1884,13 +1923,23 @@ export class PayloadDeconstructorBuild extends PayloadBlockBuild {
       }
     }
 
+    // Java L68-70: Draw.z(Layer.blockOver) + drawPayload() — the payload
+    // itself now queues at Layer.blockOver inside drawPayload (W21-B1).
     Draw.z(Layer.blockOver);
     this.drawPayload();
     if (this.deconstructing !== null) {
       this.deconstructing.set(this.x + this.payVector.x, this.y + this.payVector.y, this.payRotation);
 
-      Draw.z(Layer.blockOver);
-      this.deconstructing.drawShadow(1 - this.progressv);
+      const deconstructing = this.deconstructing;
+      const progressSnapshot = this.progressv;
+      const payRotationSnapshot = this.payRotation;
+      // Java L72-75: Draw.z(Layer.blockOver) + deconstructing.drawShadow(1f -
+      // progress) — queued (W21-B1): the shadow blob (size*1.85 for block
+      // payloads) overhangs the host block, so it must sort above every
+      // z=30 block like Java's sorted batch, not draw inline in tile order.
+      queueZDraw(Layer.blockOver, () => {
+        deconstructing.drawShadow(1 - progressSnapshot);
+      });
 
       // Java L77-85: Draw.draw(Layer.blockOver, () -> {
       //   Drawf.construct(x, y, deconstructing.icon(), Pal.remove,
@@ -1904,27 +1953,50 @@ export class PayloadDeconstructorBuild extends PayloadBlockBuild {
       // L564-576: NO scan line of its own; the Pal.remove line is drawn here,
       // PayloadDeconstructor.java L79-82).
       const time = this.time;
-      const progress = this.progressv;
-      drawZ(Layer.blockOver, () => {
-        const icon = findRegion(this.deconstructing!.icon());
+      const x = this.x, y = this.y, size = this.block.size;
+      const isBuild = this.deconstructing instanceof BuildPayload;
+      // Java L77-85: Draw.draw(Layer.blockOver, ...) — the port previously
+      // used layer.ts drawZ, which only flushes at the flyingUnit(115)
+      // boundary (over bullets); queueZDraw flushes at Layer.groundUnit
+      // (60) = the exact Java sorted position of 35 (W21-B1).
+      queueZDraw(Layer.blockOver, () => {
+        const icon = findRegion(deconstructing.icon());
         if (icon !== null) {
-          GfxDrawf.constructXY(this.x, this.y, icon, Pal.remove,
-            this.deconstructing instanceof BuildPayload ? 0 : this.payRotation - 90,
-            1 - progress, 1 - progress, time);
+          GfxDrawf.constructXY(x, y, icon, Pal.remove,
+            isBuild ? 0 : payRotationSnapshot - 90,
+            1 - progressSnapshot, 1 - progressSnapshot, time);
         }
 
         Draw.color(Pal.remove);
         Draw.alpha(1);
         Lines.stroke(1);
         Lines.lineAngleCenter(
-          this.x + Mathf.sin(time, 20, tilesize / 2 * this.block.size - 3),
-          this.y, 90, this.block.size * tilesize - 6);
+          x + Mathf.sin(time, 20, tilesize / 2 * size - 3),
+          y, 90, size * tilesize - 6);
         Draw.reset();
       });
+
+      // Java L87-88: Draw.rect(topRegion) — still at z=blockOver (the
+      // Draw.z above is never reset back to Layer.block in Java!) — queued
+      // at the same 35 so it stays above the payload/construct sprites.
+      const topRegion = findFactoryRegion(this.block, '-top');
+      if (topRegion !== null) {
+        queueZDraw(Layer.blockOver, () => {
+          Draw.rect(topRegion, x, y);
+        });
+      }
+      return;
     }
 
+    // Java L87-88 (no deconstruction): top at Layer.blockOver too — the
+    // whole method runs after Draw.z(Layer.blockOver) with no reset.
     const top = findFactoryRegion(this.block, '-top');
-    if (top !== null) Draw.rect(top, this.x, this.y);
+    if (top !== null) {
+      const x = this.x, y = this.y;
+      queueZDraw(Layer.blockOver, () => {
+        Draw.rect(top, x, y);
+      });
+    }
   }
 
   /** Java acceptUnitPayload (L92-95). */
@@ -2388,25 +2460,43 @@ export abstract class BlockProducerBuild extends PayloadBlockBuild {
         const rotation = recipe.rotate ? this.rotdeg() : 0;
         const progress = this.progressv / recipe.buildTime;
         const time = this.time;
-        drawZ(Layer.blockBuilding, () => {
-          GfxDrawf.constructXY(this.x, this.y, preview, rotation, progress, 1, time);
+        const x = this.x, y = this.y;
+        // Java L138: Draw.draw(Layer.blockBuilding, ...) — queued via
+        // queueZDraw so it flushes at Layer.groundUnit (60), the exact Java
+        // sorted position of 40 (W21-B1; the old layer.ts drawZ only
+        // flushed at the flyingUnit/115 boundary, over bullets).
+        queueZDraw(Layer.blockBuilding, () => {
+          GfxDrawf.constructXY(x, y, preview, rotation, progress, 1, time);
         });
       }
-      Draw.z(Layer.blockBuilding + 1);
-      Draw.color(Pal.accent, this.heat);
-      Lines.stroke(1);
-      Lines.lineAngleCenter(
-        this.x + Mathf.sin(this.time, 10, Vars.tilesize / 2 * recipe.size + 1),
-        this.y, 90, recipe.size * Vars.tilesize + 1);
-      Draw.reset();
+      // Java L152-158: accent scan line at Layer.blockBuilding + 1 (41).
+      {
+        const x = this.x, y = this.y;
+        const heat = this.heat;
+        const time = this.time;
+        const size = recipe.size;
+        queueZDraw(Layer.blockBuilding + 1, () => {
+          Draw.color(Pal.accent, heat);
+          Lines.stroke(1);
+          Lines.lineAngleCenter(
+            x + Mathf.sin(time, 10, Vars.tilesize / 2 * size + 1),
+            y, 90, size * Vars.tilesize + 1);
+          Draw.reset();
+        });
+      }
     }
 
     this.drawPayload();
 
-    Draw.z(Layer.blockBuilding + 1.1);
-
+    // Java L162-163: Draw.z(Layer.blockBuilding + 1.1f) + topRegion — queued
+    // at 41.1 (W21-B1), above the payload (35) and the construct (40/41).
     const top = findFactoryRegion(this.block, '-top');
-    if (top !== null) Draw.rect(top, this.x, this.y);
+    if (top !== null) {
+      const x = this.x, y = this.y;
+      queueZDraw(Layer.blockBuilding + 1.1, () => {
+        Draw.rect(top, x, y);
+      });
+    }
   }
 
   /** Java sense (L167-170). */
@@ -2614,13 +2704,20 @@ export class PayloadLoaderBuild extends PayloadBlockBuild {
     const top = findFactoryRegion(this.block, '-top');
     if (top !== null) Draw.rect(top, this.x, this.y);
 
+    // Java L136-138: Draw.z(Layer.blockOver) + drawPayload() — the payload
+    // queues itself at 35 inside drawPayload (W21-B1).
     Draw.z(Layer.blockOver);
     this.drawPayload();
 
+    // Java L139-143: overRegion at Layer.blockOver + 0.1 (35.1) — queued as
+    // a sibling so it stays ABOVE the (deferred) payload sprite, like Java's
+    // sorted batch (z 35.1 > 35).
     const over = findRegion(`${this.block.name}-over`);
     if (over !== null) {
-      Draw.z(Layer.blockOver + 0.1);
-      Draw.rect(over, this.x, this.y);
+      const x = this.x, y = this.y;
+      queueZDraw(Layer.blockOver + 0.1, () => {
+        Draw.rect(over, x, y);
+      });
     }
   }
 

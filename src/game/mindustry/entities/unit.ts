@@ -37,6 +37,7 @@
 import { Vec2, Mathf } from '../../arc/util/math';
 import { Time } from '../../arc/util/time';
 import { Reads, Writes } from '../../arc/util/io';
+import { Color } from '../../arc/graphics/color'; // W21-B2: UnitComp L707-715 unitLand floor color
 import { world } from '../world/world';
 import { Point2, airBlock, Geometry } from '../world/tile';
 import type { Tile } from '../world/tile';
@@ -59,12 +60,16 @@ import type { BulletOwner } from './bullets';
 import { Effect, Fx } from './effects';
 import { Predict } from './predict';
 import { Pathfinder, costGround, costLegs, costNaval, costNone, costHover, fieldCore } from '../ai/pathfinder';
-import { runUnitAI, clearUnitAI, unitAiFactories } from '../ai'; // W10-C4: per-type AI registry
+import { runUnitAI, clearUnitAI, unitAiFactories, assignSpawnAI } from '../ai'; // W10-C4: per-type AI registry (+W21-B2 resetController prov)
 // W17-A6 (R9-6a): Java BuilderComp.activelyBuilding/buildPlan for AI units —
 // ai/plans.ts is already in this module's runtime graph via ../ai (ai/index
 // imports it); the direct import adds no new cycle.
 import { activelyBuilding as aiActivelyBuilding, buildPlan as aiBuildPlan } from '../ai/plans';
-import { markUnitWalked, unitSlowdown, drownFloor } from './physics'; // W10-C3: TankComp hooks (acyclic — physics has no runtime unit.ts import)
+import { markUnitWalked, unitSlowdown, drownFloor, collisionLayer } from './physics'; // W10-C3: TankComp hooks (acyclic — physics has no runtime unit.ts import; W21-B2: +collisionLayer for circleAttack)
+// W21-B2: WaveSpawner.getSpawns for the spawn-zone repel (UnitComp.java L775 —
+// waves.ts imports this module TYPE-ONLY, and it is already in unit.ts's runtime
+// graph via ../ai, so this edge adds no new module cycle.
+import { waves } from '../game/waves';
 // W17-R3: LegsComp/MechComp runtime (entities/legs.ts — legs simulation, mech
 // walk, drawLegs/drawMech, drownFloor/solidity @Replaces). Type-only Unit
 // import there → no cycle.
@@ -73,7 +78,7 @@ import {
   isMechUnit, legsDestroyEffects, legsUseLegSolid, legsSolidAt,
 } from './legs';
 import type { BuildPlanLike } from '../logic/logic'; // type-only (logic/logic.ts imports only arc/util)
-import { playSound } from '../world/blocks/behavior-bridge';
+import { playSound, runEffect } from '../world/blocks/behavior-bridge';
 import type { UnitType, WeaponMount, Ability } from '../content/units';
 
 /** Resolves an Effect by its Fx registry name (null when unknown). */
@@ -491,6 +496,12 @@ export class Unit implements BulletOwner {
    * skipping dead units (see killed(): unpatched-loop wreck guard). */
   private deadUpdateTicks = 0;
 
+  // W21-B2: Java UnitComp transients (L60, L69, L71) — landing-transition
+  // flag, walk-ripple accumulator and the heal-flash latch.
+  private wasFlying = false;
+  private splashTimer = 0;
+  private wasHealed = false;
+
   /** Whether this unit is (indirectly) player controlled. */
   player: unknown | null = null;
   spawnedByCore = false;
@@ -664,6 +675,34 @@ export class Unit implements BulletOwner {
     this.elevation = approachDelta(this.elevation, shouldBoost ? 1 : 0, shouldBoost ? this.type.riseSpeed : this.type.descentSpeed);
   }
 
+  /** Java UnitComp.wobble (UnitComp.java L94-97) — flying-unit idle drift:
+   *  Mathf.sin(time + idOffset, 25f, 0.05f) = sin(x/25)·0.05 (Mathf.java
+   *  L90-92), scaled by delta and elevation. Called by
+   *  AIController.updateVisuals for type.wobble flyers (L102-104). */
+  wobble(): void {
+    this.x += Mathf.sin(Time.time + (this.id % 10) * 12, 25, 0.05) * Time.delta * this.elevation;
+    this.y += Mathf.cos(Time.time + (this.id % 10) * 12, 25, 0.05) * Time.delta * this.elevation;
+  }
+
+  /** Java UnitComp.count (UnitComp.java L524-526) — team's live count of this type. */
+  count(): number {
+    return this.team.data().countType(this.type);
+  }
+
+  /** Java UnitComp.cap → Units.getCap (UnitComp.java L528-529, Units.java
+   *  L119-125): wave team (incl. campaign, non-pvp) / disabled cap /
+   *  ignoreUnitCap → MAX; otherwise unitCap (+team unitCap when variable). */
+  cap(): number {
+    if ((this.team === state.rules.waveTeam && !state.rules.pvp) ||
+        (state.isCampaign && this.team === state.rules.waveTeam) ||
+        state.rules.disableUnitCap || this.team.ignoreUnitCap) {
+      return Number.MAX_SAFE_INTEGER;
+    }
+    return Math.max(0, state.rules.unitCapVariable
+      ? state.rules.unitCap + this.team.data().unitCap
+      : state.rules.unitCap);
+  }
+
   // -- speed ------------------------------------------------------------------
 
   /** Java UnitComp.floorSpeedMultiplier (UnitComp.java L105-108): flying or
@@ -694,8 +733,10 @@ export class Unit implements BulletOwner {
   /** Java UnitComp.moveAt(vector, acceleration). */
   moveAt(vector: Vec2, acceleration = this.type.accel): void {
     // W10-C3: Java TankComp.moveAt L130-135 — walked flag (tank tread
-    // animation + grinding a wall while blocked). Negated arc isZero(0.001f).
-    if (Math.abs(vector.x) >= 0.001 || Math.abs(vector.y) >= 0.001) markUnitWalked(this);
+    // animation + grinding a wall while blocked). Arc isZero(0.001f) compares
+    // SQUARED length (Vec2.java L679-681: len2() < margin), NOT per-component
+    // (W21-B2 numeric fix).
+    if (vector.x * vector.x + vector.y * vector.y >= 0.001) markUnitWalked(this);
     const tx = vector.x - this.vel.x;
     const ty = vector.y - this.vel.y;
     const len = Math.sqrt(tx * tx + ty * ty);
@@ -708,8 +749,9 @@ export class Unit implements BulletOwner {
 
   /** Java UnitComp.approach. */
   approach(vector: Vec2): void {
-    // W10-C3: Java TankComp.approach L137-143 — walked flag (see moveAt).
-    if (Math.abs(vector.x) >= 0.001 || Math.abs(vector.y) >= 0.001) markUnitWalked(this);
+    // W10-C3: Java TankComp.approach L137-143 — walked flag (see moveAt;
+    // arc isZero(0.001f) = len2 < 0.001, W21-B2 numeric fix).
+    if (vector.x * vector.x + vector.y * vector.y >= 0.001) markUnitWalked(this);
     const tx = vector.x - this.vel.x;
     const ty = vector.y - this.vel.y;
     const len = Math.sqrt(tx * tx + ty * ty);
@@ -1238,7 +1280,10 @@ export class Unit implements BulletOwner {
       this.dead = false;
       this.health = this.maxHealth;
     } else {
-      if (this.health < this.maxHealth && amount > 0) this.healTime = 1;
+      // Java UnitComp.heal (L624-628): only latches wasHealed — update()
+      // converts it to the healTime flash at most once per 20t+20t cycle
+      // (L730-734), so a continuous heal beam pulses instead of staying lit.
+      if (this.health < this.maxHealth && amount > 0) this.wasHealed = true;
       this.health += amount;
       this.clampHealth();
     }
@@ -1336,6 +1381,14 @@ export class Unit implements BulletOwner {
     // shootOnDeath weapons (suicide bombers)
     for (const mount of this.mounts) {
       if (mount.weapon.shootOnDeath && !(mount.weapon.bullet != null && mount.weapon.bullet.killShooter && mount.totalShots > 0)) {
+        // W21-B2: Java UnitComp.destroy L893-896 — when the unit dies WITHOUT
+        // having detonated on a target (hasTarget is the MissileAI contact
+        // flag, UnitComp.java L62-63), the weapon's shootOnDeathEffect
+        // (UnitTypes 'massiveExplosion') replaces the normal shoot effects.
+        if (mount.weapon.shootOnDeathEffect != null && !(this as { hasTarget?: boolean }).hasTarget) {
+          mount.allowShootEffects = false;
+          fxByName(mount.weapon.shootOnDeathEffect)?.at(this.x, this.y, this.rotation);
+        }
         mount.reload = 0;
         mount.shoot = true;
         mount.weapon.update(this, mount);
@@ -1394,6 +1447,17 @@ export class Unit implements BulletOwner {
     if (this.added) return;
     this.added = true;
     this.team.data().updateCount(this.type, 1);
+
+    // W21-B2: Java UnitComp.add L592-601 — check if over unit cap. The excess
+    // unit dies via Units.unitCapDeath (Units.java L50-56): dead + warning
+    // effect + deferred destroy; the count increment is rolled back.
+    if (this.type.useUnitCap && this.count() > this.cap() && !this.spawnedByCore && !this.dead && !state.rules.editor) {
+      this.dead = true; // Units.unitCapDeath L52
+      Fx.unitCapKill.at(this.x, this.y); // L53 (Fx.unitCapKill — position only)
+      Time.run(0, () => { if (this.added) this.destroy(); }); // L54: post(unitDestroy)
+      this.team.data().updateCount(this.type, -1); // UnitComp.add L598
+    }
+
     Groups.unit.add(this);
   }
 
@@ -1613,15 +1677,20 @@ export class Unit implements BulletOwner {
 
   /**
    * Java UnitComp.resetController (L465-467): re-create the type's default
-   *  controller — here: drop the installed object controller and revert to
-   *  the spawn default state ('ai' when the type has a registry AI, else
-   *  'attack'; player units go 'idle' — Java CommandAI/player).
+   *  controller — type.createController = the controller prov (UnitType.java
+   *  L278-281): AI teams get the dedicated or DEFAULT (GroundAI/FlyingAI)
+   *  controller, both ticked through the registry ('ai', W21-B2); player-team
+   *  units keep the port's lazy-CommandAI convention ('attack' stand-in until
+   *  the first order; player units go 'idle' — Java Player controller).
    */
   resetController(): void {
     this.controllerObject = null;
     this.logicNoTargetTime = 0;
+    // W21-B2: assignSpawnAI now falls back to GroundAI/FlyingAI for AI-team
+    // units (UnitType.java L278-281 default prov) — installing it here mirrors
+    // Java creating the controller instance immediately on reset.
     this.controllerState = this.player == null
-      ? (unitAiFactories[this.type.name] != null ? 'ai' : 'attack')
+      ? (assignSpawnAI(this) || unitAiFactories[this.type.name] != null ? 'ai' : 'attack')
       : 'idle';
   }
 
@@ -1644,7 +1713,10 @@ export class Unit implements BulletOwner {
    */
   prefRotation(): number {
     if (this.mineTile != null) return this.angleTo(this.mineTile.worldx(), this.mineTile.worldy());
-    if ((Math.abs(this.vel.x) >= 0.01 || Math.abs(this.vel.y) >= 0.01) && this.type.omniMovement) {
+    // Java moving() (VelComp L57-59): !vel.isZero(0.01f) — arc isZero(margin)
+    // compares len2() < margin (Vec2.java L679-681), i.e. speed >= 0.1, NOT
+    // per-component 0.01 (W21-B2 numeric fix).
+    if (this.vel.x * this.vel.x + this.vel.y * this.vel.y >= 0.01 && this.type.omniMovement) {
       return this.vel.angle();
     }
     return this.rotation;
@@ -1683,6 +1755,19 @@ export class Unit implements BulletOwner {
   }
 
   /**
+   * Java AIController.updateVisuals (AIController.java L102-108): flying
+   *  units wobble (type.wobble) and face prefRotation(); ground units do
+   * nothing. Called at the head of updateAttack/updateMineAI — the Java
+   * updateUnit order is visuals → targeting → movement (L53-55). W21-B2.
+   */
+  private updateAIVisuals(): void {
+    if (this.isFlying()) {
+      if (this.type.wobble) this.wobble();
+      this.lookAt(this.prefRotation());
+    }
+  }
+
+  /**
    * Java AIController.faceTarget (AIController.java L121-129): omni units look
    * at the (valid) target, else their movement heading.
    */
@@ -1704,6 +1789,9 @@ export class Unit implements BulletOwner {
 
   /** FlyingAI/GroundAI subset: approach target, aim, fire. */
   private updateAttack(): void {
+    // Java AIController.updateUnit L53: updateVisuals() first (W21-B2)
+    this.updateAIVisuals();
+
     // validate / find target
     if (this.target != null) {
       const t = this.target;
@@ -1812,9 +1900,10 @@ export class Unit implements BulletOwner {
     const diff = Angles2.angleDist(ang, this.rotation);
 
     // unit-vs-unit avoidance (Java: only when both share a collision layer —
-    // legs for legged units, else ground/flying by elevation)
-    const layer = (u: Unit): number => (u.type.allowLegStep ? 2 : u.isGrounded() ? 0 : 1);
-    if (isUnitTarget(target) && layer(target) === layer(this)) {
+    // AIController.java L326 u.collisionLayer() == unit.collisionLayer();
+    // entities/physics.ts collisionLayer = UnitComp L477-480 + UnderwaterMoveComp
+    // L24-27 layerUnderwater, W21-B2 exact port)
+    if (isUnitTarget(target) && collisionLayer(target) === collisionLayer(this)) {
       const avoidDist = target.hitSize * 0.7 + 30; // physicSize() + 30f
       if (this.turningAway) {
         this.movePref(vec.cpy().nor().scl(-this.speed()));
@@ -1837,12 +1926,8 @@ export class Unit implements BulletOwner {
     }
 
     this.movePref(new Vec2(Angles2.trnsx(dir, this.speed()), Angles2.trnsy(dir, this.speed())));
-
-    // Java AIController.updateVisuals: flying units face their movement
-    // heading (UnitComp.prefRotation), not the target.
-    if (this.isFlying() && this.type.omniMovement && this.vel.len() > 0.01) {
-      this.lookAt(this.vel.angle());
-    }
+    // (facing comes from updateAIVisuals — Java circleAttack has no lookAt;
+    // the old inline fly-toward-velocity approximation was removed, W21-B2)
   }
 
   /**
@@ -1874,6 +1959,10 @@ export class Unit implements BulletOwner {
 
   /** MinerAI subset: find ore of targetItem, fly to it, mine. */
   private updateMineAI(): void {
+    // Java AIController.updateUnit L53: updateVisuals() first (MinerAI extends
+    // AIController; flying miners face their mine tile via prefRotation, W21-B2)
+    this.updateAIVisuals();
+
     const core = this.closestCore();
 
     // Java MinerAI.updateMovement L37-43: refresh targetItem every 240 ticks
@@ -2121,6 +2210,14 @@ export class Unit implements BulletOwner {
   update(): void {
     if (this.dead || this.health <= 0) this.deadUpdateTicks++;
 
+    // W21-B2: Java UnitComp.update L697-700 — NaN health (e.g. a stray
+    // Infinity in a damage formula) kills the unit instead of poisoning
+    // every later calculation.
+    if (Number.isNaN(this.health)) {
+      this.health = 0;
+      this.kill();
+    }
+
     // StatusComp
     this.updateStatuses();
 
@@ -2149,8 +2246,9 @@ export class Unit implements BulletOwner {
     // WeaponsComp: update all mounts
     this.updateWeapons();
 
-    // UnitComp.update tail: drowning, abilities, drag, wreck fall,
-    // floor damage, kill-on-solid (UnitComp.java L630-836)
+    // UnitComp.update tail: land/walk effects, drowning, env death, loop/move
+    // sounds, abilities, drag, spawn knockback, wreck fall, floor damage,
+    // kill-on-solid (UnitComp.java L630-851; W21-B2 completed the chain)
     this.updateUnitCompTail();
 
     // HealthComp.update: hitTime
@@ -2160,8 +2258,15 @@ export class Unit implements BulletOwner {
     this.shieldAlpha -= Time.delta / 15;
     if (this.shieldAlpha < 0) this.shieldAlpha = 0;
 
-    // heal flash timer
+    // heal flash timer (Java UnitComp.update L730-734): wasHealed latched by
+    // heal() starts a new flash only after the previous one fully faded past
+    // -1 (i.e. at most one flash per 20t+20t cycle); wasHealed resets after
+    // every frame. W21-B2 (was a plain decrement before).
+    if (this.wasHealed && this.healTime <= -1) {
+      this.healTime = 1;
+    }
     this.healTime -= Time.delta / 20;
+    this.wasHealed = false;
 
     // TimedKillc (missiles): explode at end of lifetime
     if (this.type.isMissile) {
@@ -2173,6 +2278,15 @@ export class Unit implements BulletOwner {
 
     // bounds (UnitComp)
     this.updateBounds();
+
+    // W21-B2: Java UnitComp.update L848-851 — remove units spawned by the
+    // core once they are no longer player-controlled (Units.unitDespawn
+    // L97-101: Fx.unitDespawn + remove; possession/respawn paths in
+    // inputhandler cover their own transitions, this is the generic gate).
+    if (this.spawnedByCore && !this.isPlayer() && !this.dead) {
+      Fx.unitDespawn.at(this.x, this.y, 0, this);
+      this.remove();
+    }
   }
 
   /** Java UnitComp.updateDrowning (UnitComp.java L630-649). */
@@ -2200,8 +2314,12 @@ export class Unit implements BulletOwner {
 
     if (floor != null && floor.isLiquid && (floor.drownTime ?? 0) > 0 && this.canDrown()) {
       this.drownTime += Time.delta / (this.hitSize / 8 * this.type.drownTimeMultiplier * floor.drownTime!);
-      // floor.drownUpdateEffect (Fx.bubble): floor effect field not in the
-      // port's floor data yet — effects wave.
+      // W21-B2: Java UnitComp.updateDrowning L636-638 — drowning bubbles
+      // (Floor.drownUpdateEffect, Floor.java L42 default Fx.bubble; no
+      // vanilla content override; color = floor.mapColor).
+      if (chanceDelta(0.05)) {
+        Fx.bubble.at(this.x, this.y, this.hitSize, (floor as { mapColor?: Color }).mapColor);
+      }
 
       if (this.drownTime >= 0.999) {
         this.kill();
@@ -2216,11 +2334,74 @@ export class Unit implements BulletOwner {
 
   /**
    * The UnitComp.update tail that runs after physics, in Java order
-   * (UnitComp.java L630-836): drowning → abilities → drag hand-off →
+   * (UnitComp.java L630-851): land/walk effects → drowning → env death →
+   * loop/move sounds → abilities → drag hand-off → spawn-zone knockback →
    * dead/wreck fall simulation → floor damage → kill-on-solid.
    */
   private updateUnitCompTail(): void {
+    // W21-B2: Java UnitComp.update L704-726 — landing transition + walk
+    // effects (runs before drowning, same relative order as the merged Java
+    // update; VelComp already moved the unit this frame).
+    const floor = this.floorOn();
+    const tile = this.tileOn();
+
+    if (this.isFlying() !== this.wasFlying) {
+      if (this.wasFlying) {
+        // L708-712: was flying, now grounded — landing dust ring (liquid
+        // floors get the full-size ripple, solids half)
+        if (tile != null) {
+          Fx.unitLand.at(this.x, this.y, floor.isLiquid ? 1 : 0.5,
+            new Color().setInt(tile.getFloorColor()));
+        }
+      }
+      this.wasFlying = this.isFlying(); // L714
+    }
+
+    if (!this.type.hovering && this.isGrounded() && this.type.emitWalkEffect) {
+      // L718: splashTimer accumulates the walked distance (Hitboxc delta)
+      this.splashTimer += Math.hypot(this.deltaX(), this.deltaY());
+      if (this.splashTimer >= 7 + this.hitSize / 8) {
+        // L719: floor.walkEffect.at(x, y, hitSize/8, floorColor) — Floor.java
+        // L36 defaults to Fx.none; L194-196 upgrades liquid floors to
+        // Fx.ripple (no vanilla content override), so non-liquid = no-op.
+        if (floor.isLiquid) {
+          runEffect('ripple', this.x, this.y, this.hitSize / 8,
+            tile != null ? tile.getFloorColor() : undefined);
+        }
+        this.splashTimer = 0;
+
+        // L722-724: floor.walkSound.at(x, y, random pitch 0.8..1.2, vol) —
+        // Floor.java L38-40 defaults: none, liquid → stepWater @ 0.1.
+        if (this.type.emitWalkSound && floor.isLiquid) {
+          playSound('stepWater', this.x, this.y, 0.1, 0.8 + Math.random() * 0.4);
+        }
+      }
+    }
+
     this.updateDrowning();
+
+    // W21-B2: Java UnitComp.update L751-754 — die on unsupported environment
+    // (Units.unitEnvDeath L58-64: dead + Fx.unitEnvKill + deferred destroy).
+    // NOTE the vanilla double count-decrement quirk: L753 decrements here AND
+    // remove() decrements again when the deferred destroy lands — Teams
+    // updateCount clamps at 0 (Teams.java L428-435), replicated verbatim.
+    if (!this.type.supportsEnv(state.rules.env) && !this.dead) {
+      this.dead = true; // Units.unitEnvDeath L61
+      Fx.unitEnvKill.at(this.x, this.y); // L62
+      Time.run(0, () => { if (this.added) this.destroy(); }); // L63: post(unitDestroy)
+      this.team.data().updateCount(this.type, -1); // UnitComp L753
+    }
+
+    // W21-B2: Java UnitComp.update L741-748 — engine loop + movement sounds
+    // (control.sound.loop; the port retriggers per frame — arc Sound checkFrame
+    // intensifies the same voice instead of stacking, see audio.ts L303-311).
+    playSound(this.type.loopSound, this.x, this.y, this.type.loopSoundVolume, 1);
+    if (this.type.moveSound !== 'none') {
+      const progress = Math.min(Math.max(this.vel.len() / this.type.speed, 0), 1);
+      const pitch = this.type.moveSoundPitchMin +
+        (this.type.moveSoundPitchMax - this.type.moveSoundPitchMin) * progress;
+      playSound(this.type.moveSound, this.x, this.y, this.type.moveSoundVolume * progress, pitch);
+    }
 
     // Java UnitComp.update L756-758: ability behaviors (vela shields, corvus
     // repair, ...). Bodies are stubs in content/units.ts until the abilities
@@ -2232,6 +2413,27 @@ export class Unit implements BulletOwner {
     // Java UnitComp.update L770: drag for the NEXT physics frame.
     const floorDrag = this.isGrounded() ? (this.floorOn().dragMultiplier ?? 1) : 1;
     this.drag = this.type.drag * floorDrag * this.dragMultiplier * state.rules.dragMultiplier;
+
+    // W21-B2: Java UnitComp.update L772-780 — apply knockback based on spawns:
+    // non-wave-team units inside a spawn zone are pushed out (relativeSize =
+    // dropZoneRadius + hitSize/2 + 1; push length 0.1+1-dst/relativeSize,
+    // scaled 0.45*delta). WaveSpawner.getSpawns = the wave spawn tiles.
+    if (this.team !== state.rules.waveTeam && state.hasSpawns() && this.hittable()) {
+      const relativeSize = state.rules.dropZoneRadius + this.hitSize / 2 + 1;
+      for (const spawn of waves.getSpawns()) {
+        if (this.within(spawn.worldx(), spawn.worldy(), relativeSize)) {
+          const dx = this.x - spawn.worldx();
+          const dy = this.y - spawn.worldy();
+          const d = Math.sqrt(dx * dx + dy * dy);
+          // Vec2.setLength on a zero vector stays zero (Vec2.java L304-307)
+          if (d > 0) {
+            const len = 0.1 + 1 - d / relativeSize;
+            this.vel.x += (dx / d) * len * 0.45 * Time.delta;
+            this.vel.y += (dy / d) * len * 0.45 * Time.delta;
+          }
+        }
+      }
+    }
 
     // simulate falling down (Java UnitComp.update L783-810)
     if (this.dead || this.health <= 0) {
@@ -2270,11 +2472,10 @@ export class Unit implements BulletOwner {
       }
     }
 
-    const tile = this.tileOn();
-
+    // Java UnitComp.update L812-836 — the tile queries reuse the tile/floor
+    // captured at the top of this tail (L704-705).
     if (tile != null && this.isGrounded() && !this.type.hovering) {
       // apply floor damage (Java UnitComp.update L822-825)
-      const floor = this.floorOn();
       if ((floor.damageTaken ?? 0) > 0) {
         this.damageContinuous(floor.damageTaken!);
       }

@@ -4,8 +4,13 @@
  * Java source: TinyLake/MindustryX
  *   `src/mindustryX/features/ui/NewCoreItemsDisplay.java` L37-315 (moved from
  *   mindustry.arcModule.ui.RCoreItemsDisplay):
+ *   - setup (L99-126): a touchable-disabled column of collapsible sections —
+ *     power row (black3), items GridTable, units GridTable, a 12px gap and
+ *     the plans GridTable — each section's visibility driven by its
+ *     CheckPref (coreItems.showItem/showUnit/showPlan/showPower, L53-56);
+ *     a PreferAnyWidth row keeps the window narrow (L101);
  *   - power row (L130-160): every power graph of the player team — balance
- *     (×Time.toSeconds), stored, capacity, produced, needed; a Bar plus the
+ *     (×Time.toSeconds), stored, capacity, produced, needed; the
  *     "bar.powerbalance"/"bar.powerstored" labels with the satisfaction %;
  *   - items grid (L182-239): per item — icon + amount + green/red per-second
  *     delta (updateItemMeans L170-180, every 60 ticks) + the amount still
@@ -16,27 +21,27 @@
  *     of every block in the player's build queue (line + select + unit plans)
  *     with the item totals they still require.
  *
- * Integration (mods-only rule): a standalone Table mounted in UI.hudGroup at
- * the vanilla core-items spot (top-left, below the paused banner). While the
- * pref is ON the vanilla CoreItemsDisplay is hidden through the vanilla
- * 'coreitems' setting (the exact upstream arrangement — MindustryX REPLACES
- * the display), and the setting is restored when the pref is turned OFF.
+ * Integration (W21-A7 UI rework): the panel is the CONTENT of the OverlayUI
+ * "coreItems" window (UIExtKt.kt L41-46: autoHeight, resizable, inGameOnly,
+ * window settings = the four section prefs). While the window is enabled the
+ * vanilla CoreItemsDisplay is hidden through the vanilla 'coreitems' setting
+ * (patch 0035 hides it unconditionally upstream — the port restores it when
+ * the window is disabled so nothing is lost when ?mdtx=true is off).
  *
  * Deviations (documented):
  *   - The power Bar widget is replaced by a compact label line (the port's
  *   Bar class is private to hud.ts) — same numbers, "+balance  stored /
  *   capacity  satisfaction%".
- *   - MyCollapser/GridTable/OverlayUI.PreferAnyWidth layout helpers are
- *   replaced by plain Tables with fixed column widths (COLUMN_WIDTH 96).
+ *   - MyCollapser (animated collapse) is a plain visibility provider; the
+ *   12px plans gap uses a dynamic Spacer instead of a live Cell height.
  *   - Plans: the derelict-repair skip and the ConstructBuild `current`
- *   recipe refinement are kept (buildblock.ts current); the
- *   `UIExt.advanceBuildTool.buildingSeq` extra source (multiplayer build
- *   search) is not ported.
- *   - The four per-section toggles (coreItems.showItem/showUnit/showPlan/
- *   showPower) are not ported (single toggle on the tool bar).
+ *   recipe refinement are kept; the UIExt.advanceBuildTool.buildingSeq extra
+ *   source (multiplayer build search) is not ported.
  */
-import { Table } from '@/game/arc/scene/table';
-import { Image } from '@/game/arc/scene/widgets';
+import { Table, Spacer } from '@/game/arc/scene/table';
+import { Image, CheckBox } from '@/game/arc/scene/widgets';
+import { Element } from '@/game/arc/scene/element';
+import { Core } from '@/game/core';
 import { Styles } from '@/game/mindustry/ui/styles';
 import { UI } from '@/game/mindustry/ui/ui';
 import { contentUiIconRegion } from '@/game/mindustry/ui/hud';
@@ -54,10 +59,18 @@ import type { Item } from '@/game/mindustry/type/types';
 import type { UnitType } from '@/game/mindustry/content/units';
 import type { Block } from '@/game/mindustry/world/block';
 import { mdt } from './mdtx-bundle';
-import { coreItemsExtPref } from './settings';
+import { PreferAnyWidth, GridTable, windowEnabled, type WindowSettingEntry } from './overlayui';
+import {
+  coreItemsShowItemPref, coreItemsShowPlanPref, coreItemsShowPowerPref,
+  coreItemsShowUnitPref,
+} from './settings';
 
-/** NewCoreItemsDisplay.java L38 COLUMN_WIDTH. */
+/** NewCoreItemsDisplay.java L38 COLUMN_WIDTH + Vars.java L139 icon sizes. */
 const COLUMN_WIDTH = 96;
+/** item icon `.size(iconMed - 4)` — Java L189. */
+const ITEM_ICON = 8 * 4 - 4;
+/** unit/block icon `.size(iconSmall)` — Java L246/L301. */
+const iconSmall = 8 * 3;
 /** updateItemMeans Interval(60f) — Java L43/L171. */
 const ITEM_TIMER = 60;
 /** rebuildPlans Interval(10f) — Java L120-123. */
@@ -227,13 +240,14 @@ let unitsTable: Table | null = null;
 let plansTable: Table | null = null;
 let powerTable: Table | null = null;
 
-/** buildItems L182-239 — one row per content item, visible once used. */
+/** buildItems L182-239 — one GridTable cell per content item, visible once used. */
 function buildItems(root: Table): void {
-  itemsTable = new Table(Styles.black3);
-  itemsTable.margin(2);
-  root.add(itemsTable).fillX().row();
+  // Java L103/L183: the items grid is a GridTable (auto columns) with a
+  // black3 background and COLUMN_WIDTH cells
+  itemsTable = new GridTable(Styles.black3);
+  itemsTable.defaults().width(COLUMN_WIDTH);
+  root.add(itemsTable).growX().row();
 
-  let col = 0;
   for (const item of content.byType(ContentType.item) as Item[]) {
     const cell = new Table();
     // Java L189: visible(() -> usedItems.contains(item) || items.get > 0 &&
@@ -250,7 +264,7 @@ function buildItems(root: Table): void {
 
     const region = contentUiIconRegion('item', item.name);
     const icon = cell.add(region != null ? new Image(region) : new Image(Styles.whiteui));
-    icon.size(24).pad(2).get().tooltipText = item.localizedName ?? item.name;
+    icon.size(ITEM_ICON).pad(2).get().tooltipText = item.localizedName ?? item.name;
 
     // Java L195-199: the green/red per-second delta label
     cell.label(() => {
@@ -271,20 +285,18 @@ function buildItems(root: Table): void {
       }
       const color = amount > planAmount ? '[green]' : amount > planAmount / 2 ? '[stat]' : '[scarlet]';
       return `${color}${UI.formatAmount(amount)}[] [lightgray](${UI.formatAmount(planAmount)})`;
-    }).width(COLUMN_WIDTH - 40).left();
+    }).expandX().left();
 
-    itemsTable!.add(cell);
-    if (++col % 4 === 0) itemsTable!.row();
+    itemsTable!.add(cell).expandX().left();
   }
 }
 
-/** buildUnits L241-256 — one row per unit type, visible once counted. */
+/** buildUnits L241-256 — one GridTable cell per unit type, visible once counted. */
 function buildUnits(root: Table): void {
-  unitsTable = new Table(Styles.black3);
-  unitsTable.margin(2);
-  root.add(unitsTable).fillX().row();
+  unitsTable = new GridTable(Styles.black3);
+  unitsTable.defaults().width(COLUMN_WIDTH);
+  root.add(unitsTable).growX().row();
 
-  let col = 0;
   for (const unit of content.byType(ContentType.unit) as UnitType[]) {
     if (unit.internal) continue;
     const cell = new Table();
@@ -298,25 +310,22 @@ function buildUnits(root: Table): void {
     });
     const region = contentUiIconRegion('unit', unit.name);
     const icon = cell.add(region != null ? new Image(region) : new Image(Styles.whiteui));
-    icon.size(24).pad(2).get().tooltipText = unit.localizedName ?? unit.name;
+    icon.size(iconSmall).pad(2).get().tooltipText = unit.localizedName ?? unit.name;
     // Java L250-253: count, [stat]-colored at the cap
     cell.label(() => {
       const count = state.teams.get(Vars.player.team).countType(unit);
       return count === unitsGetCap(Vars.player.team) ? `[stat]${count}[]` : String(count);
-    }).width(COLUMN_WIDTH - 40).left();
+    }).expandX().left();
 
     unitsTable!.add(cell);
-    if (++col % 4 === 0) unitsTable!.row();
   }
 }
 
 /** buildPower L130-160 — power balance/stored labels (Bar → label line). */
 function buildPower(root: Table): void {
   powerTable = new Table(Styles.black3);
-  powerTable.margin(2);
   powerTable.touchable = 'disabled';
-  powerTable.setVisible(() => powerCapacity > 0 || Math.abs(powerBalance) > 0.5);
-  root.add(powerTable).fillX().row();
+  root.add(powerTable).growX().row();
 
   powerTable.label(() => mdt('mdtx.power.balance',
     `${powerBalance >= 0 ? '+' : ''}${UI.formatAmount(Math.round(powerBalance))}`)
@@ -329,48 +338,57 @@ function buildPower(root: Table): void {
 }
 
 /** rebuildPlans' table part (L295-309) — block icons + queue counts. */
+let plansEmpty = true;
 function rebuildPlansTable(): void {
   if (plansTable == null) return;
   plansTable.clearChildren();
-  if (planCounter.size === 0) {
-    plansTable.setVisible(() => false);
-    return;
-  }
-  plansTable.setVisible(() => true);
-  let col = 0;
-  for (const [block, count] of planCounter) {
-    // Java L300-303: skip small distribution/liquid blocks, power nodes
-    const name = (block as unknown as { name: string }).name;
+  plansEmpty = planCounter.size === 0;
+  // visible = the showPlan pref AND non-empty (the MyCollapser + content
+  // combination, NewCoreItemsDisplay.java L107/L296)
+  plansTable.setVisible(() => coreItemsShowPlanPref.get() && !plansEmpty);
+  if (plansEmpty) return;
+  // Java L298-303: iterate content.blocks() IN ORDER (stable icon order),
+  // skipping unused / small distribution+liquid / power nodes
+  for (const block of content.byType(ContentType.block) as Block[]) {
+    const count = planCounter.get(block) ?? 0;
     if (count === 0) continue;
     if (block.size < 3 && (block.category === Category.distribution || block.category === Category.liquid)) continue;
+    const name = block.name;
     if (name === 'power-node' || name === 'beam-node' || name === 'surge-tower' || name === 'substation') continue;
 
     const cell = new Table();
     const region = contentUiIconRegion('block', name);
     const icon = cell.add(region != null ? new Image(region) : new Image(Styles.whiteui));
-    icon.size(24).pad(2).get().tooltipText = (block as unknown as { localizedName?: string }).localizedName ?? name;
-    cell.label(() => (count > 0 ? '[green]+' : '[red]') + count).width(56).left();
+    icon.size(iconSmall).pad(2).get().tooltipText = block.localizedName ?? name;
+    cell.label(() => (count > 0 ? '[green]+' : '[red]') + count).expandX().left();
     plansTable.add(cell);
-    if (++col % 4 === 0) plansTable.row();
   }
 }
 
-/** setup() L99-126 — the whole panel. */
-function buildPanel(): Table {
+/** setup() L99-126 — the whole panel (the coreItems window content). */
+export function buildCoreItemsPanel(): Table {
   const root = new Table();
   root.touchable = 'disabled';
-  root.top().left();
-  // the vanilla coreinfo table starts below the paused banner (pauseHeight
-  // 36 spacer, HudFragment.build "coreinfo" — hud.ts L1207-1216)
-  root.add().height(36).row();
 
+  // L101 — keep the window width driven by the widest section, not the grid
+  root.add(new PreferAnyWidth()).fillX().row();
+
+  // L102-107 — the collapsible sections (MyCollapser → visibility provider)
   buildPower(root);
+  powerTable!.setVisible(() => coreItemsShowPowerPref.get());
   buildItems(root);
   buildUnits(root);
+  itemsTable!.setVisible(() => coreItemsShowItemPref.get());
+  unitsTable!.setVisible(() => coreItemsShowUnitPref.get());
 
-  plansTable = new Table(Styles.black3);
-  plansTable.margin(2);
-  root.add(plansTable).fillX().row();
+  // L106-107 — the 12px gap above the plans grid, only when plans exist
+  const gap = new Spacer(() => 0, () => (plansTable != null && plansTable.children.length > 0 ? 12 : 0));
+  root.add(gap).row();
+
+  plansTable = new GridTable(Styles.black3);
+  plansTable.defaults().width(COLUMN_WIDTH);
+  root.add(plansTable).growX().row();
+  plansTable.setVisible(() => coreItemsShowPlanPref.get() && !plansEmpty);
 
   // Java L112-124: per-frame update() — the deltas tick and the plans table
   // rebuilds every 10 ticks
@@ -381,8 +399,29 @@ function buildPanel(): Table {
     if (rebuildPlans()) rebuildPlansTable();
   });
 
-  root.setVisible(() => coreItemsExtPref.get() && state.isGame && !state.isEditor);
   return root;
+}
+
+/**
+ * The coreItems window's gear-panel entries (UIExtKt.kt L45 —
+ * `settings.addAll(UIExt.coreItems.settings)`): the four section toggles
+ * (NewCoreItemsDisplay.java L53-56, bundle settingV2.coreItems.*.name).
+ */
+export function coreItemsWindowSettings(): WindowSettingEntry[] {
+  const rows: [string, typeof coreItemsShowItemPref][] = [
+    [mdt('mdtx.coreItems.showItem'), coreItemsShowItemPref],
+    [mdt('mdtx.coreItems.showUnit'), coreItemsShowUnitPref],
+    [mdt('mdtx.coreItems.showPlan'), coreItemsShowPlanPref],
+    [mdt('mdtx.coreItems.showPower'), coreItemsShowPowerPref],
+  ];
+  return rows.map(([title, pref]) => ({
+    build(t: Table): void {
+      const box = new CheckBox(title);
+      box.changed(() => pref.set(box.isChecked));
+      box.update(() => box.setChecked(pref.get()));
+      t.add(box).growX();
+    },
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -392,7 +431,10 @@ function buildPanel(): Table {
 let vanillaHidden = false;
 
 function applyVanillaVisibility(): void {
-  const on = coreItemsExtPref.get();
+  // patch 0035 hides the vanilla CoreItemsDisplay while MindustryX runs; the
+  // port hides it while the coreItems WINDOW is enabled and restores it
+  // otherwise (so turning the window off brings the vanilla panel back)
+  const on = windowEnabled('coreItems') && state.isGame;
   if (on && !vanillaHidden) {
     // hide the vanilla CoreItemsDisplay (hud.ts L1215-1216 visibility
     // provider reads this setting) — MindustryX replaces the display
@@ -404,15 +446,19 @@ function applyVanillaVisibility(): void {
   }
 }
 
-/** Mounts the panel and wires the events (NewCoreItemsDisplay ctor L59-82). */
+/** Wires the panel events (NewCoreItemsDisplay ctor L59-82); the panel
+ * itself is mounted by index.ts as the coreItems OverlayUI window. */
 export function initCoreItems(): void {
-  const hud = UI.hudGroup;
-  if (hud == null) return;
-  const panel = buildPanel();
-  panel.setFillParent(true);
-  hud.addChild(panel);
-
-  panel.update(() => applyVanillaVisibility());
+  // an always-acting invisible driver element (the panel itself stops acting
+  // while its window is hidden, but the vanilla display must be restored in
+  // exactly that case)
+  const scene = Core.scene;
+  if (scene != null) {
+    const driver = new Element();
+    driver.touchable = 'disabled';
+    driver.update(() => applyVanillaVisibility());
+    scene.add(driver);
+  }
   applyVanillaVisibility();
 
   // Java L60-66 ResetEvent

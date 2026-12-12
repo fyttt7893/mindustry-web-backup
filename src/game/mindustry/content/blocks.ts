@@ -4273,8 +4273,18 @@ export const Blocks = {
       b.ammo(Items.carbide, {
         type: 'BasicBulletType', speed: 12, damage: 325 / 0.75, width: 15, height: 21, ammoMultiplier: 2,
         reloadMultiplier: 0.2, hitEffect: 'hitBulletColor', despawnEffect: 'hitBulletColor', rangeChange: 7 * 8,
-        buildingDamageMultiplier: 0.3, fragBullets: 3, fragDamage: 227,
-        shootSound: 'shootBreachCarbide', // Java: Blocks.java L4411 (type-level sound)
+        buildingDamageMultiplier: 0.3, shootSound: 'shootBreachCarbide', // Java: Blocks.java L4411 (type-level sound)
+        // Java L4413-4435 (W21-A6 nested-frag wiring): the carbide shell
+        // splits into 3 piercing frag shells — fragRandomSpread 0 / fragSpread
+        // 25 / fragVelocityMin 1, fragBullet = BasicBulletType(8.1, 227)
+        // (lifetime 8, pierceCap 2, buildingDamageMultiplier 0.2).
+        fragBullets: 3, fragRandomSpread: 0, fragSpread: 25, fragVelocityMin: 1,
+        fragBullet: {
+          type: 'BasicBulletType', speed: 8.1, damage: 227, lifetime: 8, width: 11, height: 14,
+          hitSize: 7, ammoMultiplier: 1, reloadMultiplier: 1, pierceCap: 2, pierce: true,
+          pierceBuilding: true, hitEffect: 'hitBulletColor', despawnEffect: 'hitBulletColor',
+          buildingDamageMultiplier: 0.2,
+        },
       });
       b.coolantMultiplier = 15;
       b.shootSound = 'shootBreach';
@@ -4390,7 +4400,18 @@ export const Blocks = {
         type: 'ArtilleryBulletType', speed: 3.25, damage: 700, hitEffect: 'titanExplosionSmall', knockback: 3,
         lifetime: 140, height: 28, width: 15, splashDamageRadius: 36, splashDamage: 750, rangeChange: 10 * 8,
         reloadMultiplier: 0.8, ammoMultiplier: 1, status: StatusEffects.blasted, shootEffect: 'shootTitan',
-        smokeEffect: 'shootSmokeTitan', buildingDamageMultiplier: 0.2, fragBullets: 12, fragDamage: 50,
+        smokeEffect: 'shootSmokeTitan', buildingDamageMultiplier: 0.2,
+        // Java L4710-4733 (W21-A6 nested-frag wiring): fragLifeMin 1.5,
+        // fragBullets 12, fragBullet = ArtilleryBulletType(0.5, 50) — splash
+        // 50/r22 scaled, pierceArmor, buildingDamageMultiplier 0.25
+        // (shrinkY 0.3 needs an AmmoData field — handover, W21-A6 report).
+        fragLifeMin: 1.5, fragBullets: 12,
+        fragBullet: {
+          type: 'ArtilleryBulletType', speed: 0.5, damage: 50, width: 8, height: 12, lifetime: 50,
+          knockback: 0.5, splashDamageRadius: 22, splashDamage: 50, scaledSplashDamage: true,
+          pierceArmor: true, buildingDamageMultiplier: 0.25,
+          hitEffect: 'titanExplosionFrag', despawnEffect: 'hitBulletColor',
+        },
         // Java v160.8: titan carbide ammo targets the strongest unit (Blocks.java L4741).
         unitSort: 'strongest',
       });
@@ -4399,7 +4420,23 @@ export const Blocks = {
         lifetime: 190, height: 19, width: 17, reloadMultiplier: 0.7, splashDamageRadius: 110, rangeChange: 8,
         splashDamage: 180, ammoMultiplier: 1, shootEffect: 'shootTitan', smokeEffect: 'shootSmokeTitan',
         buildingDamageMultiplier: 0.25, status: StatusEffects.corroded, statusDuration: 60 * 8,
-        fragBullets: 1, fragDamage: 0,
+        // Java L4770-4787 (W21-A6 — the EmptyBulletType wiring, bullets-extra.ts):
+        // fragBullets 1, fragBullet = EmptyBulletType carrier (damage 0,
+        // lifetime 60*2.5, bulletInterval 20) whose intervalBullet is a nested
+        // EmptyBulletType corrosion pulse — splashDamage 15 / radius 90,
+        // collidesGround-only, pierce, instantDisappear, buildingDamageMultiplier
+        // 0 (init() flips despawnHit on via splashDamageRadius > 0, so each
+        // pulse deals its splash on instant expiry — BulletType.java L825-835).
+        fragBullets: 1,
+        fragBullet: {
+          type: 'EmptyBulletType', speed: 0, damage: 0, lifetime: 60 * 2.5, bulletInterval: 20,
+          hitEffect: 'none', despawnEffect: 'none',
+          intervalBullet: {
+            type: 'EmptyBulletType', speed: 0, damage: 1, splashDamage: 15, collidesGround: true,
+            collidesAir: false, collides: false, hitEffect: 'none', despawnEffect: 'none', pierce: true,
+            instantDisappear: true, splashDamageRadius: 90, buildingDamageMultiplier: 0,
+          },
+        },
         // Java v160.8: titan oxide ammo targets clustered groups (Blocks.java L4820).
         unitSort: 'grouped',
       });
@@ -4452,7 +4489,24 @@ export const Blocks = {
         lightningLength: 4, lightningDamage: 18, width: 16, height: 16, collidesGround: false, collidesTiles: false,
         shootEffect: 'shootBig2', smokeEffect: 'shootSmokeDisperse', ammoMultiplier: 3, lifetime: 34,
         hitEffect: 'hitBulletColor', despawnEffect: 'hitBulletColor',
+        // Java L4952-4965 (W21-A6 nested-interval wiring): every 4 ticks the
+        // surge shell emits a lightning-only interval bullet (1 bolt, cone 30°,
+        // length 2+4, damage 20, no collisions, instantDisappear).
+        bulletInterval: 4,
+        intervalBullet: {
+          type: 'BulletType', speed: 1, damage: 1, collidesGround: false, collidesTiles: false,
+          lightningLengthRand: 4, lightningLength: 2, lightningCone: 30, lightningDamage: 20,
+          lightning: 1, hittable: false, collides: false, instantDisappear: true,
+          hitEffect: 'none', despawnEffect: 'none',
+        },
       });
+      // Java quirk (Blocks.java L4851/L4878/L4904/L4935): each disperse ammo
+      // body assigns `velocityRnd` — but the double-brace bullet initializer
+      // resolves that name to the ENCLOSING ItemTurret field (velocityRnd is a
+      // Turret field, Turret.java L60, not a BulletType field), so the four
+      // assignments write the TURRET's value in ammo order (0.11 → 0.5 →
+      // 0.11 → 0.11) — final block value 0.11 (W21-A6).
+      b.velocityRnd = 0.11;
       b.reload = 9;
       b.shootY = 15;
       b.rotateSpeed = 5;
@@ -4476,10 +4530,28 @@ export const Blocks = {
       // falls back to reinforced-block-<size> (DrawTurret.java L168-169).
       b.basePrefix = 'reinforced-';
       b.setupRequirements(Category.turret, withStacks(Items.surgeAlloy, 100, Items.silicon, 200, Items.graphite, 250, Items.oxide, 40));
+      // Java L5066: `fragBullet = intervalBullet = new BasicBulletType(3f, 35){...}`
+      // — ONE shared sub-bullet instance for both roles; the same object
+      // reference here materializes ONE BulletType (turrets.ts WeakMap cache,
+      // W21-A6 nested wiring).
+      const afflictSub: AmmoData = {
+        type: 'BasicBulletType', speed: 3, damage: 35, width: 9, hitSize: 5, height: 15,
+        pierceCap: 3, lifetime: 28, pierceBuilding: true, homingPower: 0.1,
+        buildingDamageMultiplier: 0.3,
+      };
       b.shootType = {
         type: 'BasicBulletType', speed: 5, damage: 180, lifetime: 80, width: 16, height: 16, pierceCap: 2,
-        buildingDamageMultiplier: 0.5, fragBullets: 20, fragDamage: 35, shootEffect: 'shootTitan',
-        smokeEffect: 'shootSmokeTitan',
+        buildingDamageMultiplier: 0.5, shootEffect: 'shootTitan', smokeEffect: 'shootSmokeTitan',
+        // Java L5044/L5087-5096 (W21-A6): fragOnHit=false — the 20 frags spawn
+        // on DESPAWN (fragVelocityMin 0.5 / fragVelocityMax 1.2 / fragLifeMin
+        // 0.5); the same shared sub-bullet also fires as 2 interval bullets
+        // backwards (intervalAngle 180 / intervalSpread 300) every 3 ticks with
+        // ±20° random spread. NOTE: despawn-frag requires the bullets.ts
+        // removedBullet patch (Java BulletType.java L651-658) — W21-A6 handover.
+        fragOnHit: false, fragBullets: 20, fragVelocityMin: 0.5, fragVelocityMax: 1.2, fragLifeMin: 0.5,
+        fragBullet: afflictSub,
+        bulletInterval: 3, intervalRandomSpread: 20, intervalBullets: 2, intervalAngle: 180, intervalSpread: 300,
+        intervalBullet: afflictSub,
       };
       b.consumePower(5);
       b.heatRequirement = 20;
