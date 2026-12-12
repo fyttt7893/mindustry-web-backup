@@ -6,11 +6,20 @@
 #
 # Runs on every push to main and every pull request; workflow_dispatch allows
 # the maintainer to re-run manually after a fix without pushing a commit.
+#
+# [W21 REPO ISOLATION] CI runs ONLY on the primary repo fyttt7893/mindustry-web.
+# The backup repo (fyttt7893/mindustry-web-backup) receives 1/min auto-backup
+# pushes and MUST NOT trigger any CI job (saves runner minutes, avoids noise).
+# Guard: job-level `if` on repository name + `paths-ignore` for churn dirs.
 name: CI
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "agent-ctx/**"
+      - "**/*.md"
+      - "**/*.png"
   pull_request:
   workflow_dispatch:
 
@@ -25,6 +34,9 @@ permissions:
 jobs:
   ci:
     name: typecheck / lint / build
+    # [W21] Hard isolation: never run on the backup repo (or any fork).
+    # github.repository is "owner/repo"; only the primary repo proceeds.
+    if: github.repository == 'fyttt7893/mindustry-web'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
