@@ -83,3 +83,5 @@
 [12-12-2026 15:05:27] [I] Selected next map to be Archipelago.
 [12-12-2026 15:22:52] [I] Game over! Reached wave 7 with 0 players online on map Archipelago.
 [12-12-2026 15:22:52] [I] Selected next map to be Molten Lake.
+[12-12-2026 15:28:48] [I] Game over! Reached wave 2 with 0 players online on map Molten Lake.
+[12-12-2026 15:28:48] [I] Selected next map to be Domain.
