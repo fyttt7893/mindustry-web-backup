@@ -62,6 +62,7 @@ import { buildNewToolTable, buildAdvanceToolTable } from './tooltable';
 import { buildWaveInfoPanel } from './waveinfo';
 import { buildCoreItemsPanel, coreItemsWindowSettings } from './coreitems';
 import { initUnitFactory } from './unitfactory';
+import { initConstructSelect } from './constructselect';
 
 let activated = false;
 
@@ -88,6 +89,9 @@ export function activate(): void {
   // marker + cursor-tile label while picking a position); the dialog itself
   // is reachable from the mappingTool's 单位 section (tooltable.ts)
   initUnitFactory();
+  // W25-A7: ConstructSelect.java — the hovered construct-site progress +
+  // requirements overlay (RenderExt.onDrawSelect L222-226 wiring)
+  initConstructSelect();
 
   // UIExtKt.init L23-65: OverlayUI.init() first, then window registration.
   // `val inGameOnly = Prov { Vars.state.isGame }`

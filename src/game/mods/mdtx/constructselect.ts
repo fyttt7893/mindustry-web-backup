@@ -88,7 +88,6 @@ function drawConstructSelect(build: ConstructBuild): void {
   const scl = (build.block?.size ?? 1) / 4;
   const buildHitSize = build.hitSize();
 
-  // Java L26-82 draw(ConstructBuild) — the hover overlay.
   // Java L32-37: reset the estimator when the previous frame did not draw
   // (Core.graphics.getFrameId() → the port's per-frame Time.globalTime).
   const frameId = Time.globalTime;
