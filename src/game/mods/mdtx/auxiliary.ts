@@ -378,8 +378,10 @@ function showAutoFillSettings(): void {
   showFloatPanel((t) => {
     t.defaults().growX().padBottom(4);
     // SliderPref rows: cooldown (300, 0..3000 step 100) + minFill (5, 1..20)
+    // W25-B3: the float panel rows reuse the SettingsV2 row keys
+    // (settingV2.autoFill.* — the same strings as the V2 dialog rows)
     t.table((row) => {
-      row.add(mdt('mdtx.aux.cooldown')).left();
+      row.add(mdt('mdtx.autoFill.cooldown')).left();
       const slider = new Slider(0, 3000, 100, false);
       slider.setValue(autoFillCooldown.get(), false);
       slider.moved((v) => autoFillCooldown.set(Math.trunc(v)));
@@ -387,7 +389,7 @@ function showAutoFillSettings(): void {
       row.add(slider).growX().padLeft(8);
     }).growX().row();
     t.table((row) => {
-      row.add(mdt('mdtx.aux.minFill')).left();
+      row.add(mdt('mdtx.autoFill.minFill')).left();
       const slider = new Slider(1, 20, 1, false);
       slider.setValue(autoFillMinFill.get(), false);
       slider.moved((v) => autoFillMinFill.set(Math.trunc(v)));
@@ -395,9 +397,9 @@ function showAutoFillSettings(): void {
       row.add(slider).growX().padLeft(8);
     }).growX().row();
     // CheckPref rows
-    t.check(mdt('mdtx.aux.fillStorageBlock'), (b) => autoFillFillStorageBlock.set(b))
+    t.check(mdt('mdtx.autoFill.fillStorageBlock'), (b) => autoFillFillStorageBlock.set(b))
       .checked(autoFillFillStorageBlock.get()).growX().row();
-    t.check(mdt('mdtx.aux.fillDistribution'), (b) => autoFillFillDistribution.set(b))
+    t.check(mdt('mdtx.autoFill.fillDistribution'), (b) => autoFillFillDistribution.set(b))
       .checked(autoFillFillDistribution.get()).growX().row();
   });
 }
