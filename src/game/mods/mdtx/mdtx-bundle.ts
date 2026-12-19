@@ -180,8 +180,6 @@ const STRINGS: Record<string, MdtxEntry> = {
   'mdtx.label.showAll': ['全部显示', 'Show all'],
   // percentOrOff
   'mdtx.label.percent': ['{0}%', '{0}%'],
-  // tilesOrOff (ArcOld sliders)
-  'mdtx.label.tiles': ['{0}格', '{0} tiles'],
   // 关闭 (radarSpeedMode 0 / percentOrOff 0)
   'mdtx.label.off': ['关闭', 'Off'],
   // radarSpeedMode: 30 → 瞬间完成; else "x{v}倍搜索速度"

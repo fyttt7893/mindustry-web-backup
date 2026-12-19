@@ -3456,7 +3456,12 @@ class InputHandlerImpl {
       // arc Rect.overlaps (strict) — block.bounds(plan.x, plan.y, Tmp.r2)
       const r = blockCenterBounds(block, plan.x, plan.y, tmpBounds2);
       if (r.x < selX + selW && r.x + r.w > selX && r.y < selY + selH && r.y + r.h > selY) {
-        unit.addBuild(new BuildPlan(plan.x, plan.y, plan.rotation, block, plan.config));
+        // W25-B1: BuildPlanLike is the logic-VM's duck-typed shape — addBuild
+        // (unit.ts) only reads x/y at runtime; the structurally-deeper fields
+        // (BlockLike.buildVisibility: number vs Block's BuildVisibility) are
+        // interface noise for this call. Java L643-644 passes the very same
+        // BuildPlan object into BuilderUnit addBuild — behavior is identical.
+        unit.addBuild(new BuildPlan(plan.x, plan.y, plan.rotation, block, plan.config) as unknown as Parameters<typeof unit.addBuild>[0]);
       }
     }
 
