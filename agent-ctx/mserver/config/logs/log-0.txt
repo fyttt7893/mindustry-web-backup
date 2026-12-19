@@ -844,3 +844,5 @@ Caused by: java.lang.OutOfMemoryError: unable to create native thread: possibly 
 [12-19-2026 12:18:04] [I] Loading map...
 [12-19-2026 12:18:05] [I] Map loaded.
 [12-19-2026 12:18:05] [I] Opened a server on port 6567.
+[12-19-2026 12:23:27] [I] Game over! Reached wave 2 with 0 players online on map Ancient Caldera.
+[12-19-2026 12:23:27] [I] Selected next map to be Shattered.
