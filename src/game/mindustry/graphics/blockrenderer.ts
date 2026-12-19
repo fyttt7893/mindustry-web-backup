@@ -1264,10 +1264,17 @@ function floorDrawEdges(d: MeshRecorder, tile: Tile, floor: FBlock): void {
       if (other === null) continue;
       const ob = (floor === tile.floor || isAir(other.overlay) ? other.floor : other.overlay) as FBlock;
       if (ob === blender && dirs[i] === blender.id) {
-        // Java edge(x, y, 1 - point.x, 1 - point.y) = edges[rx][2 - ry]
-        const rx = 1 - d8x[i];
-        const ry = 1 - d8y[i];
-        const cell = edges[rx]![2 - ry]!;
+        // Java Floor.edge (Floor.java L421-423): edge(x,y,rx,ry) =
+        // edges[rx][2-ry], where arc TextureRegion.split returns [col][row]
+        // (row 0 = image top; cross-verified via Floor.java L268
+        // regions[x][h-1-y] and StaticWall.java L61). With rx = 1-dx and
+        // ry = 1-dy the Java cell is image (col 1-dx, row 1+dy); this
+        // port's grids are [row][col] (splitGridUV) → edges[1+dy][1-dx]
+        // (menubg.ts L65-71/L548-552 ground truth). The literal [rx][2-ry]
+        // transcription read the grid TRANSPOSED — horizontal neighbors
+        // fetched vertical-gradient cells and vice versa, corners mirrored
+        // → torn/misaligned coast edges (W25-B2).
+        const cell = edges[1 + d8y[i]]![1 - d8x[i]]!;
         d.rect(cell, tile.worldx(), tile.worldy());
       }
     }
@@ -1302,9 +1309,13 @@ function floorDrawNonLayer(d: MeshRecorder, tile: Tile, layer: CacheLayer): void
       const other = tile.nearby(d8x[i], d8y[i]);
       if (other === null) continue;
       if (other.floor === blender) {
-        const rx = 1 - d8x[i];
-        const ry = 1 - d8y[i];
-        const cell = edges[rx]![2 - ry]!;
+        // Same cell selection as floorDrawEdges: Java Floor.edge =
+        // edges[rx][2-ry] over arc's [col][row] split (row 0 = image top)
+        // with rx=1-dx, ry=1-dy → image (col 1-dx, row 1+dy); this port's
+        // grids are [row][col] → edges[1+dy][1-dx] (menubg.ts L65-71
+        // ground truth; the literal [rx][2-ry] form was the transpose —
+        // W25-B2).
+        const cell = edges[1 + d8y[i]]![1 - d8x[i]]!;
         d.rect(cell, tile.worldx(), tile.worldy());
       }
     }
@@ -1801,7 +1812,6 @@ export class FloorRendererImpl {
     this.quadsThisFrame = 0;
 
     // preliminary pass: process dirty chunks + collect used layers (Java)
-    const drawnLayers: CacheLayer[] = [];
     const seen = new Set<number>();
     for (let x = range.minx; x <= range.maxx; x++) {
       for (let y = range.miny; y <= range.maxy; y++) {
@@ -1814,11 +1824,24 @@ export class FloorRendererImpl {
           const mesh = cell[layer];
           if (mesh != null && !seen.has(layer) && this.chunkInView(mesh, cam)) {
             seen.add(layer);
-            drawnLayers.push(layer);
           }
         }
       }
     }
+
+    // Java FloorRenderer.drawFloor L166-171: after the preliminary pass fills
+    // drawnLayerSet, it copies the ids into drawnLayers and SORTS them — layers
+    // ALWAYS draw in CacheLayer id order (water…normal), no matter which
+    // visible chunk first contributed each layer. The old port kept
+    // chunk-discovery order: with a land-only first chunk, `normal` enqueued
+    // before `water`, so the liquid ShaderLayer FBO blit (WATER_FRAG's
+    // min(α×100,1) alpha boost) painted the drawNonLayer shore-bleed quads
+    // OVER the already-drawn land sprites → black blocks at water-land edges
+    // (W25-A4 probe1: port order = 228 shore black px, Java order = 0). Order
+    // by LAYER_DRAW_ORDER — the Java CacheLayer id sequence (tar before
+    // cryofluid); the port enum's numeric order swaps those two, so NEVER
+    // sort by enum value.
+    const drawnLayers = LAYER_DRAW_ORDER.filter(layer => seen.has(layer));
 
     // Java FloorRenderer.drawFloor L185-190: for each drawn layer (sorted by
     // id), drawLayer → layer.begin() / draw / layer.end(). ShaderLayers (the
