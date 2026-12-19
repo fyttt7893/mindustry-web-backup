@@ -10,4 +10,5 @@
 - [x] T3 各模块设置键联动：damagepopup(damagePopup/showHeal)、renderext(8 个)、mouseinfo、spawnshow、radar、minimapext、coreitems(4 个 show* + 'coreitems')、auxiliary(4 个 autoFill + vanilla forceBoost/autotarget/detach-camera)、tooltable(effects/darkness)、overlayui(overlayButton + mdtx.overlayUI.<name>)
 - [x] T4 W23-F-COVERAGE.md 已读：Settings.java→settings.ts 标 ✅ 完整；W23-F 新增 4 模块（auxiliary/controlgroups/teamsstats/unitfactory）均存在但 **index.ts activate() 未导入 → 未接线（孤儿模块）**
 - [x] T5 dialogs.ts L1339 settingsDialog（vanilla）确认：game/graphics/sound/dev 分类，**无 MindustryX 分类**（patch 0022 handover 未做）
-- [ ] 产出 W25-A6-JS-INVENTORY.md（撰写中）
+- [x] 产出 W25-A6-JS-INVENTORY.md（已完成，10 节：加载链/Settings 类/pref 全集/UI 入口链/持久化与生效/联动矩阵/W23-F 核对/vanilla 菜单/缺口结论/负面清单）
+- 状态：DONE 2025-01-30。结论摘要：设置面板代码存在（tooltable.ts showMindustryXSettings）但入口三层嵌套+quickTool 默认 enabled:false+inGameOnly；vanilla 设置菜单无 MindustryX 分类（patch 0022 handover 未做）；W23-F 四模块（auxiliary/controlgroups/teamsstats/unitfactory）未接线；2 个 IntPref 无 UI 行。
