@@ -24,7 +24,7 @@ import { readObjectBoxed, readString, writeString } from '@/game/mindustry/io/ty
 import { Content } from '@/game/mindustry/core/content';
 import { Team } from '@/game/mindustry/core/teams';
 import { Groups } from '@/game/mindustry/entities/groups';
-import { tickLogicEnv } from '@/game/mindustry/logic/env-binding';
+import { initLogicEnv, tickLogicEnv } from '@/game/mindustry/logic/env-binding';
 
 /** Java LogicBlock.compress: zlib(version byte 1 + int codeLen + code + int linkCount + links). */
 function compressLogicConfig(code: string, links: { name: string; x: number; y: number }[]): Uint8Array {
@@ -300,6 +300,20 @@ export class LogicBuild extends BehaviorBuild {
     this.linkMap = null;
     if (str === null) return;
     this.code = str;
+
+    // W25-B1: content constants (@duo/@sharded/@ammo/...) must be registered
+    // BEFORE the mlog source is parsed — LParser.var() resolves @content tokens
+    // through logicVars at ASSEMBLY time only (lparser.ts L321-323: a miss
+    // silently becomes a plain null-valued variable). Java guarantees this by
+    // initializing GlobalVars in ContentLoader.init (ContentLoader.java L107)
+    // during boot, long before any map load; the port used to defer it to the
+    // first processor tick (env-binding.ts tickLogicEnv), so the FIRST world
+    // load of a session (mapio readCompressed → updateCode here, before any
+    // tick) assembled fetch/sensor with dead @tokens — Ground Zero's
+    // duoAmmo/scatterAmmo processors never fired. initLogicEnv() is idempotent
+    // and synchronous for constants (logicids.dat is an async tail), so this
+    // mirrors the Java boot ordering without touching the tick path.
+    initLogicEnv();
 
     try {
       // create assembler to store extra variables

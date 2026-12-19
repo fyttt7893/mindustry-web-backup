@@ -11,3 +11,21 @@
 → 首次进图（会话内无先前 tick）：装配发生在常量注册之前 → fetch/sensor 空转 → duoAmmo 永不置位。与 A2 复现完全吻合。
 
 ## T2 Java 查证 — 进行中
+
+## T1b 调试深挖（/tmp/w25/b1/debug1-16）— 重要修正
+1. **根因 A 确认（主根因）**：`readCompressed()`（logicblocks.ts L618-672）装载时**立即** `updateCode`（L668）装配 mlog；`LParser.var`（lparser.ts L321-323）查不到内容常量时 @duo/@sharded 变普通变量。Java 对照：**ContentLoader.java L107 `logicVars.init()` 在游戏启动期**（content init 后）执行，早于任何地图装载 → Java 装配时必命中。JS 端只在首个处理器 tick 注册（env-binding.ts L839-840）→ 首载装配失败。✅ 与 A2 结论一致。
+2. GZ 世界处理器共 5 个（debug2 dump）：
+   - #1 (94,42)：getflag spawnWave → spawnwave natural 10
+   - #2 (95,42)：getflag allowWaves → setrule waveSending true + setrule waveTimer true
+   - #3 (96,42)：fetch build @sharded @scatter → sensor @ammo → setflag scatterAmmo
+   - #4 (94,43)：getflag mineOver → setflag mineOver false + setrule mapArea 10 0 0 256 256 + cutscene
+   - #5 (96,43)：fetch build @sharded @duo → sensor @ammo → setflag duoAmmo
+   - **波次门控 = 处理器 mlog 自己消费 flag（Java 端无 flagAdded/flagRemoved 引擎监听 — 已全文搜索证实）**
+3. **次要发现（影响验证脚本，非产品 bug）**：
+   - sector-save.ts L325-332 PlayEvent 监听在 beginRun 后把 sector save 存盘（Java Control.playNewSector 1:1）；第 2+ 次同会话加载走 tryResumeSectorSave resume 路径 → applyPendingResume 替换 state.rules → objectivesRuntime 重建 executor → **测试脚本持有的旧 executor 不再更新**（真实客户端 hud.ts L1542 每帧重新 sync，不受影响）。A2 观察到的"次载成功/失败"差异实为 resume 副作用。
+   - debug14 证明：单次加载 + 显式 env init → duoAmmo 置位 + FlagObjective #15 完成 + 6 objectives 5 ticks 内完成 ✓ objectives 语义链路完好。
+4. **objectives complete() 语义 JS↔Java 已逐条 1:1 核对**（mapobjectives.ts L787-1082 vs MapObjectives.java L359-722）✓ 无需改动。
+5. FetchStatement/FetchI 参数序 1:1（lexecutor.ts L3126-3142 vs LStatements.java L1911-1957）✓。
+
+## T3 修复方案（定稿）
+**修改 `logicblocks.ts` `updateCode()`：parse 前调 `initLogicEnv()`**（幂等）——等价 Java「常量注册先于一切装配」时序。覆盖 readCompressed/read/configuredLink/applyConfig 全部装配入口。
