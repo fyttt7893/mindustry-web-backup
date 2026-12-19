@@ -43,10 +43,19 @@
  *   - Custom quick-buttons (quickButtons.customButtons — chat/script macros)
  *     are not ported (multiplayer); the gear row shows the settings gear
  *     only, with the upstream 自定义指令 tooltip (kt L100).
- *   - The vanilla settings-menu "MindustryX" category (patch
- *     0022-HC-Settings, settings.category.settingV2) lives in
- *     mindustry/ui/dialogs.ts (another agent's file) — handover item; the
- *     in-game entry is the gear button here (upstream NewToolTable.kt L82).
+ *   - W25-B3 (Issue 3): the vanilla settings-menu "MindustryX" category
+ *     (patch 0022-HC-Settings, settings.category.settingV2) is now wired in
+ *     mindustry/ui/dialogs.ts through buildMindustryXSettingsTable() exported
+ *     below — the earlier handover note is resolved.
+ *   - W25-B3: the V2 dialog rows cover the ported subset of upstream
+ *     SettingsV2.ALL (the 16 "module ported, row missing" rows from the
+ *     A5 spec + the coreItems/autoFill/arcExtra radar module rows). Rows whose
+ *     behavior module is not yet ported (payloadPreview, transportScan,
+ *     menuFloatText, announceRtsTake, deadOverlay, invertMapClick,
+ *     renderSort, arcChoiceUiIcon, the three transparency sliders,
+ *     showOtherTeamState, logicDisplayNoBorder, minimapSize) persist their
+ *     value and light up when the module lands (A5 §5.3 second group —
+ *     recorded in the module headers); upstream default values kept.
  */
 import { Table } from '@/game/arc/scene/table';
 import { CheckBox, Slider } from '@/game/arc/scene/widgets';
@@ -72,8 +81,22 @@ import {
   unitHidePref, noBulletShowPref, blockRenderLevelPref,
   damagePopupPref, healPopupPref, spawnerShowPref, mouseInfoPref,
   unitHideExcludePlayersPref, drawBarsPref, drawBarsMendPref,
-  unitHealthBarPref, radarPref, type CheckPref,
+  unitHealthBarPref, radarPref, type CheckPref, type IntPref,
 } from './settings';
+import {
+  damagePopupPlayerOnlyPref, damagePopupMinHealthPref, payloadPreviewPref,
+  transportScanPref, menuFloatTextPref, announceRtsTakePref, deadOverlayPref,
+  invertMapClickPref, renderSortPref, arcChoiceUiIconPref,
+  hiddenItemTransparencyPref, overdriveZoneTransparencyPref,
+  mendZoneTransparencyPref, showOtherTeamStatePref, logicDisplayNoBorderPref,
+  minimapSizePref, radarModePref, radarSizePref,
+  coreItemsShowItemPref, coreItemsShowUnitPref, coreItemsShowPlanPref,
+  coreItemsShowPowerPref,
+} from './settings';
+import {
+  autoFillCooldown, autoFillMinFill, autoFillFillStorageBlock,
+  autoFillFillDistribution,
+} from './auxiliary';
 import { drawTimeControl } from './timecontrol';
 
 /** Vars.java L139: iconLarge = 8*5, iconMed = 8*4 (Scl.scl() is 1 on web). */
