@@ -51,6 +51,8 @@ import { Color } from '@/game/arc/graphics/color';
 import { Draw } from '@/game/arc/graphics/batch';
 import { Events, ResetEvent, Trigger } from '@/game/mindustry/core/events';
 import { state } from '@/game/mindustry/core/state';
+import { Vars } from '@/game/mindustry/core/vars';
+import { control } from '@/game/mindustry/input/inputhandler';
 import { Groups } from '@/game/mindustry/entities/groups';
 import { renderer } from '@/game/mindustry/graphics/renderer';
 import { Pal } from '@/game/mindustry/entities/effects';
