@@ -46,6 +46,24 @@ export class CheckPref {
   }
 }
 
+/** SettingsV2.MemoryStore subset (SettingsV2.kt L29-45): a named boolean
+ * whose value lives ONLY for the page session — never written to
+ * Core.settings, reset to the default on reload (upstream uses it for
+ * entityRender.unitHide: RenderExt.java L63
+ * `new CheckPref("entityRender.unitHide", new MemoryStore<>(false))`). */
+export class MemoryCheckPref extends CheckPref {
+  private memory: boolean;
+
+  constructor(key: string, def: boolean) {
+    super(key, def);
+    this.memory = def;
+  }
+
+  get(): boolean { return this.memory; }
+
+  set(value: boolean): void { this.memory = value; }
+}
+
 /** SettingsV2.SliderPref subset: named persisted int (UI slider not ported —
  * upstream SettingsV2.kt exposes these through a settings screen with
  * min/max/step; the port keeps the persisted int with the upstream default). */
@@ -71,8 +89,12 @@ export class IntPref {
 
 /** DamagePopup.java L42 `damagePopup.enable` (upstream default: off). */
 export const damagePopupPref = new CheckPref('mdtx.damagePopup', true);
+/** DamagePopup.java L43 `damagePopup.playerOnly` (default true). */
+export const damagePopupPlayerOnlyPref = new CheckPref('mdtx.damagePopup.playerOnly', true);
 /** DamagePopup.java L44 `damagePopup.showHeal` (upstream default: off). */
 export const healPopupPref = new CheckPref('mdtx.damagePopup.showHeal', true);
+/** DamagePopup.java L45 SliderPref `damagePopup.minHealth` 0..4000 step 50 (default 600). */
+export const damagePopupMinHealthPref = new IntPref('mdtx.damagePopup.minHealth', 600);
 
 /** RenderExt.java L68 `gameUI.spawnerWaveDisplay` (upstream default: true). */
 export const spawnerShowPref = new CheckPref('mdtx.spawnerShow', true);
