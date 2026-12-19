@@ -71,3 +71,32 @@
 - **mdtx-bundle.ts 补 37 个键**：W23-F 的 unitfactory.ts 引用了 `mdtx.factory.*`/`mdtx.contentSelect` 键但从未加入 STRINGS，mdt() 全部回落显示裸 key。现按 Java `UnitFactoryDialog.java` i() 字符串 + `bundle-mdtx.properties` L9（contentSelector）+ `UiTextBundleEn.kt` L154-427 官方英译补全（含 `[acid]血量` 等 markup 着色键）。
 - contentSelectOnce：补 `btn.setChecked(c === current)`（Java L81 addContents setChecked）。
 - 复制成功提示：`UI.showInfoFade(mdt('mdtx.factory.copied'))` → `UI.announce(mdt('mdtx.factory.copied', label.getText()), 3)`（Java L334 ui.announce(copiedSuccessfully(text), 3)）。
+
+## 心跳 4：Feature 1 完成 — TeamSelectDialog（队伍选择器）
+
+**Java 查证**：`/tmp/w25/a5/MindustryX/src/mindustryX/features/ui/TeamSelectDialog.java` L13-54（全文）：
+- L14-16 checked/lastTeam/cons 字段；L18-35 ctor：`cont.pane` 内遍历 `Team.all`（256 支队伍），
+  `team.id % 10 == 6` 时换行并加 `VarsX.bundle.teamRange(team.id)` 标签（UiTextBundle.kt L103
+  "队伍：$id~${id+9}"），每支队伍一个 `Tex.whiteui` imageUp 的 clearTogglei 按钮，
+  `.with(b -> b.getStyle().imageUpColor = team.color)`，点击记 lastTeam 并回调 cons；
+- L37-40 pickOne(cons, selectedTeam) / L42-47 pickOne(cons)（checked = t == lastTeam，点击后 hide）；
+  L49-53 select(checked, cons)。
+- 接线：UIExt.java L27/L34（单例）、AdvanceToolTable.kt L84-86（"+"按钮 → `pickOne(player::team, player.team())`）。
+
+**JS 实现**：`src/game/mods/mdtx/teamselect.ts`（新建，~110 行）
+- buildDialog() L39-59（pane + 256 按钮 + teamRange 行标签 + imageUpColor 着色）；
+  selectTeams()/pickOne()/pickOneTeam() L68-88 对应 Java L49-53/L42-47/L37-40。
+- 端口偏差记录：Tex.whiteui→Styles.whiteui；ImageButton 构造时 COPY style（安全）；单例改模块级状态。
+- bundle 补键：`mdtx.teamSelect`（队伍选择器/Team selector，UiTextBundleEn.kt L418）、
+  `mdtx.teamRange`（队伍：{0}~{1} / Team: {0}~{1}）。
+
+**接线（tooltable.ts buildAdvanceToolTable，kt L47-87）**：
+- 单位 section：铜+（填满核心）/ 铜-（清空核心）/ γ×（自杀）/ Icon.waves（单位工厂-X →
+  showUnitFactoryDialog，上一波 W23-F 移植的 unitfactory 首次接入 UI）；克隆按钮（Payload IO）不可移植，记录偏差。
+- 队伍 section：6 支 baseTeam 切换按钮（checked + label 队伍色）+ "+" → pickOneTeam(changePlayerTeam,
+  Vars.player.team)；changePlayerTeam = Java PlayerComp.team() L266-271（player.team + unit.team 同步）。
+- bundle 补 22 个 `mdtx.advance.*` 键（单机作图 cheat 区全部 i() 字符串，UiTextBundleEn.kt 官方英译）。
+- index.ts：initUnitFactory() 接入 activate()（此前 W23-F 移植的 draw hook 从未接线）。
+
+**验证**：`bunx tsc --noEmit -p tsconfig.check.json` → unitfactory 0 错误，仅剩 inputhandler.ts 1 个
+既有错误（非本任务范围）；`bun run lint` → 0 报错。
