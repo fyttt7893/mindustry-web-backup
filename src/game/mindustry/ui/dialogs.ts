@@ -80,7 +80,7 @@ import { soundctl } from '@/game/mindustry/audio/soundctl';
 import {
   testProxyConnection, currentProxyUrl, fetchCommunityServers, communityServersFetched,
   cachedCommunityGroups, classifyNetError, getUsid, joinNet, normalizeBridgeError, ServerGroup,
-  type Host, type JoinController,
+  netActive, disconnectQuietly, type Host, type JoinController,
 } from '@/game/mindustry/net/net-client';
 import { formatByteCount, kickReasonQuiet, type KickReasonName } from '@/game/mindustry/net/packet-io';
 import { pingServerInfo } from '@/game/mindustry/net/server-info';
@@ -2806,6 +2806,14 @@ class PausedDialogImpl extends BaseDialog {
   private showQuitConfirm(): void {
     const quit = (): void => {
       this.hide();
+      // Java PausedDialog.runExitSave L193-195 (v160.8): a live multiplayer
+      // client disconnects BEFORE the world reset (`boolean wasClient =
+      // net.client(); if(net.client()) netClient.disconnectQuietly();`) —
+      // quitting the session must leave net.active() false so later offline
+      // games render the pause-menu buttons (load/host/abandon) in their
+      // enabled state instead of stuck client-disabled (W24-R join→quit
+      // regression found in real-browser re-verification).
+      if (netActive()) disconnectQuietly();
       // Java runExitSave tail: logic.reset() — clears entities + world +
       // state → menu, then the menu music/HUD switch (game.ts quitToMenu:
       // hideAll + hideHUD + state.reset + playMenuMusic; its state.reset is
