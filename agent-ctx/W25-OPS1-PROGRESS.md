@@ -40,6 +40,12 @@
 - `git status --short` 空（工作树干净）✓
 - 双侧计数：HEAD=217，backup/main=217，HEAD..backup/main=0（远端 158 历史提交全部保留，本地 52+基线 1 全部上传，+1 合并提交）
 
-### S8 重启 auto-backup 循环（进行中）
+### S8 重启 auto-backup 循环 ✓
 - 已 mkdir -p /tmp/w24-ops 重建日志目录（曾被系统清空）
-- setsid nohup 启动 auto-backup-loop.sh → 待 70s 后查 /tmp/w24-ops/backup.log 确认新一轮 PUSH ok
+- setsid nohup 启动 auto-backup-loop.sh → 新循环 PID 25405
+- 70s 后确认：/tmp/w24-ops/backup.log 出现 `12-19 15:50:17 PUSH-BACKUP ok 1 file changed, 36 insertions(+), 9 deletions(-)`
+- heartbeat /tmp/w24-ops/backup.heartbeat 正常刷新（15:51）
+- fetch 复核：backup/main 新头 = 8afa19b（auto-backup 提交，位于合并提交 cc59783 之上）；unpushed = 0；工作树干净
+
+## 最终结论（15:51）
+任务完成：历史已重链（合并提交 cc59783，双父 0ae901b+70da31e，本地权威树保留）、backup 远端已同步（217/217 提交，双向 0 差异）、auto-backup 循环已恢复并完成新一轮 PUSH ok。全程仅操作 backup 远端，未触碰 origin/主仓库，未修改任何 src/ 文件。
