@@ -894,6 +894,3 @@ export function initUnitFactory(): void {
   drawHookInstalled = true;
   renderer.drawOverlays.push(drawLookingLocation);
 }
-
-// keep unused imports referenced for API parity documentation
-void Image; void Label; void TextField; void CheckBox; void Button; void content;

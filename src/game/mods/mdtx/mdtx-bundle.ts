@@ -135,6 +135,48 @@ const STRINGS: Record<string, MdtxEntry> = {
     'MindustryX | 版本号 {0} | mod启用{1}/{2} | {3}x{4}',
     'MindustryX | Version {0} | mods enabled {1}/{2} | {3}x{4}',
   ],
+  // -- ContentSelectDialog.java L26 "@contentSelector" (bundle-mdtx.properties
+  //    L9: contentSelector = 选择内容 / Select Content) -----------------------
+  'mdtx.contentSelect': ['选择内容', 'Select Content'],
+  // -- UnitFactoryDialog.java i() inline strings (UiTextBundle → UiTextBundleEn
+  //    L154-427; the W23-F port referenced mdtx.factory.* keys that were never
+  //    added — mdt() fell back to raw keys) -----------------------------------
+  'mdtx.factory.title': ['单位工厂', 'Unit Factory'],
+  'mdtx.factory.reset': ['重置', 'Reset'],
+  'mdtx.factory.spawn': ['[orange]生成！', '[orange]spawned!'],
+  'mdtx.factory.randDst': ['生成范围：', 'Spawn range:'],
+  'mdtx.factory.randDstTip': [
+    '在目标点附近的这个范围内随机生成',
+    'Randomly generated within this range near the target point',
+  ],
+  'mdtx.factory.tiles': ['格', 'tiles'],
+  'mdtx.factory.pos': ['生成位置:', 'Spawn location:'],
+  'mdtx.factory.pickCoord': ['[green]点击屏幕采集坐标', '[green]Tap the screen to capture coordinates'],
+  'mdtx.factory.backClick': ['[green]点击屏幕返回', '[green]Click the screen to return'],
+  'mdtx.factory.count': ['生成数量:', 'Generate quantity:'],
+  'mdtx.factory.flying': ['飞行模式', 'Flight mode'],
+  'mdtx.factory.flyingTip': ['[orange]生成的单位会飞起来', '[orange]spawns units that fly'],
+  'mdtx.factory.health': ['[red]血量：', '[red]HP:'],
+  'mdtx.factory.shield': ['[yellow]护盾：', '[yellow]Shield:'],
+  'mdtx.factory.rotation': ['朝向', 'Rotation:'],
+  'mdtx.factory.items': ['携带物品:', 'Carried item:'],
+  'mdtx.factory.team': ['生成队伍:', 'Spawn Team:'],
+  'mdtx.factory.teamId': ['队伍ID:', 'Team ID:'],
+  'mdtx.factory.vanilla': ['原版', 'Vanilla'],
+  'mdtx.factory.statusPermanent': ['<永久状态>', '<Permanent Status>'],
+  'mdtx.factory.statusReactive': ['<瞬间状态>', '<Temporary State>'],
+  'mdtx.factory.seconds': ['秒', 'sec'],
+  // VarsX.bundle.copiedSuccessfully(text) — UiTextBundle.kt L104 / En.kt L77
+  'mdtx.factory.copied': ['复制成功:{0}', 'Copied successfully:{0}'],
+  // the effect-info stat rows — Java L458-481 / L593-621 markup strings
+  'mdtx.factory.stat.health': ['[red]伤害', '[red]Damage'],
+  'mdtx.factory.stat.hp': ['[acid]血量', '[acid]HP'],
+  'mdtx.factory.stat.damage': ['[red]伤害', '[red]Damage'],
+  'mdtx.factory.stat.speed': ['[cyan]移速', '[cyan]Movement speed'],
+  'mdtx.factory.stat.reload': ['[violet]攻速', '[violet]Attack speed'],
+  'mdtx.factory.stat.build': ['[accent]建速', '[accent]Build Speed'],
+  'mdtx.factory.stat.drag': ['[purple]阻力', '[purple]Resistance'],
+  'mdtx.factory.stat.armor': ['[teal]装甲', '[teal]Armor'],
   // -- generic ----------------------------------------------------------------
   'mdtx.activated': ['[accent]MindustryX[] 客户端增强已启用', '[accent]MindustryX[] client enhancements enabled'],
 };
