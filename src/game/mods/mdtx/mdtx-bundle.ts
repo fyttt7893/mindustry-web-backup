@@ -177,6 +177,35 @@ const STRINGS: Record<string, MdtxEntry> = {
   'mdtx.factory.stat.build': ['[accent]建速', '[accent]Build Speed'],
   'mdtx.factory.stat.drag': ['[purple]阻力', '[purple]Resistance'],
   'mdtx.factory.stat.armor': ['[teal]装甲', '[teal]Armor'],
+  // -- TeamSelectDialog.java (队伍选择器 + VarsX.bundle.teamRange) ----------
+  //    UiTextBundleEn.kt L418 "队伍选择器" / UiTextBundle.kt L103 teamRange
+  'mdtx.teamSelect': ['队伍选择器', 'Team selector'],
+  'mdtx.teamRange': ['队伍：{0}~{1}', 'Team: {0}~{1}'],
+  // -- AdvanceToolTable.kt L47-133 the 单位/队伍/建筑/规则 section strings ---
+  'mdtx.advance.unit': ['单位：', 'Unit:'],
+  'mdtx.advance.fillCore': ['填满核心的所有资源', 'Fill the core with all resources'],
+  'mdtx.advance.clearCore': ['清空核心的所有资源', 'Clear all resources in the core'],
+  'mdtx.advance.clone': ['克隆', 'Clone'],
+  'mdtx.advance.suicide': ['自杀', 'Suicide'],
+  'mdtx.advance.unitFactoryX': ['单位工厂-X', 'Unit Factory-X'],
+  'mdtx.advance.cannotClone': [
+    '当前单位不能克隆：会生成非法单位并导致崩溃',
+    'Cannot clone the current unit: this would create an invalid unit and crash the game.',
+  ],
+  'mdtx.advance.team': ['队伍：', 'Team:'],
+  'mdtx.advance.moreTeams': ['更多队伍选择', 'More team options'],
+  'mdtx.advance.block': ['建筑：', 'Building:'],
+  'mdtx.advance.godMode': ['创世神', 'World Creator'],
+  'mdtx.advance.unlockAll': ['解禁', 'Unlock all'],
+  'mdtx.advance.unlockAllTip': ['显示并允许建造所有物品', 'Show and allow building all items'],
+  'mdtx.advance.terrainSchematic': ['地形蓝图', 'Terrain Schematic'],
+  'mdtx.advance.instantBuild': ['瞬间完成', 'Instant build'],
+  'mdtx.advance.cannotBuild': ['[red]当前单位不可建筑', '[red]Current unit cannot build'],
+  'mdtx.advance.rules': ['规则：', 'Rules:'],
+  'mdtx.advance.infiniteAmmo': ['无限火力', 'Infinite ammo'],
+  'mdtx.advance.infiniteAmmoTip': ['开关自己队的无限火力', 'Toggle infinite ammo for your own team'],
+  'mdtx.advance.editor': ['编辑器', 'Editor'],
+  'mdtx.advance.sandbox': ['沙盒', 'Sandbox'],
   // -- generic ----------------------------------------------------------------
   'mdtx.activated': ['[accent]MindustryX[] 客户端增强已启用', '[accent]MindustryX[] client enhancements enabled'],
 };
