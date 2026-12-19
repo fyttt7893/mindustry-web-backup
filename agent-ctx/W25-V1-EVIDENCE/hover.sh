@@ -1,0 +1,2 @@
+# query hovered sector preset name at current mouse pos
+hoversec() { $AB eval "(() => { const walk=(el)=>{if(el.constructor && el.constructor.name==='PlanetDialogImpl') return el; for(const c of (el.children||[])) { const r = walk(c); if (r) return r; } return null; }; const d = walk(__game.scene.root); if (!d) return 'no-dialog'; const h = d.hoverSector; return h ? (h.preset ? h.preset.name : 'sector-' + h.id) : 'none'; })()" 2>/dev/null | tail -1 | tr -d '"'; }
