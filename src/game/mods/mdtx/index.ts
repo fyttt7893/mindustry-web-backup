@@ -34,6 +34,11 @@
  *   shiftreplace.ts patch 0062            — shift-drag conveyor replacement
  *   overlayui.ts    OverlayUI.kt          — the window manager (entry UI)
  *   tooltable.ts    NewToolTable.kt + SettingsV2.kt + AdvanceToolTable.kt
+ *   teamselect.ts   TeamSelectDialog.java — the 256-team picker (队伍选择器)
+ *   unitfactory.ts  UnitFactoryDialog.java + ContentSelectDialog.java — the
+ *                   单位工厂 cheat/unit-spawner dialog
+ *   (W23-F modules auxiliary.ts / controlgroups.ts / teamsstats.ts are
+ *   registered through the quickTool table — see tooltable.ts.)
  *
  * The UI entry is the MindustryX OverlayUI (UIExtKt.init): a left-edge gear
  * button (or the Z key) opens the window manager; the feature panels are
@@ -56,6 +61,7 @@ import { initOverlayUI, registerWindow } from './overlayui';
 import { buildNewToolTable, buildAdvanceToolTable } from './tooltable';
 import { buildWaveInfoPanel } from './waveinfo';
 import { buildCoreItemsPanel, coreItemsWindowSettings } from './coreitems';
+import { initUnitFactory } from './unitfactory';
 
 let activated = false;
 
@@ -78,6 +84,10 @@ export function activate(): void {
   initMinimapExt();
   initShiftReplace();
   initCoreItems();
+  // W25-A7: the UnitFactoryDialog draw hook (setup() L91-112 — the spawn
+  // marker + cursor-tile label while picking a position); the dialog itself
+  // is reachable from the mappingTool's 单位 section (tooltable.ts)
+  initUnitFactory();
 
   // UIExtKt.init L23-65: OverlayUI.init() first, then window registration.
   // `val inGameOnly = Prov { Vars.state.isGame }`

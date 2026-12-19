@@ -27,9 +27,13 @@
  *     (accent title + 3px underline) with CheckPref checkboxes, reset
  *     buttons (L152-155) and the ChoosePref slider row (L262-289).
  *   - `src/mindustryX/features/ui/toolTable/AdvanceToolTable.kt` L34-133 —
- *     the mappingTool window: warning line + 单位/队伍/建筑/规则 cheat
- *     sections (not ported — W20 decision) + the 沙漏 (hourglass) row
- *     holding TimeControl.draw (L131-132).
+ *     the mappingTool window: warning line + the 单位 section (L47-73 —
+ *     fill/clear core, suicide + 单位工厂-X entry; the Payload-IO 克隆
+ *     button is not portable, no unit payloads in this port) + the 队伍
+ *     section (L75-87 — base-team toggles + the "+" TeamSelectDialog button,
+ *     teamselect.ts) + the 沙漏 row holding TimeControl.draw (L131-132);
+ *     the 建筑/规则 cheat sections (LogicExt/VarsX/CustomRulesDialog
+ *     dependencies) are still not ported — W20 decision.
  *
  * Deviations (documented):
  *   - The vanilla "minimap" toggle button (`${Iconc.map}`, kt L56) is not
@@ -49,7 +53,9 @@ import { CheckBox, Slider } from '@/game/arc/scene/widgets';
 import { Dialog } from '@/game/arc/scene/dialog';
 import { Core } from '@/game/core';
 import { Color } from '@/game/arc/graphics/color';
-import { appSettings } from '@/game/mindustry/core/vars';
+import { Vars, appSettings } from '@/game/mindustry/core/vars';
+import { Team } from '@/game/mindustry/core/teams';
+import { content, ContentType } from '@/game/mindustry/core/content';
 import { renderer } from '@/game/mindustry/graphics/renderer';
 import * as blockrenderer from '@/game/mindustry/graphics/blockrenderer';
 import { Styles, Pal } from '@/game/mindustry/ui/styles';
@@ -57,6 +63,11 @@ import { Icon, getUnicodeStr } from '@/game/mindustry/ui/icons';
 import { UI } from '@/game/mindustry/ui/ui';
 import { mdt } from './mdtx-bundle';
 import { GridTable, overlayButtonPref } from './overlayui';
+import { showUnitFactoryDialog } from './unitfactory';
+import { pickOneTeam } from './teamselect';
+import type { Unit } from '@/game/mindustry/entities/unit';
+import type { Item } from '@/game/mindustry/type/types';
+import type { ItemModule } from '@/game/mindustry/type/types';
 import {
   unitHidePref, noBulletShowPref, blockRenderLevelPref,
   damagePopupPref, healPopupPref, spawnerShowPref, mouseInfoPref,
@@ -311,15 +322,78 @@ export function buildNewToolTable(): Table {
 // ---------------------------------------------------------------------------
 
 /**
- * The mappingTool window content: the upstream warning line + the 沙漏
- * (hourglass) row with TimeControl.draw. The 单位/队伍/建筑/规则 cheat
- * sections are not ported (W20 decision — single-player map-making cheats
- * out of scope for this port).
+ * Java PlayerComp.team(next) (L266-271): team = next; if(unit != null)
+ * unit.team(next). The port's Player/Unit expose plain `team` fields.
+ */
+function changePlayerTeam(team: Team): void {
+  if (Vars.player.team === team) return;
+  Vars.player.team = team;
+  const unit = Vars.player.unit as Unit | null;
+  if (unit != null) unit.team = team;
+}
+
+/**
+ * The mappingTool window content: the upstream warning line; the 单位
+ * section (kt L47-73 — fill/clear core, suicide + the 单位工厂-X entry);
+ * the 队伍 section (kt L75-87 — the 6 base-team toggles + the "+"
+ * TeamSelectDialog button); the 沙漏 row (kt L131-132). The 建筑/规则
+ * cheat sections stay unported (W20 decision — LogicExt/VarsX/
+ * CustomRulesDialog dependencies).
  */
 export function buildAdvanceToolTable(): Table {
   const root = new Table(Styles.black6);
   // kt L45 — the yellow warning line
   root.add(mdt('mdtx.mapping.warning')).color(Color.yellow).colspan(2).row();
+
+  // kt L47-73 — the 单位 section (the Payload-IO 克隆 button is not
+  // portable: this port has no unit payloads — documented deviation)
+  root.add(mdt('mdtx.advance.unit'));
+  const unitTable = root.table().growX().get();
+  unitTable.defaults().size(iconMed).pad(4);
+  // kt L50-53 — Items.copper.emoji() + "+": fill every core item
+  unitTable.button(getUnicodeStr('copper') + '+', Styles.cleart, () => {
+    const core = Vars.player.team.core() as { items: ItemModule | null; storageCapacity: number } | null;
+    if (core == null || core.items == null) return;
+    for (const item of content.byType(ContentType.item) as Item[]) {
+      core.items.set(item, core.storageCapacity);
+    }
+  }).tooltip(mdt('mdtx.advance.fillCore'));
+  // kt L54-57 — copper "[red]-": clear the core
+  unitTable.button(getUnicodeStr('copper') + '[red]-', Styles.cleart, () => {
+    const core = Vars.player.team.core() as { items: ItemModule | null } | null;
+    if (core == null || core.items == null) return;
+    core.items.clear();
+  }).tooltip(mdt('mdtx.advance.clearCore'));
+  // kt L71 — gamma "[red]×": suicide (player.unit().kill())
+  unitTable.button(getUnicodeStr('gamma') + '[red]\u00D7', Styles.cleart, () => {
+    const unit = Vars.player.unit as Unit | null;
+    if (unit != null && !unit.dead) unit.kill();
+  }).tooltip(mdt('mdtx.advance.suicide'));
+  // kt L72 — Icon.waves: the 单位工厂-X (UnitFactoryDialog)
+  unitTable.button(Icon.waves, Styles.clearNonei, () => showUnitFactoryDialog())
+    .tooltip(mdt('mdtx.advance.unitFactoryX'));
+  root.row();
+
+  // kt L75-87 — the 队伍 section: 6 base-team toggles + the "+" picker
+  root.add(mdt('mdtx.advance.team'));
+  const teamTable = root.table().growX().get();
+  teamTable.defaults().size(iconMed).maxWidth(120).pad(4).padRight(8);
+  for (const team of Team.baseTeams) {
+    if (team == null) continue;
+    // kt L79-82: button(team.localized(), flatToggleMenut) { player.team(team) }
+    //   .checked { player.team() === team }; label setWrap(false) + team color
+    const btn = teamTable.button(team.localized(), Styles.flatToggleMenut, () => changePlayerTeam(team))
+      .checked(() => Vars.player.team === team).get();
+    btn.getLabel().setWrap(false);
+    btn.getLabel().setColor(team.color);
+  }
+  // kt L84-86 — "+": TeamSelectDialog.pickOne(player::team, player.team()),
+  //   checked while the current team is NOT one of the 6 base teams
+  teamTable.button('+', Styles.flatToggleMenut, () => pickOneTeam(changePlayerTeam, Vars.player.team))
+    .checked(() => !Team.baseTeams.some((t) => t === Vars.player.team))
+    .tooltip(mdt('mdtx.advance.moreTeams'));
+  root.row();
+
   // kt L131-132 — 沙漏： + table(TimeControl::draw)
   root.add(mdt('mdtx.mapping.hourglass'));
   root.table((t) => drawTimeControl(t));
