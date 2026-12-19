@@ -1,3 +1,4 @@
 W25-A2 heartbeat: 2026-12-19 14:41:31 任务启动，开始JS现状盘点
 W25-A2 heartbeat: 2026-12-19 14:41:40 已定位关键文件 mapobjectives.ts / logic.ts / state.ts，开始读取
 W25-A2 heartbeat: 2026-12-19 14:42:44 已确认 mapobjectives/logic 端口存在；gz.supplyturret=给炮塔供弹 来自bundle。下一步解包 groundZero.msav 检查 objectives 原始JSON
+W25-A2 heartbeat: 2026-12-19 14:46:03 已读完 objectives/rules/planets 数据面；GZ objectives 17个已从 msav dump 提取，开始追 preset→rules 应用链与 mapio 装载链
