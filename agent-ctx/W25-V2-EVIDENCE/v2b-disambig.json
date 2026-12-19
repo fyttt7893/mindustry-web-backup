@@ -1,0 +1,410 @@
+{
+ "java-water-edge-1.png": {
+  "chosen": {
+   "hit": 1.0,
+   "cam": [
+    111.0,
+    188.0
+   ],
+   "ppt": 50.0,
+   "meandiff": 22.7,
+   "off": [
+    -1.125,
+    -1.5
+   ],
+   "shot": "cand-water-edge-1-5.png"
+  },
+  "all": [
+   {
+    "hit": 1.0,
+    "cam": [
+     111.0,
+     203.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 37.01,
+    "off": [
+     1.5,
+     0.125
+    ],
+    "shot": "cand-water-edge-1-0.png"
+   },
+   {
+    "hit": 1.0,
+    "cam": [
+     111.0,
+     200.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 35.98,
+    "off": [
+     -1.5,
+     -1.5
+    ],
+    "shot": "cand-water-edge-1-1.png"
+   },
+   {
+    "hit": 1.0,
+    "cam": [
+     111.0,
+     197.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 31.66,
+    "off": [
+     -1.5,
+     -1.5
+    ],
+    "shot": "cand-water-edge-1-2.png"
+   },
+   {
+    "hit": 1.0,
+    "cam": [
+     111.0,
+     194.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 26.63,
+    "off": [
+     -1.5,
+     -1.5
+    ],
+    "shot": "cand-water-edge-1-3.png"
+   },
+   {
+    "hit": 1.0,
+    "cam": [
+     111.0,
+     191.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 22.94,
+    "off": [
+     -1.5,
+     -1.5
+    ],
+    "shot": "cand-water-edge-1-4.png"
+   },
+   {
+    "hit": 1.0,
+    "cam": [
+     111.0,
+     188.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 22.7,
+    "off": [
+     -1.125,
+     -1.5
+    ],
+    "shot": "cand-water-edge-1-5.png"
+   }
+  ]
+ },
+ "java-water-edge-2.png": {
+  "chosen": {
+   "hit": 0.674,
+   "cam": [
+    155.0,
+    185.0
+   ],
+   "ppt": 50.0,
+   "meandiff": 17.3,
+   "off": [
+    -0.625,
+    -1.5
+   ],
+   "shot": "cand-water-edge-2-2.png"
+  },
+  "all": [
+   {
+    "hit": 0.717,
+    "cam": [
+     153.5,
+     189.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 19.39,
+    "off": [
+     -0.125,
+     -1.5
+    ],
+    "shot": "cand-water-edge-2-0.png"
+   },
+   {
+    "hit": 0.711,
+    "cam": [
+     156.0,
+     187.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 18.85,
+    "off": [
+     -0.625,
+     -1.5
+    ],
+    "shot": "cand-water-edge-2-1.png"
+   },
+   {
+    "hit": 0.674,
+    "cam": [
+     155.0,
+     185.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 17.3,
+    "off": [
+     -0.625,
+     -1.5
+    ],
+    "shot": "cand-water-edge-2-2.png"
+   },
+   {
+    "hit": 0.673,
+    "cam": [
+     150.5,
+     189.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 21.09,
+    "off": [
+     1.5,
+     -1.375
+    ],
+    "shot": "cand-water-edge-2-3.png"
+   },
+   {
+    "hit": 0.664,
+    "cam": [
+     145.0,
+     188.5
+    ],
+    "ppt": 50.0,
+    "meandiff": 27.35,
+    "off": [
+     -1.5,
+     -0.75
+    ],
+    "shot": "cand-water-edge-2-4.png"
+   },
+   {
+    "hit": 0.66,
+    "cam": [
+     155.5,
+     190.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 21.33,
+    "off": [
+     -1.125,
+     -1.5
+    ],
+    "shot": "cand-water-edge-2-5.png"
+   }
+  ]
+ },
+ "java-water-edge-3.png": {
+  "chosen": {
+   "hit": 0.978,
+   "cam": [
+    165.5,
+    40.5
+   ],
+   "ppt": 44.0,
+   "meandiff": 31.19,
+   "off": [
+    1.5,
+    -1.5
+   ],
+   "shot": "cand-water-edge-3-4.png"
+  },
+  "all": [
+   {
+    "hit": 0.998,
+    "cam": [
+     157.0,
+     40.5
+    ],
+    "ppt": 50.0,
+    "meandiff": 43.91,
+    "off": [
+     1.5,
+     -1.5
+    ],
+    "shot": "cand-water-edge-3-0.png"
+   },
+   {
+    "hit": 0.997,
+    "cam": [
+     157.0,
+     37.5
+    ],
+    "ppt": 50.0,
+    "meandiff": 39.88,
+    "off": [
+     1.5,
+     -1.5
+    ],
+    "shot": "cand-water-edge-3-1.png"
+   },
+   {
+    "hit": 0.994,
+    "cam": [
+     162.5,
+     40.5
+    ],
+    "ppt": 50.0,
+    "meandiff": 34.94,
+    "off": [
+     1.5,
+     -1.5
+    ],
+    "shot": "cand-water-edge-3-2.png"
+   },
+   {
+    "hit": 0.994,
+    "cam": [
+     160.0,
+     40.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 39.29,
+    "off": [
+     1.5,
+     -1.375
+    ],
+    "shot": "cand-water-edge-3-3.png"
+   },
+   {
+    "hit": 0.978,
+    "cam": [
+     165.5,
+     40.5
+    ],
+    "ppt": 44.0,
+    "meandiff": 31.19,
+    "off": [
+     1.5,
+     -1.5
+    ],
+    "shot": "cand-water-edge-3-4.png"
+   },
+   {
+    "hit": 0.975,
+    "cam": [
+     161.5,
+     38.5
+    ],
+    "ppt": 48.0,
+    "meandiff": 33.11,
+    "off": [
+     1.5,
+     -1.5
+    ],
+    "shot": "cand-water-edge-3-5.png"
+   }
+  ]
+ },
+ "java-deep-shallow.png": {
+  "chosen": {
+   "hit": 1.0,
+   "cam": [
+    119.0,
+    200.0
+   ],
+   "ppt": 50.0,
+   "meandiff": 18.77,
+   "off": [
+    1.25,
+    -1.25
+   ],
+   "shot": "cand-deep-shallow-0.png"
+  },
+  "all": [
+   {
+    "hit": 1.0,
+    "cam": [
+     119.0,
+     200.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 18.77,
+    "off": [
+     1.25,
+     -1.25
+    ],
+    "shot": "cand-deep-shallow-0.png"
+   },
+   {
+    "hit": 1.0,
+    "cam": [
+     117.0,
+     202.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 22.61,
+    "off": [
+     1.125,
+     -1.125
+    ],
+    "shot": "cand-deep-shallow-1.png"
+   },
+   {
+    "hit": 1.0,
+    "cam": [
+     116.5,
+     199.5
+    ],
+    "ppt": 50.0,
+    "meandiff": 20.1,
+    "off": [
+     -0.375,
+     -1.5
+    ],
+    "shot": "cand-deep-shallow-2.png"
+   },
+   {
+    "hit": 1.0,
+    "cam": [
+     115.0,
+     203.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 24.25,
+    "off": [
+     1.25,
+     -1.125
+    ],
+    "shot": "cand-deep-shallow-3.png"
+   },
+   {
+    "hit": 1.0,
+    "cam": [
+     114.5,
+     200.5
+    ],
+    "ppt": 50.0,
+    "meandiff": 20.53,
+    "off": [
+     -0.25,
+     -0.75
+    ],
+    "shot": "cand-deep-shallow-4.png"
+   },
+   {
+    "hit": 1.0,
+    "cam": [
+     113.0,
+     202.0
+    ],
+    "ppt": 50.0,
+    "meandiff": 21.23,
+    "off": [
+     -1.5,
+     -1.375
+    ],
+    "shot": "cand-deep-shallow-5.png"
+   }
+  ]
+ }
+}

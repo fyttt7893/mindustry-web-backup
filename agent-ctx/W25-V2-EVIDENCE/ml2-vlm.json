@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "This IS the Custom Game map selection screen. Visible map cards:\n\n- **Ancient Caldera** — (417, 307)\n- **Archipelago** — (639, 307)\n- **Debris Field** — (857, 307)\n- **Domain** — (417, 565)\n- **Fork** — (639, 565)\n- **Fortress** — (857, 565)\n\n**Ancient Caldera** is here — top-left card, thumbnail center at **(417, 307)**.\n\n**Back button:** (639, 711)",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797710247,
+  "id": "20261220035724949688fdaa664d81",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "20261220035724949688fdaa664d81",
+  "usage": {
+    "completion_tokens": 140,
+    "completion_tokens_details": {
+      "reasoning_tokens": 1
+    },
+    "prompt_tokens": 1411,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1551
+  }
+}

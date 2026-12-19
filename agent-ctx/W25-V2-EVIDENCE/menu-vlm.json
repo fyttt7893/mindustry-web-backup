@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "This **is** the Mindustry main menu (build 160.8). Visible buttons:\n\n- Play: 412,226\n- Database: 415,295\n- Editor: 414,365\n- Mods: 416,435\n- Settings: 415,506\n- Quit: 416,575\n- Discord icon (bottom-right): 1053,731\n\nNote: There are no 'Campaign'/'Load Game' buttons visible — those appear only after clicking Play (they're inside the Play submenu), so they are not present on this screen.",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797710124,
+  "id": "202612200355220c749158865042ce",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "202612200355220c749158865042ce",
+  "usage": {
+    "completion_tokens": 132,
+    "completion_tokens_details": {
+      "reasoning_tokens": 1
+    },
+    "prompt_tokens": 1438,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1570
+  }
+}

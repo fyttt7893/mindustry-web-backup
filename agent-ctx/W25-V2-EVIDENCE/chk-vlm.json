@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "This is a **Game Over dialog**, not normal gameplay.\n\n- **Screen dimmed:** Yes — the background is darkened/dimmed around the central dialog panel.\n- **Dialog contents:** \"Game Over\" title with \"New highscore!\" in orange, plus stats rows: Waves Defeated (2), Units Created (0), Enemies Destroyed (0), Buildings Built (0), Buildings Destroyed (1), Buildings Deconstructed (0), and Time Played (00:05:33).\n- **Menu buttons:** Only one button — **\"Menu\"** — at the bottom. No Resume/Save/Quit buttons.\n- **Water:** Not clearly visible; the dimmed background shows faint dark terrain, but no identifiable water tiles.",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797710616,
+  "id": "20261220040333fbb822d3724e413c",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "20261220040333fbb822d3724e413c",
+  "usage": {
+    "completion_tokens": 153,
+    "completion_tokens_details": {
+      "reasoning_tokens": 1
+    },
+    "prompt_tokens": 1398,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1551
+  }
+}

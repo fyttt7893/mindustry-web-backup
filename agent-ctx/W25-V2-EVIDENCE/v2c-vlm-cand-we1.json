@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "1) No black hard edge, black wedges, or dark vertical stripe banding along the shoreline. The transition band is dark but it's a brownish/gray rocky texture, not black.\n\n2) The shoreline has blocky, stepped tile edges (typical Mindustry tile stair-stepping), with a jagged dark dithered/rocky transition band. There is no distinct lighter rim or froth band on the water side — the water just meets the dark transition tiles directly, with only faint lighter wave streaks within the water itself.\n\n3) Yes, mildly — the land has a darker textured transition strip where it meets the water, but it reads as a distinct darker tile band (dark rocky/sandy edge tiles) rather than a smooth gradient darkening of the land color.\n\n4) No rendering artifacts like black squares or missing tiles in the world view. Dark areas in the minimap (top right) are just unexplored fog, which is normal.",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797715952,
+  "id": "202612200532287a662f6ae5d848b3",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "202612200532287a662f6ae5d848b3",
+  "usage": {
+    "completion_tokens": 200,
+    "completion_tokens_details": {
+      "reasoning_tokens": 1
+    },
+    "prompt_tokens": 1125,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1325
+  }
+}

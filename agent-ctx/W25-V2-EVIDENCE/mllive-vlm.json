@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "1) Ancient Caldera thumbnail center: ~(203, 250)\n2) No card highlighted — all thumbnails dimmed behind the Survival/Gamemode overlay; Survival button is selected, not a map card.\n3) Yes — \"Play\" button visible at bottom (~740, 558), alongside \"Back\".",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797713150,
+  "id": "202612200445480ba5284a8106470f",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "202612200445480ba5284a8106470f",
+  "usage": {
+    "completion_tokens": 67,
+    "completion_tokens_details": {
+      "reasoning_tokens": 1
+    },
+    "prompt_tokens": 1049,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1116
+  }
+}

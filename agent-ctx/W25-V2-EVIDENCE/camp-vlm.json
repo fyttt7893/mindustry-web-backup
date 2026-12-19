@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "**Answers:**\n\n1) **Neither selected / both shown** — this is the \"Select Starting Campaign\" screen showing both Serpulo and Erekir side by side; no planet has been confirmed yet.\n\n2) Visible UI elements:\n- Title \"Select Starting Campaign\": 640,63\n- Planet card — Serpulo: 480,360\n- Planet card — Erekir: 800,360\n- \"Serpulo\" label (tab/card title): 480,218\n- \"Erekir\" label (tab/card title): 801,217\n- \"OK\" button (confirm/launch): 640,711\n- \"Back\" button: 294,718\n- \"Tech Tree\" button: 985,718\n- \"Difficulty\" button (grayed out): 297,173\n- Top-left planet switcher (Serpulo entry): 299,117\n- Hint text \"Select a planet to start on...\": 640,542\n\n3) **No sector map/grid is visible** — this is the initial campaign-planet chooser, not the sector selection screen. **No sector is selected** (none can be at this stage).",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797710150,
+  "id": "20261220035545a569b1228f0b47c0",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "20261220035545a569b1228f0b47c0",
+  "usage": {
+    "completion_tokens": 261,
+    "completion_tokens_details": {
+      "reasoning_tokens": 1
+    },
+    "prompt_tokens": 1446,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1707
+  }
+}

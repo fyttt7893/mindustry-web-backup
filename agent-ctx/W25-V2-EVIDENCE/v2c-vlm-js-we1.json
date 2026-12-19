@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "1) No black hard edge, black wedge, or dark vertical banding. The dark band along the shore is the dark \"darksand/dune\" terrain tile itself, not a black artifact.\n\n2) The shoreline has blocky, tile-stepped edges (staircase pattern), with a jagged lighter blue foam/froth band on the water side of the boundary.\n\n3) Yes, slightly — the land transitions to a darker sand/dirt tile right at the shore, so it appears darker near the coast (but it's a distinct tile, not a smooth gradient).\n\n4) No rendering artifacts (no black squares or missing tiles) in the world view; dark areas in the minimap/fog corners are normal.",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797715948,
+  "id": "20261220053225ef754c89c2464aad",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "20261220053225ef754c89c2464aad",
+  "usage": {
+    "completion_tokens": 151,
+    "completion_tokens_details": {
+      "reasoning_tokens": 150
+    },
+    "prompt_tokens": 1125,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1276
+  }
+}

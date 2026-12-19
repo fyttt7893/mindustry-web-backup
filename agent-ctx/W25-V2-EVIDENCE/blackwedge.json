@@ -1,0 +1,82 @@
+[
+ {
+  "file": "java-water-edge-1.png",
+  "water_px_roi": 75027,
+  "land_band_px": 18805,
+  "land_nearblack": 2087,
+  "land_nearwhite": 0,
+  "water_band_px": 0,
+  "water_nearblack": 0,
+  "land_nb_ratio": 11.1
+ },
+ {
+  "file": "js-water-edge-1.png",
+  "water_px_roi": 84890,
+  "land_band_px": 27361,
+  "land_nearblack": 268,
+  "land_nearwhite": 0,
+  "water_band_px": 0,
+  "water_nearblack": 0,
+  "land_nb_ratio": 0.98
+ },
+ {
+  "file": "java-water-edge-2.png",
+  "water_px_roi": 149991,
+  "land_band_px": 23036,
+  "land_nearblack": 2506,
+  "land_nearwhite": 126,
+  "water_band_px": 0,
+  "water_nearblack": 0,
+  "land_nb_ratio": 10.88
+ },
+ {
+  "file": "js-water-edge-2.png",
+  "water_px_roi": 95760,
+  "land_band_px": 15653,
+  "land_nearblack": 150,
+  "land_nearwhite": 0,
+  "water_band_px": 0,
+  "water_nearblack": 0,
+  "land_nb_ratio": 0.96
+ },
+ {
+  "file": "java-water-edge-3.png",
+  "water_px_roi": 45047,
+  "land_band_px": 29259,
+  "land_nearblack": 4163,
+  "land_nearwhite": 110,
+  "water_band_px": 0,
+  "water_nearblack": 0,
+  "land_nb_ratio": 14.23
+ },
+ {
+  "file": "js-water-edge-3.png",
+  "water_px_roi": 30615,
+  "land_band_px": 7987,
+  "land_nearblack": 42,
+  "land_nearwhite": 0,
+  "water_band_px": 0,
+  "water_nearblack": 0,
+  "land_nb_ratio": 0.53
+ },
+ {
+  "file": "java-deep-shallow.png",
+  "water_px_roi": 246383,
+  "land_band_px": 16924,
+  "land_nearblack": 0,
+  "land_nearwhite": 136,
+  "water_band_px": 0,
+  "water_nearblack": 0,
+  "land_nb_ratio": 0.0
+ },
+ {
+  "file": "js-deep-shallow.png",
+  "water_px_roi": 229955,
+  "land_band_px": 11169,
+  "land_nearblack": 142,
+  "land_nearwhite": 0,
+  "water_band_px": 0,
+  "water_nearblack": 0,
+  "land_nb_ratio": 1.27
+ }
+]

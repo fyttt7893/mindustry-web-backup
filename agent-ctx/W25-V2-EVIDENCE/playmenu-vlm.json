@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "This is the Mindustry main menu (Play button expanded), not the Play submenu itself. Visible buttons:\n\nCampaign: 640,225\nJoin Game: 640,295\nCustom Game: 640,365\nLoad Game: 640,435\nPlay: 410,225\nDatabase: 410,295\nEditor: 410,365\nMods: 410,435\nSettings: 410,505\nQuit: 410,575",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797710135,
+  "id": "202612200355330b3b46f15b3d4760",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "202612200355330b3b46f15b3d4760",
+  "usage": {
+    "completion_tokens": 111,
+    "completion_tokens_details": {
+      "reasoning_tokens": 1
+    },
+    "prompt_tokens": 1399,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1510
+  }
+}

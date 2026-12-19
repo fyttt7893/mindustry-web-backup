@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "Yes, confirmed on all three points:\n\n**1) Map name:** Yes — the title \"Ancient Caldera\" appears in gold at the top of the dialog (y≈106), confirming this is the info screen for Ancient Caldera.\n\n**2) Gamemode buttons:**\n| Button | Approx. coords (center) |\n|---|---|\n| Survival | (538, 193) |\n| Sandbox | (686, 193) |\n| Attack | (538, 246) |\n| PvP | (679, 246) |\n\n**Survival is currently selected** — it has a gold/orange highlighted border and white text, while the others are unhighlighted with gray text.\n\n**3) Action buttons:**\n- **Play button:** (757, 669), spanning roughly x 640–855, y 640–698\n- **Customize Rules:** (639, 316), spanning roughly x 525–755, y 295–337\n\nAlso visible for reference: Back button at (538, 669) and a \"?\" help button at (800, 219).",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797710672,
+  "id": "202612200404283197cbfe61044135",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "202612200404283197cbfe61044135",
+  "usage": {
+    "completion_tokens": 252,
+    "completion_tokens_details": {
+      "reasoning_tokens": 1
+    },
+    "prompt_tokens": 1413,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1665
+  }
+}

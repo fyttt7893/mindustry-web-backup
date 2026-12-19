@@ -1,0 +1,26 @@
+{
+ "java-water-edge-1.png": {
+  "iou": 0.977,
+  "pxtile": 47.62,
+  "cam_cx": 177.72,
+  "cam_cy": 65.62
+ },
+ "java-water-edge-2.png": {
+  "iou": 0.981,
+  "pxtile": 49.12,
+  "cam_cx": 119.51,
+  "cam_cy": 214.48
+ },
+ "java-water-edge-3.png": {
+  "iou": 1.0,
+  "pxtile": 48.75,
+  "cam_cx": 157.56,
+  "cam_cy": 194.51
+ },
+ "java-deep-shallow.png": {
+  "iou": 0.973,
+  "pxtile": 43.12,
+  "cam_cx": 41.42,
+  "cam_cy": 159.1
+ }
+}

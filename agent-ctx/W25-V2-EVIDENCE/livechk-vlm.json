@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "1) Main menu (Play/Database/Editor/Mods/Settings/Quit), with map background.\n2) No water visible.\n3) No coastline — only sand/dark stone/purple crystal terrain.\n4) No black wedge artifacts.\n5) No HUD state; menu only (Discord button bottom-right, \"N\" icon bottom-left).",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797713052,
+  "id": "20261220044410d383dfa35944456c",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "20261220044410d383dfa35944456c",
+  "usage": {
+    "completion_tokens": 73,
+    "completion_tokens_details": {
+      "reasoning_tokens": 1
+    },
+    "prompt_tokens": 1075,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1148
+  }
+}

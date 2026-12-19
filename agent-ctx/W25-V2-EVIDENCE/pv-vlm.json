@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "1) **Description:** The Mindustry campaign planet selection screen, showing the purple Serpulo planet against a starry space background. A single hexagonal sector marker (highlighted in orange/yellow, with a lock icon nearby) sits near the planet's center, indicating the selected \"Ground Zero\" sector. Top-left has planet tabs (Erekir, Serpulo) and a Difficulty button. Bottom shows the sector info panel (\"Ground Zero\", \"Threat: Low\") and a highlighted Launch button, plus Back and Tech Tree buttons.\n\n2) **Clickable elements:**\n- Ground Zero selected sector: 640,400\n- Launch button: 640,718\n- Sector name/info display (Ground Zero panel): 640,645\n- Planet: 640,400\n- Erekir tab: 299,77\n- Serpulo tab: 299,117\n- Difficulty: 299,173\n- Back: 293,718\n- Tech Tree: 986,718\n\n3) **Zoom:** The planet view is zoomed **out** — the whole planet is visible with no sector grid expanded. There is **no sector named 'caldera'** visible; the only visible/selected sector is **Ground Zero** (it is selected, shown by the orange hexagon and info panel).",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797710168,
+  "id": "2026122003560392272c7ade8a47e6",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "2026122003560392272c7ade8a47e6",
+  "usage": {
+    "completion_tokens": 288,
+    "completion_tokens_details": {
+      "reasoning_tokens": 1
+    },
+    "prompt_tokens": 1442,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1730
+  }
+}

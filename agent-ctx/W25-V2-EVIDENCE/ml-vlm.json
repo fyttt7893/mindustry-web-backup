@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "This is the **Custom Game map selection screen** in Mindustry (not campaign). It shows a scrollable grid of built-in/custom maps with a search bar at the top.\n\n**Visible elements:**\n\n- **Title bar:** \"Custom Game\" (~x640, y27), orange underline across top\n- **Search icon** (magnifying glass): ~x210, y77\n- **Filter icon** (funnel): ~x1067, y77\n- **Sidebar icons** (left edge, ~x297): menu/play (~y187), list (~y257), home (~y325), document (~y395), settings gear (~y463), exit (~y533)\n- **Scrollbar** on right: ~x1064, y90–280\n\n**Map cards (name + thumbnail area):**\n\n| Map | Label position | Thumbnail bounds (approx) |\n|---|---|---|\n| **Ancient Caldera** | x325–488, y159 | x325–510, y180–370 |\n| **Archipelago** | x545–708, y159 (cursor hovering, ~x640 y330) | x545–730, y180–370 |\n| **Debris Field** | x757–920, y159 | x757–942, y180–370 |\n| **Domain** | x325–488, y430 | x325–510, y450–635 |\n| **Fork** | x545–708, y430 | x545–730, y450–635 |\n| **Fortress** | x757–920, y430 | x757–942, y450–635 |\n\nEach card has a small shield/banner icon above the name. The list is alphabetical (A–F), so more maps exist below via scrolling.\n\n- **Back button** (with left arrow): ~x538–742, y645–695\n\nImage resolution appears to be **1280x720**.",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797710190,
+  "id": "20261220035623898bc1a0b2b94c91",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "20261220035623898bc1a0b2b94c91",
+  "usage": {
+    "completion_tokens": 448,
+    "completion_tokens_details": {
+      "reasoning_tokens": 1
+    },
+    "prompt_tokens": 1256,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1704
+  }
+}

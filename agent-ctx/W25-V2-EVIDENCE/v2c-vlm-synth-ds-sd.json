@@ -1,0 +1,29 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "1) **BOTTOM (JS): yes** — dark vertical stripe/banding defects: several darker vertical bands (dark stripe bands, some with blackish hard edges) run down through the lower half of the panel, cutting unnaturally across both shallow and deep water, especially from ~y500 downward. Also a hard-edged darker rectangular patch in the deep-water area (left, ~y420–520) that lacks the smooth dithered transition of the Java render.\n\n2) **TOP (Java): no** — the shallow-to-deep transition is smooth/dithered with no black edge, wedge, or banding.\n\n3) **Partially.** The deep-water region (darker) occupies the lower-left in both, but the boundary placement is obscured in BOTTOM because the banding artifacts overlap the depth boundary; the boundary direction/contrast look roughly consistent where visible, but the contrast is distorted by the stripe artifacts.\n\n4) **Yes** — the main defect is the vertical dark stripe banding with hard edges across the bottom panel (appears to be a rendering/tiling or alpha-blending bug in the JS water/deep-water overlay), plus the abrupt-edged dark rectangle noted above.",
+        "reasoning_content": "Bottom shows dark vertical stripe banding across lower area — yes defect.",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797715934,
+  "id": "20261220053208343a37800e4f4cd6",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "20261220053208343a37800e4f4cd6",
+  "usage": {
+    "completion_tokens": 261,
+    "completion_tokens_details": {
+      "reasoning_tokens": 15
+    },
+    "prompt_tokens": 570,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 831
+  }
+}

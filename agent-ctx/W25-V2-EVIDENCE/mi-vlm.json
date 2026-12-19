@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "Play: 760,668\nSurvival: 543,193\nSandbox: 691,193\nAttack: 543,247\nPvP: 681,247\nCustomize Rules: 641,316\nBack: 543,668",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797710255,
+  "id": "20261220035733f600cd2f8b0342c1",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "20261220035733f600cd2f8b0342c1",
+  "usage": {
+    "completion_tokens": 70,
+    "completion_tokens_details": {
+      "reasoning_tokens": 1
+    },
+    "prompt_tokens": 1402,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1472
+  }
+}

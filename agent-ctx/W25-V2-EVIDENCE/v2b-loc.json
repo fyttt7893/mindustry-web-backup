@@ -1,0 +1,34 @@
+{
+ "java-water-edge-1.png": {
+  "hit": 1.0,
+  "cam": [
+   98.5,
+   201.5
+  ],
+  "px_per_tile": 44.0
+ },
+ "java-water-edge-2.png": {
+  "hit": 0.7173,
+  "cam": [
+   153.75,
+   189.0
+  ],
+  "px_per_tile": 50.0
+ },
+ "java-water-edge-3.png": {
+  "hit": 0.9979,
+  "cam": [
+   157.0,
+   40.0
+  ],
+  "px_per_tile": 49.5
+ },
+ "java-deep-shallow.png": {
+  "hit": 1.0,
+  "cam": [
+   108.75,
+   201.75
+  ],
+  "px_per_tile": 44.0
+ }
+}

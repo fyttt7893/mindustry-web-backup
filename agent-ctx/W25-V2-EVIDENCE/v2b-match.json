@@ -1,0 +1,118 @@
+[
+ {
+  "java": "java-water-edge-1.png",
+  "js": "js-water-edge-1.png",
+  "cam_tiles": [
+   101.0,
+   197.5
+  ],
+  "java_px_per_tile": 51.25,
+  "js_zoom": 6.0,
+  "align_off_tiles": [
+   1.75,
+   -2.0
+  ],
+  "mean_abs_rgb_diff": 15.27,
+  "water_iou": 0.7692,
+  "java_shore": {
+   "water": 51715,
+   "land_band": 14979,
+   "nearblack": 1264,
+   "nearwhite": 0
+  },
+  "js_shore": {
+   "water": 41840,
+   "land_band": 12625,
+   "nearblack": 239,
+   "nearwhite": 0
+  },
+  "composite": "v2b-synth-water-edge-1.png"
+ },
+ {
+  "java": "java-water-edge-2.png",
+  "js": "js-water-edge-2.png",
+  "cam_tiles": [
+   155.0,
+   182.5
+  ],
+  "java_px_per_tile": 51.25,
+  "js_zoom": 6.0,
+  "align_off_tiles": [
+   -0.75,
+   0.25
+  ],
+  "mean_abs_rgb_diff": 17.5,
+  "water_iou": 0.7898,
+  "java_shore": {
+   "water": 74649,
+   "land_band": 18463,
+   "nearblack": 1506,
+   "nearwhite": 113
+  },
+  "js_shore": {
+   "water": 68794,
+   "land_band": 12588,
+   "nearblack": 104,
+   "nearwhite": 0
+  },
+  "composite": "v2b-synth-water-edge-2.png"
+ },
+ {
+  "java": "java-water-edge-3.png",
+  "js": "js-water-edge-3.png",
+  "cam_tiles": [
+   167.0,
+   30.5
+  ],
+  "java_px_per_tile": 38.44,
+  "js_zoom": 4.8,
+  "align_off_tiles": [
+   -1.5,
+   1.0
+  ],
+  "mean_abs_rgb_diff": 24.8,
+  "water_iou": 0.0,
+  "java_shore": {
+   "water": 5149,
+   "land_band": 19417,
+   "nearblack": 1514,
+   "nearwhite": 154
+  },
+  "js_shore": {
+   "water": 3203,
+   "land_band": 6044,
+   "nearblack": 33,
+   "nearwhite": 0
+  },
+  "composite": "v2b-synth-water-edge-3.png"
+ },
+ {
+  "java": "java-deep-shallow.png",
+  "js": "js-deep-shallow.png",
+  "cam_tiles": [
+   115.0,
+   209.5
+  ],
+  "java_px_per_tile": 38.44,
+  "js_zoom": 5.75,
+  "align_off_tiles": [
+   2.0,
+   -2.0
+  ],
+  "mean_abs_rgb_diff": 26.85,
+  "water_iou": 0.9028,
+  "java_shore": {
+   "water": 175597,
+   "land_band": 7147,
+   "nearblack": 0,
+   "nearwhite": 201
+  },
+  "js_shore": {
+   "water": 179516,
+   "land_band": 3549,
+   "nearblack": 38,
+   "nearwhite": 0
+  },
+  "composite": "v2b-synth-deep-shallow.png"
+ }
+]

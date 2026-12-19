@@ -1,0 +1,29 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "1) **No.** No black hard edge, black wedge, or dark vertical stripe banding along the coastline. The dark band visible on the land side is just dark stone terrain texture, not a rendering artifact.\n\n2) The shoreline has **blocky, staircase-like tile edges** (typical Mindustry tile stepping, running diagonally from upper-left to lower-right). On the **water side** there is a **darker navy/deep-blue band** of shallow/deep water shading along the boundary, plus subtle lighter ripple textures in the water — but no bright white \"froth\" rim; the transition uses darker blue rather than a light foam edge.\n\n3) **Slightly, yes** — the land tiles adjacent to water are the darker \"dark ground/stone\" texture (near-black brown with pebble spots), which reads darker than the mid-gray rocky terrain further inland. However, this appears to be a distinct terrain type rather than a smooth darkening gradient; there's no per-tile gradient toward the water.\n\n4) **No.** No black squares, missing tiles, or glitches in the world view. The only black areas are the minimap background and screen letterboxing, which are normal.",
+        "reasoning_content": "Describe shoreline: blocky staircase edges, dark navy shallow water band on water side, no black edges, no gradient darkening.",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797715945,
+  "id": "202612200532200c104aca991d4d27",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "202612200532200c104aca991d4d27",
+  "usage": {
+    "completion_tokens": 277,
+    "completion_tokens_details": {
+      "reasoning_tokens": 27
+    },
+    "prompt_tokens": 1493,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1770
+  }
+}

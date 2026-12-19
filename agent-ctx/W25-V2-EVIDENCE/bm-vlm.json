@@ -1,0 +1,28 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "This is the **Game Over screen** (not the main menu, loading, or crash).\n\n**Text visible:**\n- \"Game Over\" (white, top center, ~640,96)\n- \"New highscore!\" (yellow, ~640,129)\n- Stats panel:\n  - Waves Defeated: 2\n  - Units Created: 0\n  - Enemies Destroyed: 0\n  - Buildings Built: 0\n  - Buildings Destroyed: 1\n  - Buildings Deconstructed: 0\n  - Time Played: 00:53:33\n- A button labeled **\"Menu\"** at approximately **(640, 702)** — this is the only button on screen (your cursor is hovering near it). Clicking it returns to the main menu, where you can then find the Play button.",
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1797710646,
+  "id": "202612200404036ca5b06d35914953",
+  "model": "glm-5.3-flash",
+  "object": "chat.completion",
+  "request_id": "202612200404036ca5b06d35914953",
+  "usage": {
+    "completion_tokens": 180,
+    "completion_tokens_details": {
+      "reasoning_tokens": 1
+    },
+    "prompt_tokens": 1401,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1581
+  }
+}
