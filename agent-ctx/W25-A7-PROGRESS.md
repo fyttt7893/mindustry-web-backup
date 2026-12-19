@@ -43,3 +43,31 @@
 18. ui/toolTable/AdvanceBuildTool.java (~160) 高级建造工具
 19. ui/toolTable/ai/ArcMinerAI.java (~180) 矿工 AI
 20. （另：MarkerType.java ⚠️ 部分、MenuFloatLabel ⚠️ 部分、Card ⚠️ 部分、events 桥 ⚠️ 部分）
+
+## unitfactory.ts typecheck 修复记录（心跳 3 / 完成）
+
+**基线**：`bunx tsc --noEmit -p tsconfig.check.json` → 35 错误，其中 unitfactory.ts 34 个（另有 inputhandler.ts 1 个既有错误，不在本任务修改范围）。
+**结果**：修复后 unitfactory.ts 34 → 0；全项目仅剩 inputhandler.ts 1 个既有错误（保持不动，属于其他 Issue 专员的文件）。`bun run lint` 通过（0 报错）。
+
+### 逐项修复（错误行号=修复前）
+| 行 | 错误 | 修复 | Java 依据 |
+|---|---|---|---|
+| 128 | contentTypePrefix 弱类型不匹配 | 参数签名 `{constructor?: unknown}` → `unknown` + 内部 cast | ContentSelectDialog.java L69-71 addContent(UnlockableContent) |
+| 134 | Pal.lightishGray 不存在 | 本地 `lightishGray = new Color().setHex('#a2a2a2')` | Pal.java L58 |
+| 249/368/394/741 | Unit 无 set(x,y) | 新增 helper `setUnitPos()`（直赋 x/y 字段） | Position.set；UnitFactoryDialog L121/269/301/777 |
+| 259 | Log.err 期望 2 参 | `Log.err('UnitFactoryDialog', msg)` | Log.err(Throwable) → port 双参签名 |
+| 342/392/625 | button(TextureRegion\\|null) 无匹配重载 | `drawableIcon()` 包装 TextureRegionDrawable（沿用文件内已有 helper） | Java L245/301/513 new TextureRegionDrawable(...) |
+| 431 | Cell.get()=Element 无 getText | `get() as Label`（导入 Label） | L328 Label label = ...get() |
+| 496 | image() 无 supplier 重载 | `new Image(null,'fit') + img.update(setDrawable)`（hud.ts L2690 同款） | L384 image(() -> ...) |
+| 508/545 | Mathf 未导入 | `import { Mathf } from '@/game/arc/util/math'` | — |
+| 585 | Pal.heal 不存在 | 删 `.color(Pal.heal)`，bundle 键 `[acid]血量` markup 上色（1:1） | L461 i("[acid]血量") 无 color() |
+| 598 | Color.teal 不存在 | 删 `.color(Color.teal)`，`[teal]装甲` markup（arcColors TEAL=#008080） | L480/L620 i("[teal]...") |
+| 694-721 (6处) | Cell 无 .style() / LabelStyle 未定义 | helper `outlineLabelled()`：`(table.add(text).get() as Label).setStyle(Styles.outlineLabel)`（controlgroups.ts L287 同款） | L598-620 .style(Styles.outlineLabel) |
+| 754 | 无 Mathf.num | `unit.type.flying ? 1 : 0` | Mathf.num(bool)=1/0 |
+| 798 | World 无 tileAt | `world.tile(tx, ty)` | world.tileWorld 对应 port tile() |
+| 874 | Label/TextField/CheckBox/Button 未定义 | 删 `void ...` 尾行；导入并实际使用 Image/Label | — |
+
+### 附带修复（1:1 还原，同文件内）
+- **mdtx-bundle.ts 补 37 个键**：W23-F 的 unitfactory.ts 引用了 `mdtx.factory.*`/`mdtx.contentSelect` 键但从未加入 STRINGS，mdt() 全部回落显示裸 key。现按 Java `UnitFactoryDialog.java` i() 字符串 + `bundle-mdtx.properties` L9（contentSelector）+ `UiTextBundleEn.kt` L154-427 官方英译补全（含 `[acid]血量` 等 markup 着色键）。
+- contentSelectOnce：补 `btn.setChecked(c === current)`（Java L81 addContents setChecked）。
+- 复制成功提示：`UI.showInfoFade(mdt('mdtx.factory.copied'))` → `UI.announce(mdt('mdtx.factory.copied', label.getText()), 3)`（Java L334 ui.announce(copiedSuccessfully(text), 3)）。
