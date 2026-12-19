@@ -37,13 +37,17 @@
  *   teamselect.ts   TeamSelectDialog.java — the 256-team picker (队伍选择器)
  *   unitfactory.ts  UnitFactoryDialog.java + ContentSelectDialog.java — the
  *                   单位工厂 cheat/unit-spawner dialog
- *   (W23-F modules auxiliary.ts / controlgroups.ts / teamsstats.ts are
- *   registered through the quickTool table — see tooltable.ts.)
+ *   auxiliary.ts    AuxiliaryTools.java + AutoFill.kt + ArcOld.updatePlayer
+ *                   (W25-B3: registered below — was an orphan module)
+ *   controlgroups.ts ControlGroupTable.java (W25-B3: registered below)
+ *   teamsstats.ts   TeamsStatDisplay.kt (W25-B3: registered below)
  *
  * The UI entry is the MindustryX OverlayUI (UIExtKt.init): a left-edge gear
  * button (or the Z key) opens the window manager; the feature panels are
  * draggable windows added from the panel picker. Feature toggles live in
- * the quickTool window's settings dialog (the gear button inside it).
+ * the quickTool window's settings dialog (the gear button inside it) AND in
+ * the vanilla settings menu's "MindustryX" category (W25-B3, patch 0022 —
+ * dialogs.ts settingsDialog).
  */
 import { state } from '@/game/mindustry/core/state';
 import { mdt } from './mdtx-bundle';
@@ -63,6 +67,11 @@ import { buildWaveInfoPanel } from './waveinfo';
 import { buildCoreItemsPanel, coreItemsWindowSettings } from './coreitems';
 import { initUnitFactory } from './unitfactory';
 import { initConstructSelect } from './constructselect';
+// W25-B3 (G2) — the W23-F orphan modules, wired into the OverlayUI registry
+import { buildAuxiliaryToolsPanel } from './auxiliary';
+import { buildControlGroupTable } from './controlgroups';
+import { buildTeamsStatsPanel } from './teamsstats';
+import { UI } from '@/game/mindustry/ui/ui';
 
 let activated = false;
 
@@ -97,16 +106,25 @@ export function activate(): void {
   // `val inGameOnly = Prov { Vars.state.isGame }`
   initOverlayUI();
   const inGameOnly = (): boolean => state.isGame;
-  // registration order = the panel-picker order (upstream L29-65 subset)
+  // registration order = the panel-picker order (upstream L29-65 subset —
+  // debug/advanceBuildTool/markAndShare/replay/broadOverlay are not ported;
+  // auxiliaryTools/teamsStats/controlGroup wired W25-B3, upstream slots):
+  // auxiliaryTools L30 → quickTool L31 → mappingTool L34 → teamsStats L38
+  // → coreItems L41 → waveInfo L47 → controlGroup L51.
+  registerWindow('auxiliaryTools', buildAuxiliaryToolsPanel(), { availability: inGameOnly });
   registerWindow('quickTool', buildNewToolTable(), { availability: inGameOnly });
   registerWindow('mappingTool', buildAdvanceToolTable(), { availability: inGameOnly });
+  registerWindow('teamsStats', buildTeamsStatsPanel(), { availability: inGameOnly });
   registerWindow('coreItems', buildCoreItemsPanel(), {
     availability: inGameOnly,
     settings: coreItemsWindowSettings(),
   });
   registerWindow('waveInfo', buildWaveInfoPanel(), { availability: inGameOnly });
+  registerWindow('controlGroup', buildControlGroupTable(), { availability: inGameOnly });
 
-  // no load announcement: upstream has none either (the entry is the
-  // OverlayUI gear button + the Z key)
-  void mdt;
+  // W25-B3 (G6) — expose the activation (the entry is the OverlayUI gear/Z
+  // key and, since W25-B3, the vanilla settings menu's MindustryX category);
+  // upstream has no announcement — this is a port-side addition using the
+  // upstream mdtx.activated string.
+  UI.announce(mdt('mdtx.activated'));
 }

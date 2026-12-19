@@ -57,7 +57,7 @@ import { audio } from '@/game/arc/audio/audio';
 import {
   state, State, GameRules, Gamemode, GamemodeAll, valid as gamemodeValid, hidden as gamemodeHidden,
 } from '@/game/mindustry/core/state';
-import { Vars, Version, platform } from '@/game/mindustry/core/vars';
+import { Vars, Version, platform, mdtxEnabled } from '@/game/mindustry/core/vars';
 import { isPortrait } from './mobileui'; // W15-P1: MapPlayDialog preview L72 (hoisted fn — cycle-safe vs mobileui's dialogs import)
 import { ResetEvent } from '@/game/mindustry/core/events';
 import { maps } from '@/game/mindustry/maps/maps';
@@ -1421,6 +1421,20 @@ export function settingsDialog(): BaseDialog {
     menu.add(buttonOf(bundleGet('settings.data'), Icon.save, style, isize, () => data.show())).marginLeft(marg).row();
     menu.add(buttonOf(bundleGet('settings.dev'), Icon.fileCode, style, isize, () => visible(3))).marginLeft(marg).row();
   };
+
+  // W25-B3 — kick the mdtx category-table import (see mdtxTables above); the
+  // promise resolves after settingsDialog() returned, then the two category
+  // buttons appear through rebuildMenu().
+  if (mdtxEnabled) {
+    void import('@/game/mods/mdtx/tooltable').then((m) => {
+      mdtxTables = {
+        labels: m.mindustryXCategoryTitles(),
+        buildV2: m.buildMindustryXSettingsTable,
+        buildArc: m.buildArcOldSettingsTable,
+      };
+      rebuildMenu();
+    }).catch(() => { /* mod module failed to load — categories stay hidden */ });
+  }
 
   // Java structure: cont/buttons removed, prefs pane + buttons re-added
   dialog.cont.remove();
