@@ -1,6 +1,7 @@
 /**
  * Vars + Version + Platform — port of mindustry.Vars, mindustry.core.Version
- * and mindustry.core.Platform (v159.7), with the web Platform implementation.
+ * and mindustry.core.Platform, with the web Platform implementation.
+ * Version data upgraded to the official v160.8 release (W20-A4).
  *
  * `Vars` mirrors the Java static field subset used by the port: player info,
  * platform flags, directories and version. Values that Java assigns in
@@ -11,14 +12,17 @@ import { Core } from '@/game/core';
 import { Fi, WebFiles } from '@/game/arc/files/fi';
 import { settings as sharedSettings, Settings } from '@/game/arc/settings';
 import { base64Encode } from '@/game/arc/util/io';
+import { Scl } from '@/game/arc/util/math';
 import { Color } from '@/game/arc/graphics/color';
 import { state } from './state';
 import { Team } from './teams';
 
 // ===========================================================================
-// Version (mindustry.core.Version) — fixed values for the official v159.7
+// Version (mindustry.core.Version) — fixed values for the official v160.8
 // release (gradle: versionNumber '8', versionType 'official', versionModifier
-// 'release'; build id "159.7" -> build 159, revision 7).
+// 'release'; build id "160.8" -> build 160, revision 8).
+// Java: v160.8 tag 19a0f40 "Fixed #12776" (2026-11-18 release); gradle
+// versionNumber/versionModifier/versionType unchanged from v159.7.
 // ===========================================================================
 
 export const Version = {
@@ -26,26 +30,26 @@ export const Version = {
   type: 'official' as string,
   /** Build modifier, e.g. 'alpha' or 'release'. */
   modifier: 'release' as string,
-  /** Git commit hash (short). */
-  commitHash: 'c9686eb5',
+  /** Git commit hash (short). v160.8 release commit. */
+  commitHash: '19a0f40d',
   /** Date that this version was built. */
   buildDate: 'unknown',
-  /** Full version number string, e.g. '159.7'. */
-  number: '159.7',
+  /** Full version number string, e.g. '160.8'. */
+  number: '160.8',
   /** Major version number (Java Version.number, from gradle versionNumber). */
   major: 8,
   /** Build number, e.g. '43'. set to '-1' for custom builds. */
-  build: 159,
+  build: 160,
   /** Revision number. Used for hotfixes. Does not affect server compatibility. */
-  revision: 7,
+  revision: 8,
   /** Whether the Steam version of the game is requested. */
   isSteam: false,
   /** Whether version loading is enabled. */
   enabled: true,
 
-  /** Java reads version.properties at runtime; this port ships the official v159.7 values fixed. */
+  /** Java reads version.properties at runtime; this port ships the official v160.8 values fixed. */
   init(): void {
-    // no-op: values above are the v159.7 release values
+    // no-op: values above are the v160.8 release values
   },
 
   /** @return whether the current game version is greater than the specified version string, e.g. "120.1". */
@@ -235,13 +239,88 @@ export function appSettings(): Settings {
   return (Core.settings as Settings | null) ?? sharedSettings;
 }
 
-function detectMobile(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+/** Forced device mode (round-7 item 13): the `?device=mobile|desktop` URL query
+ *  param. Highest priority — wins over auto-detection. No persistence: the mode
+ *  is read ONCE at module load; switching requires a page RELOAD (the whole UI
+ *  tree, input handler and styles branch on `Vars.mobile` at construction time).
+ *  Web equivalent of Java Vars.testMobile (Vars.java L200-203 "if true, game is
+ *  set up in mobile mode, even on desktop. used for debugging"; Vars.java L378
+ *  `mobile = Core.app.isMobile() || testMobile`) — a forced param, not a saved
+ *  setting, so QA/development can A-B both input schemes. */
+export type ForcedDevice = 'mobile' | 'desktop' | null;
+
+function readForcedDevice(): ForcedDevice {
+  if (typeof window === 'undefined' || window.location == null) return null;
   try {
-    return window.matchMedia('(pointer: coarse)').matches;
+    const value = new URLSearchParams(window.location.search).get('device');
+    return value === 'mobile' || value === 'desktop' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The forced mode from `?device=` (null = auto-detect). */
+export const forcedDevice: ForcedDevice = readForcedDevice();
+
+/**
+ * W20-A3 (New Req 1): `?mdtx=true` — enable the MindustryX client-QoL mod
+ * layer (src/game/mods/mdtx, ported from TinyLake/MindustryX). Same pattern
+ * as `?device=` above: read ONCE at module load (reload-only). The mod is a
+ * DYNAMIC import in boot/launcher.ts gated on this flag, so when it is
+ * false/absent none of the mod code is fetched, imported or executed — zero
+ * behavior difference and zero import side effects for vanilla play.
+ * Accepted truthy values: "true", "1", "yes" (case-insensitive).
+ */
+function readMdtxEnabled(): boolean {
+  if (typeof window === 'undefined' || window.location == null) return false;
+  try {
+    const value = new URLSearchParams(window.location.search).get('mdtx');
+    if (value === null) return false;
+    const v = value.toLowerCase();
+    return v === 'true' || v === '1' || v === 'yes';
   } catch {
     return false;
   }
+}
+
+/** Whether the MindustryX mod layer activates for this page load (W20-A3). */
+export const mdtxEnabled: boolean = readMdtxEnabled();
+
+/**
+ * Auto-detection (used only when `?device=` is absent). Java: `mobile` is a
+ * BUILD/platform flag (Core.app.isMobile() — the Android/iOS builds; Vars.java
+ * L378). The web equivalent is the device's PRIMARY input + UA:
+ *  1. '(pointer: coarse)' — the primary pointer is touch (phones/tablets).
+ *  2. Mobile UA strings (Android/iPhone/iPad/…/Mobile).
+ *  3. iPadOS 13+ masquerades as desktop Safari: Macintosh UA + multi-touch.
+ *  4. Legacy 'ontouchstart' — only when there is NO fine pointer at all
+ *     (touchscreen laptops keep a fine primary pointer and stay desktop).
+ * Reload-only: like the forced param, the result is fixed for the page load.
+ */
+function autoDetectMobile(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) {
+      return true;
+    }
+  } catch { /* matchMedia unavailable — fall through */ }
+  const nav = typeof navigator !== 'undefined' ? navigator : null;
+  const ua = nav?.userAgent ?? '';
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua)) {
+    return true;
+  }
+  // iPadOS desktop-mode Safari: Macintosh UA with >1 touch points.
+  const touchPoints = nav?.maxTouchPoints ?? 0;
+  if (/Macintosh/.test(ua) && touchPoints > 1) return true;
+  // Legacy touch signal, only without a fine primary pointer.
+  if ('ontouchstart' in window) {
+    try {
+      if (typeof window.matchMedia !== 'function' || !window.matchMedia('(pointer: fine)').matches) {
+        return true;
+      }
+    } catch { return true; }
+  }
+  return false;
 }
 
 /** Loads (and falls back for) the player name from settings (Control.createPlayer). */
@@ -250,13 +329,39 @@ export function loadName(): void {
   Vars.player.name = stored.length > 0 ? stored : 'Player';
 }
 
+/**
+ * The mobile-only 'keyboard' pref (Java SettingsMenuDialog.java L378-386: on
+ * mobile builds, checking "keyboard" swaps in DesktopInput). Boot-time tier
+ * per W14-M2b: `?device=` > settings 'keyboard' > UA auto-detect. The port's
+ * input mode is boot-fixed (no runtime control.setInput swap), so a saved
+ * keyboard=true boots desktop input/UI on a touch device; toggling back =
+ * `?device=mobile` or unchecking the pref + reload.
+ */
+function keyboardPref(): boolean {
+  try {
+    return appSettings().getBool('keyboard', false);
+  } catch {
+    return false;
+  }
+}
+
 export const Vars = {
   /** main application name, capitalized */
   appName: 'Mindustry',
   /** the local player */
   player: new Player(),
-  /** whether the game is running on a mobile device (touch/coarse pointer) */
-  mobile: detectMobile(),
+  /**
+   * Whether the game is running in mobile input/UI mode (Java Vars.mobile,
+   * Vars.java L378 `mobile = Core.app.isMobile() || testMobile`). Three-way
+   * model (round-7 item 13a): `?device=mobile|desktop` FORCES the mode
+   * (highest priority); then a saved mobile 'keyboard' pref boots desktop
+   * mode (see keyboardPref); otherwise auto-detected from pointer type + UA
+   * (see autoDetectMobile). Reload-only — dynamic changes (e.g. folding a
+   * convertible) are NOT tracked; the flag is read once at module load.
+   */
+  mobile: forcedDevice === 'mobile' ? true : forcedDevice === 'desktop' ? false : !keyboardPref() && autoDetectMobile(),
+  /** The `?device=` override behind `mobile` ('mobile' | 'desktop' | null = auto). */
+  forcedDevice,
   /** whether the game is running on a headless server */
   headless: false,
   /** whether the graphical game client has loaded */
@@ -375,5 +480,33 @@ export const Vars = {
   },
 };
 
+// W14-M2b wiring patch: apply the mobile UI scale EARLY — graphics/renderer.ts
+// evaluates `export const renderer = new RendererImpl()` at module load and
+// reads Scl (targetscale), before ui/mobileui.ts's applyMobileScl() runs.
+// arc Scl.java L20-34 mobile branch (addition=0, product=1 per Vars.java L516):
+// max(round((density/1.5)/0.5)*0.5, 1). Desktop keeps Scl=1 (byte-identical).
+// W15-P2 (W15-R3b CRITICAL #1): Java's density multiplies LOGICAL sizes in the
+// PHYSICAL-pixel space (AndroidGraphics.getWidth() = surface px); this port's
+// UI/scene space is CSS px (= physical/dpr, webapp.ts graphics.setSize), so the
+// Java formula must be divided by dpr to land on the same on-screen fractions
+// (dpr 1 → Scl 1, desktop unchanged; dpr 2.625 → 0.762; dpr 3 → 0.667).
+if (Vars.mobile && typeof window !== 'undefined' && typeof window.devicePixelRatio === 'number') {
+  const dpr = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+  Scl.set(Math.max(Math.round((dpr / 1.5) / 0.5) * 0.5, 1) / dpr); // /dpr: CSS-px space ≡ Java physical/dpr
+}
+
+// Boot global for arc-layer consumers (arc/scene tooltip offset) that must not
+// import mindustry/vars (strict arc→mindustry import boundary; same pattern as
+// __mindustryBundle).
+(globalThis as unknown as { __mindustryMobile__?: boolean }).__mindustryMobile__ = Vars.mobile;
+
 // apply the stored player name at import time (Java: Control.createPlayer)
 loadName();
+
+// Java Control.loadSync L370: player.color.set(Core.settings.getInt("color-0"))
+// — the setting's default is playerColors[8].rgba() = 0xffa108ff (Control.java
+// L336, Vars.java L145-161 playerColors). Without this the ConnectPacket color
+// (dialogs.ts joinNet packet) is the module-default black 000000ff: the
+// server's chat echo "[#000000FF]<name>" and the player-list row render black
+// (W24-4 fix — real-server evidence: server.log echo carried #000000FF).
+Vars.player.color.rgba8888(appSettings().getInt('color-0', 0xffa108ff));

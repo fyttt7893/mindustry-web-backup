@@ -18,6 +18,7 @@
  */
 import { Rect } from '@/game/arc/util/math';
 import { Color } from '@/game/arc/graphics/color';
+import { Core } from '@/game/core';
 import { ContentType, UnlockableContent, content } from '@/game/mindustry/core/content';
 import { state, Attributes, Env } from '@/game/mindustry/core/state';
 import { Team } from '@/game/mindustry/core/teams';
@@ -416,6 +417,14 @@ export abstract class Consume {
   public booster = false;
   /** If false, this consumer will still be checked, but it will need to be updated manually. */
   public update = true;
+  /**
+   * Java anonymous Consume subclasses sometimes override display(Stats) EMPTY
+   * — the turret ammo filters (LiquidTurret.java L53-55,
+   * ContinuousLiquidTurret.java L50-52) list their liquids via Stat.ammo
+   * instead, so no input row is shown. Consulted by the DB consumer stat
+   * walk (dialogs-info consumerDisplay).
+   */
+  public noStatDisplay = false;
   /** Multiplier for costs. Does not work for power consumers. */
   public multiplier: (b: Building) => number = () => 1;
 
@@ -524,6 +533,24 @@ export class ConsumePower extends Consume {
     return this.buffered
       ? (1 - entity.power!.status) * this.capacity
       : this.usage * (entity.shouldConsume() ? 1 : 0);
+  }
+}
+
+/**
+ * Java: world/consumers/ConsumePowerCondition.java — "A power consumer that
+ * only activates sometimes." Inherits ConsumePower(usage, 0, false): its
+ * efficiency is still `build.power.status` and its stat display is still the
+ * powerUse row; only requestedPower is condition-gated (0 while inactive, so
+ * the power graph draws nothing). Sole vanilla user: RepairTurret
+ * (consumePowerCond(powerUse, e -> e.target != null)).
+ */
+export class ConsumePowerCondition extends ConsumePower {
+  constructor(usage: number, private readonly consumeCond: (build: Building) => boolean) {
+    super(usage, 0, false);
+  }
+
+  requestedPower(entity: Building): number {
+    return this.consumeCond(entity) ? this.usage : 0;
   }
 }
 
@@ -714,8 +741,13 @@ export class Block extends UnlockableContent {
   updateInUnits = true;
   /** if true, this block updates in payloads in units regardless of the experimental game rule. */
   alwaysUpdateInUnits = false;
-  /** if true, this block can be picked up in payloads. */
+  /** if true, this block can be picked up in payloads.
+   *  @deprecated (v160.8 Block.java L177-179) — superseded by allowedInPayloads
+   *  (same default/semantics; kept because the payloads wave still reads it). */
   canPickup = true;
+  /** If false, this block cannot be placed in payloads (v160.8 Block.java L71,
+   *  default true — W20R-R7 handover: deprecates canPickup). */
+  allowedInPayloads = true;
   /** if false, only incinerable liquids are dropped when deconstructing. */
   deconstructDropAllLiquid = false;
   /** Whether to use this block's color in the minimap. Only used for overlays. */
@@ -811,6 +843,10 @@ export class Block extends UnlockableContent {
   commandable = false;
   /** If true, the building inventory can be shown with the config. */
   allowConfigInventory = true;
+  /** If true, the building inventory will be placed diagonally on the top
+   *  right (v160.8 Block.java L271, default false — W20R-R7 handover; consumed
+   *  by the ItemBridge family config UI once blocks-def sets it). */
+  diagonalConfigInventory = false;
   /** Defines how large selection menus, such as that of sorters, should be. */
   selectionRows = 5;
   selectionColumns = 4;
@@ -933,6 +969,10 @@ export class Block extends UnlockableContent {
   forceTeam: Team | null = null;
   /** Whether this block has instant transfer. */
   instantTransfer = false;
+  /** Maximum number of instantTransfer consecutive blocks (v160.8 Block.java
+   *  L395, default 2 — W20R-R7 handover; instant-transfer chains longer than
+   *  this fall back to normal transfer). */
+  maxConsecutive = 2;
   /** Whether you can rotate this block after it is placed. */
   quickRotate = true;
   /** If true, this derelict block can be repaired by clicking it. */
@@ -989,14 +1029,70 @@ export class Block extends UnlockableContent {
     return this.variants === 0 ? this.name : `${this.name}1`;
   }
 
-  /** composed full icon region (Block.createIcons adds "block-" + name + "-full"). */
+  /** Memoized fullIcon region name (Java field fullIcon); null = not yet resolved. */
+  private fullIconName: string | null = null;
+  /** Memoized uiIcon region name (Java field uiIcon); null = not yet resolved. */
+  private uiIconName: string | null = null;
+
+  /**
+   * The block's full (plan-ghost / construction / database) icon region name.
+   *
+   * Java: UnlockableContent.loadIcon (UnlockableContent.java L108-118) resolves
+   * fullIcon ONCE at content load via the chain
+   *   fullOverride → "block-<name>-full" → "<name>-full" → "<name>" →
+   *   "block-<name>" → "<name>1"
+   * (vanilla fullOverride is "" and never resolves — omitted). The extracted
+   * sprites.aatls ships "-full" regions only for the 256 multi-drawer blocks
+   * whose composed look differs from the base sprite; every other block
+   * (beam-node/beam-tower/beam-link, the power-node family, buildable walls,
+   * junction/router, combustion-generator, silicon-smelter, graphite-press,
+   * mender, phase-wall/phase-conveyor…) must fall back to a bare region name
+   * or the placement ghost (InputHandler.drawPlan), ConstructBlock's build
+   * animation and the editor/database icons silently vanish (W14-A7: "beam
+   * node shows no preview while placing"). Resolution is memoized so consumers
+   * never re-run the chain per frame (Java: resolved once at load).
+   */
   icon(): string {
-    return `block-${this.name}-full`;
+    let name = this.fullIconName;
+    if (name === null) {
+      const atlas = Core.atlas;
+      if (atlas === null) {
+        // Atlas not mounted yet (blocks are constructed before boot loads
+        // sprites) — uncached step-2 name; Java has no such phase (loadIcon
+        // runs after atlas load) so nothing may cache here.
+        return `block-${this.name}-full`;
+      }
+      // Java nested-find semantics: the FIRST hit wins (a block can have
+      // both "block-<name>-full" and a bare/variant region — e.g.
+      // mechanical-drill, sorter, duo, scrap-wall — and must keep the
+      // composed -full sprite).
+      const chain = [`block-${this.name}-full`, `${this.name}-full`, this.name, `block-${this.name}`, `${this.name}1`];
+      name = chain.find(key => atlas.opt(key) !== null) ?? `block-${this.name}-full`;
+      // Java caches the (possibly error) region forever; a full miss keeps the
+      // step-2 name so consumers see the same null as before the chain (a few
+      // blocks ship no region at all — atlas-extraction gap, not fixable here).
+      this.fullIconName = name;
+    }
+    return name;
   }
 
-  /** UI icon region (UnlockableContent.uiIcon). */
+  /**
+   * UI icon region name — Java loadIcon L119:
+   * `uiIcon = atlas.find("block-<name>-ui", fullIcon)`. The v159.7 atlas ships
+   * pre-generated 32px "-ui" regions for all 410 buildable menu blocks;
+   * internal blocks (air, build1-16, legacy-*) fall back to the fullIcon chain.
+   */
   get uiIcon(): string {
-    return this.icon();
+    let name = this.uiIconName;
+    if (name === null) {
+      const atlas = Core.atlas;
+      if (atlas === null) return `block-${this.name}-ui`;
+      name = atlas.opt(`block-${this.name}-ui`) !== null
+        ? `block-${this.name}-ui`
+        : this.icon();
+      this.uiIconName = name;
+    }
+    return name;
   }
 
   /** team overlay region name. */
@@ -1314,6 +1410,14 @@ export class Block extends UnlockableContent {
   /** Creates a consumer which stores power. @param powerCapacity maximum capacity in power units. */
   consumePowerBuffered(powerCapacity: number): ConsumePower {
     return this.consume(new ConsumePower(0, powerCapacity, true));
+  }
+
+  /**
+   * Java: Block.java L1151-1155 — "Creates a consumer which only consumes
+   * power when the condition is met."
+   */
+  consumePowerCond(powerPerTick: number, cons: (build: Building) => boolean): ConsumePowerCondition {
+    return this.consume(new ConsumePowerCondition(powerPerTick, cons));
   }
 
   consumeItem(item: Item): ConsumeItems;

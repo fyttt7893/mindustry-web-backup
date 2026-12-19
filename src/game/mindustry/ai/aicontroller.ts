@@ -43,6 +43,10 @@ import type { Tile } from '@/game/mindustry/world/tile';
 import { BlockFlag, BlockStatus } from '@/game/mindustry/world/block';
 import { Groups, Angles2 } from '@/game/mindustry/entities/groups';
 import type { Unit } from '@/game/mindustry/entities/unit';
+// W21-B2: exact unit collision layer (UnitComp L477-480 + UnderwaterMoveComp
+// L24-27) for circleAttack's same-layer avoidance check (AIController L326).
+// physics.ts has no ai/ imports — no cycle.
+import { collisionLayer } from '@/game/mindustry/entities/physics';
 import { waves } from '@/game/mindustry/game/waves';
 import { Pathfinder, costGround, costLegs, costNaval, costNone, costHover } from '@/game/mindustry/ai/pathfinder';
 import type { Flowfield } from '@/game/mindustry/ai/pathfinder';
@@ -317,12 +321,14 @@ export class AIController {
     return false;
   }
 
-  /** Java AIController.updateVisuals — flying units face movement/wobble. */
+  /** Java AIController.updateVisuals (L102-108) — flying units wobble
+   *  (type.wobble) and face prefRotation(); ground units do nothing. W21-B2
+   *  1:1 (was: look at velocity only when moving — wobble + mine-tile/build
+   *  facing were missing). */
   updateVisuals(): void {
     if (this.u.isFlying()) {
-      // Java: if(unit.type.wobble) unit.wobble(); — visual wobble not ported
-      // (renderer wave); facing matches the port's prefRotation convention.
-      if (this.u.vel.len() > 0.01) this.u.lookAt(this.u.vel.angle());
+      if (this.u.type.wobble) this.u.wobble(); // UnitComp.java L94-97
+      this.u.lookAt(this.u.prefRotation()); // UnitComp.java L194-202
     }
   }
 
@@ -626,10 +632,12 @@ export class AIController {
     const ang = unit.angleTo(target.x, target.y);
     const diff = Angles2.angleDist(ang, unit.rotation);
 
-    // unit-vs-unit avoidance (same collision layer only; Java PhysicsProcess
-    // layers — legs vs ground vs flying, unit.ts L1068 approximation)
-    const layer = (v: Unit): number => (v.type.allowLegStep ? 2 : v.isGrounded() ? 0 : 1);
-    if (isUnitTarget(target) && layer(target) === layer(unit)) {
+    // unit-vs-unit avoidance (same collision layer only — Java AIController
+    // L326 u.collisionLayer() == unit.collisionLayer(); entities/physics.ts
+    // collisionLayer = UnitComp L477-480 + UnderwaterMoveComp L24-27
+    // layerUnderwater, W21-B2 exact port — naval targets now correctly never
+    // trigger ground/flyer avoidance)
+    if (isUnitTarget(target) && collisionLayer(target) === collisionLayer(this.u)) {
       const avoidDist = target.hitSize * 0.7 + 30; // physicSize() + 30f
       if (this.turningAway) {
         this.u.movePref(vec.nor().scl(-this.prefSpeed()));

@@ -1,0 +1,1304 @@
+     1→/**
+     2→ * Net client — browser replacement for mindustry.net.Net + ArcNetProvider.
+     3→ *
+     4→ * Browsers cannot open raw TCP/UDP sockets. All game traffic goes through the
+     5→ * `mini-services/proxy` WebSocket↔TCP bridge (port 3001, reached via the
+     6→ * sandbox gateway as `/?XTransformPort=3001` — NEVER an absolute URL).
+     7→ *
+     8→ * What is genuinely possible in the browser (and what vanilla does):
+     9→ *  - Community server list fetch: vanilla JoinDialog.fetchServers (Java
+    10→ *    JoinDialog.java L663-714) Http.get's the MindustryServerList URLs with a
+    11→ *    fallback chain; identical here via fetch() (raw.githubusercontent.com and
+    12→ *    jsdelivr both send `Access-Control-Allow-Origin: *`), cached in settings
+    13→ *    like vanilla's serverCacheFile for outages.
+    14→ *  - Connect attempt (W17-A8, full join): WebSocket → bridge (:3001, arcnet
+    15→ *    handshake mode) → server TCP socket. The bridge performs the arc UDP
+    16→ *    registration loop on the browser's behalf (mini-services/proxy/src/
+    17→ *    arcnet.ts — vanilla v7 servers close TCP-only connections, arc
+    18→ *    Server.java L225-230); above the transport everything is byte-exact
+    19→ *    vanilla: ConnectPacket (NetClient.java L78-126 + Packets.java L147-168 +
+    20→ *    ArcNetProvider.PacketSerializer), WorldStream assembly (StreamBegin id 2
+    21→ *    + StreamChunks, zlib → NetworkIO.loadWorld in net/network-io.ts),
+    22→ *    Call.connectConfirm (packet 33), kicks (60/61), and the arc keepAlive
+    23→ *    cadence (TCP fe 02 after 8s idle, UDP datagram after 19s, server-side
+    24→ *    12s read timeout). Failures map 1:1 through Net.showError (Java
+    25→ *    net/Net.java L96-142) into the bundle `connectfail` dialog.
+    26→ *
+    27→ * What is IMPOSSIBLE in the browser (vanilla ground truth kept):
+    28→ *  - LAN discovery: UDP broadcast/multicast (Java ArcNetProvider.discoverServers
+    29→ *    L298-314, multicastGroup 227.2.7.7). No UDP in browsers → JoinDialog shows
+    30→ *    the vanilla "@hosts.none" end state after the discovery animation.
+    31→ *  - Server info ping: vanilla sends the 2-byte UDP probe {-2,1} and reads
+    32→ *    writeServerData from the UDP reply (ArcNetProvider.pingHostImpl L278-292;
+    33→ *    the server only answers via the UDP discovery handler, arc Server.java
+    34→ *    L311-317). TCP-only bridges can never obtain it → server cards show the
+    35→ *    vanilla unpingable states ("@host.invalid" / header-only cards).
+    36→ *  - In-world entity sync (UDP ClientSnapshot/StateSnapshot exchange) — the
+    37→ *    datagrams are relayed by the bridge (tag 0x02) but not yet consumed;
+    38→ *    joining renders the server world without live unit updates.
+    39→ *
+    40→ * W23-I adds a bridge port override (setBridgePort, exposed as
+    41→ * __game.net.setBridgePort): with a local v160.8 server the transport can
+    42→ * instead run over mini-services/mdnet-bridge (:3030) — byte-identical wire
+    43→ * protocol (JSON connect control + 0x01/0x02 tags + arc handshake relay),
+    44→ * so nothing else changes.
+    45→ */
+    46→
+    47→import { settings as sharedSettings } from '@/game/arc/settings';
+    48→import type { Settings } from '@/game/arc/settings';
+    49→import { Core } from '@/game/core';
+    50→import { CRC32, base64Decode, base64Encode } from '@/game/arc/util/io';
+    51→import {
+    52→  TCP_KEEPALIVE_FRAME,
+    53→  UDP_KEEPALIVE_DATAGRAM,
+    54→  TCP_KEEPALIVE_MS,
+    55→  UDP_KEEPALIVE_MS,
+    56→  TCP_TIMEOUT_MS,
+    57→  FRAMEWORK_REGISTER_TCP,
+    58→  FRAMEWORK_REGISTER_UDP,
+    59→  PACKET_STREAM_BEGIN,
+    60→  PACKET_STREAM_CHUNK,
+    61→  PACKET_WORLD_STREAM,
+    62→  PACKET_CONNECT_CONFIRM,
+    63→  PACKET_KICK_REASON,
+    64→  PACKET_KICK_STRING,
+    65→  PACKET_PLAYER_DISCONNECT,
+    66→  PACKET_SEND_CHAT,
+    67→  PACKET_SEND_MESSAGE,
+    68→  PACKET_SEND_MESSAGE2,
+    69→  PACKET_PING_LOCATION,
+    70→  KICK_REASONS,
+    71→  TcpFrameDecoder,
+    72→  buildGamePacketFrame,
+    73→  lz4CompressLiterals,
+    74→  readStreamBegin,
+    75→  readStreamChunk,
+    76→  readTypeIOString,
+    77→  inflateZlib,
+    78→} from '@/game/mindustry/net/packet-io';
+    79→import { loadWorldFromZlib, netViewPos } from '@/game/mindustry/net/network-io';
+    80→import { state, State } from '@/game/mindustry/core/state';
+    81→
+    82→// ===========================================================================
+    83→// Legacy proxy-bridge plumbing (unchanged protocol; still the transport layer)
+    84→// ===========================================================================
+    85→
+    86→export type ProxyTransport = 'websocket' | 'webtransport' | 'http-poll';
+    87→
+    88→export interface ProxyConfig {
+    89→  /** Proxy endpoint. Relative URL with XTransformPort (gateway rule). */
+    90→  proxyUrl: string;
+    91→  /** Target Mindustry server host. */
+    92→  host: string;
+    93→  /** Target Mindustry server port (default 6567). */
+    94→  port: number;
+    95→  /** Transport hint for the proxy (websocket is always used client-side). */
+    96→  transport: ProxyTransport;
+    97→  /** Connect timeout in milliseconds. */
+    98→  timeoutMs?: number;
+    99→}
+   100→
+   101→export const DEFAULT_PROXY_URL = '/?XTransformPort=3001';
+   102→
+   103→/** Default bridge port (mini-services/proxy; matches DEFAULT_PROXY_URL). */
+   104→const DEFAULT_BRIDGE_PORT = 3001;
+   105→
+   106→/**
+   107→ * Bridge port override (W23-I): redirects the join transport to
+   108→ * mini-services/mdnet-bridge (:3030) — same wire protocol (JSON connect
+   109→ * control + 0x01/0x02 tagged binary + arc handshake relay), so only the port
+   110→ * changes. Dev/test hook exposed on the `__game.net` debug surface
+   111→ * (boot/launcher.ts); the vanilla game has no analog (it owns the socket).
+   112→ */
+   113→let bridgePortOverride: number | null = null;
+   114→
+   115→/** Overrides (or resets with null) the bridge port for new connections. */
+   116→export function setBridgePort(port: number | null): void {
+   117→  bridgePortOverride =
+   118→    typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+   119→}
+   120→
+   121→/** The bridge port new connections use (override or the 3001 default). */
+   122→export function bridgePort(): number {
+   123→  return bridgePortOverride ?? DEFAULT_BRIDGE_PORT;
+   124→}
+   125→
+   126→/** The current bridge URL (DEFAULT_PROXY_URL shape; follows the override). */
+   127→export function currentProxyUrl(): string {
+   128→  return `/?XTransformPort=${bridgePort()}`;
+   129→}
+   130→
+   131→/**
+   132→ * Base the relative bridge URL resolves against. Browsers use the page origin
+   133→ * implicitly; non-browser runtimes (the bun static tests under agent-ctx/)
+   134→ * set this to the proxy's direct address via setProxyBase().
+   135→ */
+   136→let proxyBase: string | null = null;
+   137→
+   138→/** Test hook: resolve the bridge URL against an explicit base (bun tests). */
+   139→export function setProxyBase(base: string | null): void {
+   140→  proxyBase = base;
+   141→}
+   142→
+   143→export interface ProxyConnection {
+   144→  sessionId: string;
+   145→  send(data: Uint8Array): void;
+   146→  onData(handler: (data: Uint8Array) => void): void;
+   147→  close(): void;
+   148→}
+   149→
+   150→export interface TestResult {
+   151→  ok: boolean;
+   152→  /** Milliseconds until the proxy answered. */
+   153→  elapsedMs: number;
+   154→  sessionId?: string;
+   155→  error?: string;
+   156→}
+   157→
+   158→function normalizeUrl(url: string): string {
+   159→  // Gateway rule: never absolute; keep the XTransformPort query.
+   160→  if (/^wss?:\/\//i.test(url)) {
+   161→    try {
+   162→      const parsed = new URL(url);
+   163→      const port = parsed.searchParams.get('XTransformPort') ?? '3001';
+   164→      return `/?XTransformPort=${port}`;
+   165→    } catch {
+   166→      return DEFAULT_PROXY_URL;
+   167→    }
+   168→  }
+   169→  return url;
+   170→}
+   171→
+   172→/**
+   173→ * Candidate bridge WebSocket URLs, best first (W18-A5):
+   174→ *  1. the gateway transform URL (`/?XTransformPort=3001`, kept RELATIVE — on
+   175→ *     the public sandbox deployment the gateway forwards it to the proxy
+   176→ *     port; an absolute URL would break there),
+   177→ *  2. the same-host direct URL (`ws(s)://<page hostname>:3001/?XTransformPort=3001`)
+   178→ *     — local dev: `next dev` on :3000 has no WebSocket forwarding, so the
+   179→ *     gateway candidate is refused by the page origin; the browser can reach
+   180→ *     mini-services/proxy directly on PROXY_PORT 3001 (Bun.serve upgrades
+   181→ *     '/' with any query, proxy index.ts L129-135).
+   182→ * Callers advance to the next candidate when a WebSocket fails to OPEN
+   183→ * (transport error/close before onopen) — that is never a game-level error
+   184→ * and only surfaces to the user when every candidate fails.
+   185→ */
+   186→export function bridgeWsUrlCandidates(configured: string = currentProxyUrl()): string[] {
+   187→  const primary = bridgeWsUrlFor(normalizeUrl(configured));
+   188→  const candidates = [primary];
+   189→  if (proxyBase === null && typeof location !== 'undefined' && location.hostname.length > 0) {
+   190→    const portMatch = /XTransformPort=(\d+)/.exec(primary);
+   191→    const port = portMatch !== null ? portMatch[1] : '3001';
+   192→    const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+   193→    const direct = `${scheme}//${location.hostname}:${port}/?XTransformPort=${port}`;
+   194→    if (!candidates.includes(direct)) candidates.push(direct);
+   195→  }
+   196→  return candidates;
+   197→}
+   198→
+   199→/** Resolves one bridge URL against the test base (or the page origin). */
+   200→function bridgeWsUrlFor(normalized: string): string {
+   201→  if (proxyBase !== null) {
+   202→    try {
+   203→      return new URL(normalized, proxyBase).toString();
+   204→    } catch {
+   205→      return proxyBase;
+   206→    }
+   207→  }
+   208→  return normalized;
+   209→}
+   210→
+   211→function appSettings(): Settings {
+   212→  return (Core.settings as Settings | null) ?? sharedSettings;
+   213→}
+   214→
+   215→/**
+   216→ * Tests a proxy connection: opens the WS (bridgeWsUrlCandidates — the gateway
+   217→ * URL first, the same-host direct URL as local-dev fallback, W18-A5), sends
+   218→ * the connect control frame and waits for "connected" / "error" / timeout.
+   219→ * Resolves with the result.
+   220→ */
+   221→export async function testProxyConnection(cfg: ProxyConfig): Promise<TestResult> {
+   222→  const started = performance.now();
+   223→  const candidates = bridgeWsUrlCandidates(cfg.proxyUrl);
+   224→  const timeoutMs = cfg.timeoutMs ?? 5000;
+   225→
+   226→  return new Promise<TestResult>((resolve) => {
+   227→    let settled = false;
+   228→    let ws: WebSocket | null = null;
+   229→    let opened = false;
+   230→    let candidateIndex = 0;
+   231→    const timer = setTimeout(() => {
+   232→      fail(`Timed out after ${timeoutMs}ms`);
+   233→    }, timeoutMs);
+   234→
+   235→    const finish = (result: TestResult): void => {
+   236→      if (settled) return;
+   237→      settled = true;
+   238→      clearTimeout(timer);
+   239→      if (ws !== null) {
+   240→        try { ws.close(); } catch { /* already closed */ }
+   241→      }
+   242→      resolve(result);
+   243→    };
+   244→    const fail = (error: string): void => {
+   245→      finish({ ok: false, elapsedMs: performance.now() - started, error });
+   246→    };
+   247→
+   248→    // transport-level failure before open: try the next bridge URL (local dev
+   249→    // has no gateway on the page origin; the direct :3001 candidate follows)
+   250→    const transportFailed = (error: string): void => {
+   251→      if (settled) return;
+   252→      candidateIndex++;
+   253→      if (candidateIndex < candidates.length) {
+   254→        attempt();
+   255→        return;
+   256→      }
+   257→      fail(error);
+   258→    };
+   259→
+   260→    const attempt = (): void => {
+   261→      let socket: WebSocket;
+   262→      try {
+   263→        socket = new WebSocket(candidates[candidateIndex]);
+   264→      } catch (e) {
+   265→        transportFailed(e instanceof Error ? e.message : String(e));
+   266→        return;
+   267→      }
+   268→      ws = socket;
+   269→      opened = false;
+   270→      socket.binaryType = 'arraybuffer';
+   271→
+   272→      // W24-2 stale-handler guard: a candidate that failed to open still
+   273→      // delivers its own close/error events AFTER transportFailed advanced
+   274→      // to the next candidate (ws is reassigned below). Those stale events
+   275→      // must not advance the candidate list a second time — only events from
+   276→      // the CURRENT socket count (old sockets advance exactly once, via the
+   277→      // first of their error/close events).
+   278→      socket.onopen = () => {
+   279→        if (ws !== socket) return; // stale socket superseded by a later candidate
+   280→        opened = true;
+   281→        socket.send(JSON.stringify({
+   282→          type: 'connect',
+   283→          target: { host: cfg.host, port: cfg.port, protocol: 'tcp' },
+   284→          options: { transport: cfg.transport, timeoutMs },
+   285→        }));
+   286→      };
+   287→      socket.onmessage = (ev: MessageEvent) => {
+   288→        if (ws !== socket) return;
+   289→        if (typeof ev.data !== 'string') return; // binary — not expected before connected
+   290→        try {
+   291→          const msg = JSON.parse(ev.data) as { type?: string; sessionId?: string; error?: string };
+   292→          if (msg.type === 'connected') {
+   293→            finish({ ok: true, elapsedMs: performance.now() - started, sessionId: msg.sessionId });
+   294→          } else if (msg.type === 'error') {
+   295→            fail(msg.error ?? 'proxy rejected the connection');
+   296→          }
+   297→        } catch {
+   298→          fail('invalid proxy response');
+   299→        }
+   300→      };
+   301→      socket.onerror = () => {
+   302→        if (ws !== socket) return;
+   303→        if (!settled && !opened) transportFailed('WebSocket error (proxy unreachable?)');
+   304→      };
+   305→      socket.onclose = () => {
+   306→        if (ws !== socket) return;
+   307→        if (!settled && !opened) transportFailed('WebSocket closed before the connection was established');
+   308→      };
+   309→    };
+   310→
+   311→    attempt();
+   312→  });
+   313→}
+   314→
+   315→// ===========================================================================
+   316→// mindustry.net data types (Host subset + ServerGroup)
+   317→// ===========================================================================
+   318→
+   319→/** mindustry.net.Host — the fields JoinDialog cards display. */
+   320→export interface Host {
+   321→  name: string;
+   322→  address: string;
+   323→  port: number;
+   324→  mapname: string;
+   325→  wave: number;
+   326→  players: number;
+   327→  version: number;
+   328→  versionType: string;
+   329→  playerLimit: number;
+   330→  description: string;
+   331→  modeName: string | null;
+   332→  ping: number;
+   333→}
+   334→
+   335→/** mindustry.net.ServerGroup (Java ServerGroup.java) — hidden/favorite persist
+   336→ *  under settings keys `server-<name>-hidden` / `server-<name>-favorite`. */
+   337→export class ServerGroup {
+   338→  name: string;
+   339→  addresses: string[];
+   340→  prioritized = false;
+   341→
+   342→  constructor(name: string, addresses: string[], prioritized = false) {
+   343→    this.name = name;
+   344→    this.addresses = addresses;
+   345→    this.prioritized = prioritized;
+   346→  }
+   347→
+   348→  hidden(): boolean {
+   349→    return appSettings().getBool(this.key() + '-hidden', false);
+   350→  }
+   351→
+   352→  favorite(): boolean {
+   353→    return appSettings().getBool(this.key() + '-favorite', false);
+   354→  }
+   355→
+   356→  setHidden(hidden: boolean): void {
+   357→    appSettings().putBool(this.key() + '-hidden', hidden);
+   358→  }
+   359→
+   360→  setFavorite(favorite: boolean): void {
+   361→    appSettings().putBool(this.key() + '-favorite', favorite);
+   362→  }
+   363→
+   364→  key(): string {
+   365→    // Java: "server-" + (name.isEmpty() ? (addresses.length == 0 ? "" : addresses[0]) : name)
+   366→    return 'server-' + (this.name.length === 0 ? (this.addresses.length === 0 ? '' : this.addresses[0]) : this.name);
+   367→  }
+   368→}
+   369→
+   370→// ===========================================================================
+   371→// Community server list — vanilla JoinDialog.fetchServers / parseServerString
+   372→// ===========================================================================
+   373→
+   374→/** Java Vars.java L87-89: serverJsonURLs (v159.7 uses servers_v8.json). */
+   375→const SERVER_JSON_URLS = [
+   376→  'https://raw.githubusercontent.com/Anuken/MindustryServerList/master/servers_v8.json',
+   377→  'https://cdn.jsdelivr.net/gh/anuken/mindustryserverlist/servers_v8.json',
+   378→];
+   379→
+   380→/** Settings key the fetched list text is cached under (vanilla serverCacheFile). */
+   381→const SERVER_CACHE_KEY = 'servercache';
+   382→
+   383→let fetchedServersFlag = false;
+   384→let cachedGroups: ServerGroup[] = [];
+   385→
+   386→/** Whether the community list has been fetched this session (Java fetchedServers). */
+   387→export function communityServersFetched(): boolean {
+   388→  return fetchedServersFlag;
+   389→}
+   390→
+   391→/** The current community groups (fetched or cached; possibly empty pre-fetch). */
+   392→export function cachedCommunityGroups(): ServerGroup[] {
+   393→  return cachedGroups;
+   394→}
+   395→
+   396→/** Java JoinDialog.parseServerString (L716-732), plus the cached-file preload. */
+   397→export function parseServerString(str: string): ServerGroup[] {
+   398→  const groups: ServerGroup[] = [];
+   399→  let val: unknown;
+   400→  try {
+   401→    val = JSON.parse(str);
+   402→  } catch {
+   403→    return groups;
+   404→  }
+   405→  if (!Array.isArray(val)) return groups;
+   406→  for (const child of val) {
+   407→    if (typeof child !== 'object' || child === null) continue;
+   408→    const c = child as Record<string, unknown>;
+   409→    const name = typeof c['name'] === 'string' ? (c['name'] as string) : '';
+   410→    const prioritized = c['prioritized'] === true;
+   411→    let addresses: string[];
+   412→    const arr = c['addresses'] ?? (c['address'] !== null && typeof c['address'] === 'object' ? c['address'] : undefined);
+   413→    if (Array.isArray(arr)) {
+   414→      addresses = arr.map((a) => String(a));
+   415→    } else {
+   416→      addresses = [typeof c['address'] === 'string' ? (c['address'] as string) : '<invalid>'];
+   417→    }
+   418→    groups.push(new ServerGroup(name, addresses, prioritized));
+   419→  }
+   420→  // Java: servers.shuffle()
+   421→  for (let i = groups.length - 1; i > 0; i--) {
+   422→    const j = Math.floor(Math.random() * (i + 1));
+   423→    [groups[i], groups[j]] = [groups[j], groups[i]];
+   424→  }
+   425→  return groups;
+   426→}
+   427→
+   428→/**
+   429→ * Vanilla JoinDialog.fetchServers (L663-714): try each URL in order, first
+   430→ * success wins and is cached; on total failure fall back to the cache.
+   431→ * Browser note: fetch() is CORS-safe for both hosts.
+   432→ */
+   433→export async function fetchCommunityServers(): Promise<ServerGroup[]> {
+   434→  if (fetchedServersFlag) return cachedGroups;
+   435→
+   436→  // vanilla: preload the cache file if a previous fetch succeeded once
+   437→  const cachedText = appSettings().getString(SERVER_CACHE_KEY, '');
+   438→  if (cachedText.length > 0) {
+   439→    cachedGroups = parseServerString(cachedText);
+   440→  }
+   441→
+   442→  for (const url of SERVER_JSON_URLS) {
+   443→    try {
+   444→      const res = await fetch(url, { mode: 'cors' });
+   445→      if (!res.ok) continue;
+   446→      const text = await res.text();
+   447→      const groups = parseServerString(text);
+   448→      if (groups.length === 0) continue;
+   449→      appSettings().putString(SERVER_CACHE_KEY, text);
+   450→      cachedGroups = groups;
+   451→      fetchedServersFlag = true;
+   452→      return groups;
+   453→    } catch {
+   454→      // try the next URL (vanilla error handler L684-692)
+   455→    }
+   456→  }
+   457→  // outage: keep whatever the cache produced (possibly empty)
+   458→  return cachedGroups;
+   459→}
+   460→
+   461→// ===========================================================================
+   462→// Error taxonomy — vanilla Net.showError (net/Net.java L96-142)
+   463→// ===========================================================================
+   464→
+   465→/** Bundle keys Net.showError maps exceptions to (Net.java L108-127). */
+   466→export type NetErrorKind =
+   467→  | 'error.io' | 'error.mismatch' | 'error.invalidaddress' | 'error.unreachable'
+   468→  | 'error.timedout' | 'error.alreadyconnected' | 'error.any' | '';
+   469→
+   470→/**
+   471→ * Bridge-error adapter: the proxy relays bun/OS socket messages where Java
+   472→ * would throw typed exceptions. This maps each bridge string onto the message
+   473→ * of the Java exception it corresponds to, so classifyNetError below can run
+   474→ * the EXACT Net.showError substring logic (no extra buckets, no extra words —
+   475→ * W17-A8 fixes the W15 taxonomy that polluted unreachable/alreadyconnected).
+   476→ */
+   477→export function normalizeBridgeError(raw: string): string {
+   478→  const e = raw.toLowerCase();
+   479→  if (/econnrefused/.test(e)) return 'Connection refused';
+   480→  if (/ehostunreach|enetunreach|enotfound|eai_again|econnreset/.test(e)) return 'Unknown host';
+   481→  if (/eacces|eperm/.test(e)) return 'invalid address';
+   482→  if (/timeout|timed out/.test(e)) return 'connect timed out';
+   483→  if (/websocket/.test(e)) return 'Connection refused'; // proxy/transport unreachable
+   484→  return raw;
+   485→}
+   486→
+   487→/**
+   488→ * Net.showError's substring cascade, verbatim (Net.java L108-127), over the
+   489→ * lowercased message. Order matters: invalidaddress → unreachable → timedout
+   490→ * → alreadyconnected → any (the W15 version checked timedout first, which
+   491→ * mis-bucketed refusals as 连接超时). "timed out" is accepted beside
+   492→ * "timeout" because Java matches the exception TYPE there — the browser only
+   493→ * has messages (documented deviation).
+   494→ */
+   495→export function classifyNetError(raw: string): NetErrorKind {
+   496→  const error = raw.toLowerCase();
+   497→  // (1) BufferUnder/OverflowException | EOFException → error.io — typed in
+   498→  // Java; stream parse failures here surface as "mismatch" instead (2).
+   499→  if (error === 'mismatch' || error.includes('lz4')) {
+   500→    return 'error.mismatch';
+   501→  }
+   502→  if (error.includes('port out of range') || error.includes('invalid argument')
+   503→    || (error.includes('invalid') && error.includes('address'))
+   504→    || error.includes('address associated')) {
+   505→    return 'error.invalidaddress';
+   506→  }
+   507→  if (error.includes('connection refused') || error.includes('route to host')
+   508→    || error.includes('unknown host')) {
+   509→    return 'error.unreachable';
+   510→  }
+   511→  if (error.includes('timeout') || error.includes('timed out')) {
+   512→    return 'error.timedout';
+   513→  }
+   514→  if (error === 'alreadyconnected' || error.includes('connection is closed')) {
+   515→    return 'error.alreadyconnected';
+   516→  }
+   517→  if (error.length > 0) {
+   518→    return 'error.any';
+   519→  }
+   520→  return '';
+   521→}
+   522→
+   523→// ===========================================================================
+   524→// ConnectPacket — vanilla wire bytes (core/NetClient.java L91-120 +
+   525→// net/Packets.java L147-168 + ArcNetProvider.PacketSerializer + arc framing)
+   526→// ===========================================================================
+   527→
+   528→/** Java DataOutput.writeUTF (modified UTF-8; per UTF-16 code unit, 0x00 → 2 bytes). */
+   529→function writeUTFBytes(out: number[], s: string): void {
+   530→  const bytes: number[] = [];
+   531→  for (let i = 0; i < s.length; i++) {
+   532→    const c = s.charCodeAt(i);
+   533→    if (c !== 0 && c < 0x80) {
+   534→      bytes.push(c);
+   535→    } else if (c < 0x800) {
+   536→      bytes.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+   537→    } else {
+   538→      // includes unpaired surrogates, matching Java's per-unit encoder
+   539→      bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+   540→    }
+   541→  }
+   542→  if (bytes.length > 0xffff) bytes.length = 0xffff;
+   543→  out.push((bytes.length >> 8) & 0xff, bytes.length & 0xff);
+   544→  for (const b of bytes) out.push(b);
+   545→}
+   546→
+   547→/** arc TypeIO.writeString (io/TypeIO.java L1127-1135): b(1)+UTF or b(0) for null. */
+   548→function writeTypeIOString(out: number[], s: string | null): void {
+   549→  if (s != null) {
+   550→    out.push(1);
+   551→    writeUTFBytes(out, s);
+   552→  } else {
+   553→    out.push(0);
+   554→  }
+   555→}
+   556→
+   557→/** LZ4 literals-only compression now lives in packet-io.ts (lz4CompressLiterals). */
+   558→
+   559→export interface ConnectPacketParams {
+   560→  /** Java Version.build (159 for this port). */
+   561→  version: number;
+   562→  /** Java Version.type. */
+   563→  versionType: string;
+   564→  /** player.name. */
+   565→  name: string;
+   566→  /** locale string, e.g. "zh_CN". */
+   567→  locale: string;
+   568→  /** per-server usid (NetClient.getUsid L802-812). */
+   569→  usid: string;
+   570→  /** base64 8-byte platform uuid. */
+   571→  uuid: string;
+   572→  /** Vars.mobile. */
+   573→  mobile: boolean;
+   574→  /** player.color rgba8888 packed int (arc Color.rgba()). */
+   575→  color: number;
+   576→}
+   577→
+   578→/**
+   579→ * Builds the fully-framed ConnectPacket TCP bytes:
+   580→ *   [u16 frameLen][u8 id=3][u16 uncompressed len][u8 compression][payload]
+   581→ * — arc TcpConnection 2-byte prefix (NetSerializer.java L25-36) +
+   582→ *   PacketSerializer.write (ArcNetProvider.java L545-575) + ConnectPacket.write
+   583→ *   (Packets.java L147-168). Packet id 3: Net.java static block L46-56
+   584→ *   (0 StreamBegin, 1 StreamChunk, 2 WorldStream, 3 ConnectPacket).
+   585→ */
+   586→export function buildConnectPacket(p: ConnectPacketParams): Uint8Array {
+   587→  const payload: number[] = [];
+   588→  // buffer.i(Version.build)
+   589→  payload.push((p.version >> 24) & 0xff, (p.version >> 16) & 0xff, (p.version >> 8) & 0xff, p.version & 0xff);
+   590→  // TypeIO.writeString x4: versionType, name, locale, usid
+   591→  writeTypeIOString(payload, p.versionType);
+   592→  writeTypeIOString(payload, p.name);
+   593→  writeTypeIOString(payload, p.locale);
+   594→  writeTypeIOString(payload, p.usid);
+   595→  // 8 raw uuid bytes + 8-byte big-endian CRC32 long (server reads all 16 —
+   596→  // ConnectPacket.read does buffer.b(16); a uuid that does not decode to
+   597→  // exactly 8 bytes would shift every following field and the server would
+   598→  // drop the connection. Java's platform uuids are always 8-byte base64; a
+   599→  // corrupted settings value is normalized here instead of bricking the join
+   600→  // (documented deviation, W17-A8).)
+   601→  const decoded = base64Decode(p.uuid);
+   602→  const uuidBytes = new Uint8Array(8);
+   603→  for (let i = 0; i < 8; i++) uuidBytes[i] = decoded.length === 8 ? decoded[i] : (decoded[i % decoded.length] ?? 0);
+   604→  for (let i = 0; i < 8; i++) payload.push(uuidBytes[i]);
+   605→  const crc = new CRC32();
+   606→  crc.update(uuidBytes, 0, uuidBytes.length);
+   607→  // buffer.l(crc.getValue()): Java long = 8 bytes big-endian, upper 32 bits zero
+   608→  // (JS shifts are mod-32, so the zero high half is written explicitly)
+   609→  const crcVal = crc.getValue() >>> 0;
+   610→  payload.push(0, 0, 0, 0);
+   611→  payload.push((crcVal >>> 24) & 0xff, (crcVal >>> 16) & 0xff, (crcVal >>> 8) & 0xff, crcVal & 0xff);
+   612→  // b(mobile), i(color), b(mods.size = 0)
+   613→  payload.push(p.mobile ? 1 : 0);
+   614→  payload.push((p.color >>> 24) & 0xff, (p.color >>> 16) & 0xff, (p.color >>> 8) & 0xff, p.color & 0xff);
+   615→  payload.push(0);
+   616→
+   617→  const raw = new Uint8Array(payload);
+   618→  // PacketSerializer.write: [id][u16 uncompressed len][compression flag][data]
+   619→  // then arc TcpConnection prefixes a u16 frame length (NetSerializer L25-36)
+   620→  const compressed = raw.length >= 36; // PacketSerializer L566: only small packets skip lz4
+   621→  const framePayload = compressed ? lz4CompressLiterals(raw) : raw;
+   622→  const serLen = 1 + 2 + 1 + framePayload.length;
+   623→  const frame = new Uint8Array(2 + serLen);
+   624→  frame[0] = (serLen >> 8) & 0xff;
+   625→  frame[1] = serLen & 0xff;
+   626→  frame[2] = 3; // ConnectPacket id (Net.java L46-56)
+   627→  frame[3] = (raw.length >> 8) & 0xff;
+   628→  frame[4] = raw.length & 0xff;
+   629→  frame[5] = compressed ? 1 : 0;
+   630→  frame.set(framePayload, 6);
+   631→  return frame;
+   632→}
+   633→
+   634→/** Java NetClient.getUsid (core/NetClient.java L802-812): random 8-byte base64
+   635→ *  persisted per-ip under settings key "usid-<ip>". */
+   636→export function getUsid(ip: string): string {
+   637→  const s = appSettings();
+   638→  const key = 'usid-' + ip;
+   639→  const stored = s.getString(key, '');
+   640→  if (stored.length > 0) return stored;
+   641→  const bytes = new Uint8Array(8);
+   642→  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+   643→    crypto.getRandomValues(bytes);
+   644→  } else {
+   645→    for (let i = 0; i < 8; i++) bytes[i] = Math.floor(Math.random() * 256);
+   646→  }
+   647→  const result = base64Encode(bytes);
+   648→  s.putString(key, result);
+   649→  return result;
+   650→}
+   651→
+   652→// ===========================================================================
+   653→// The arcnet join client (W17-A8) — vanilla Net + NetClient over the bridge
+   654→// ===========================================================================
+   655→
+   656→/** Handlers for one join attempt; every vanilla UI reaction is a callback.
+   657→ *  Timing/semantics mirror the Java handlers 1:1 (see each comment). */
+   658→export interface JoinHandlers {
+   659→  /**
+   660→   * arc Connect event = RegisterUDP confirmed over TCP (arc Client.connect
+   661→   * L165-182). This is where vanilla NetClient's Connect handler runs
+   662→   * (NetClient.java L78-126): the ConnectPacket itself is sent by the client
+   663→   * BEFORE this callback fires (net.send at the handler tail).
+   664→   */
+   665→  onEstablish(): void;
+   666→  /** StreamBegin(type=world) — loadfrag.showProgressBar + "@receiving.world"
+   667→   *  with the byte-count label (NetClient.java L155-167). */
+   668→  onWorldStreamBegin(total: number): void;
+   669→  /** StreamChunk progress (Net.java L300-307: setProgress + snapProgress). */
+   670→  onWorldStreamProgress(got: number, total: number): void;
+   671→  /**
+   672→   * WorldStream complete: NetworkIO.loadWorld + finishConnecting both ran
+   673→   * (NetClient.java L145-153, L683-696) — state is playing, connectConfirm was
+   674→   * sent, clientLoaded=true. viewPos is the player x/y from the stream (the
+   675→   * Java analog is the server's later Call.setPosition; the port sets the
+   676→   * camera directly).
+   677→   */
+   678→  onWorldLoaded(viewPos: { x: number; y: number }): void;
+   679→  /** Call.kick(KickReason) — packet id 60 (NetClient.java L401-413). */
+   680→  onKickReason(reason: string): void;
+   681→  /** Call.kick(String) — packet id 61 (NetClient.java L415-420). */
+   682→  onKickString(text: string): void;
+   683→  /**
+   684→   * W23-D — server→client chat: packet 106 = sendMessage(String), packet 107 =
+   685→   * sendMessage(String message, String unformatted, Player playersender) (the
+   686→   * second form carries the sender's entity id, -1 = null). Java NetClient.java
+   687→   * L306-329 forwards `message` to ui.chatfrag.addMessage + Sounds.uiChat;
+   688→   * `unformatted`/`senderId` are null/-1 for the one-arg variant.
+   689→   */
+   690→  onChatMessage(message: string, unformatted: string | null, senderId: number): void;
+   691→  /** W23-D — Call.playerDisconnect(int) packet 88 (NetClient.java L516-521:
+   692→   *  the player entity leaves; the player list drops the row). */
+   693→  onPlayerDisconnect(playerid: number): void;
+   694→  /**
+   695→   * arc Disconnect event (NetClient.java L128-149). The reason is the DcReason
+   696→   * name: "closed" | "timeout" | "error".
+   697→   */
+   698→  onDisconnected(reason: 'closed' | 'timeout' | 'error'): void;
+   699→  /**
+   700→   * Connect-phase failure with the raw message; map it through
+   701→   * classifyNetError(normalizeBridgeError(raw)) exactly like Net.showError.
+   702→   */
+   703→  onFail(rawError: string): void;
+   704→}
+   705→
+   706→export interface JoinController {
+   707→  /** netClient.disconnectQuietly(): net.disconnect + no further callbacks. */
+   708→  cancel(): void;
+   709→  /** Whether the arc handshake finished (RegisterUDP seen). */
+   710→  established(): boolean;
+   711→}
+   712→
+   713→/** arc Client.connect handshake budget (ArcNetProvider.java L227: 5000ms). */
+   714→export const ARC_CONNECT_TIMEOUT_MS = 5000;
+   715→/** WebSocket-level open timeout (transport has no arc analog). */
+   716→export const WS_OPEN_TIMEOUT_MS = 8000;
+   717→
+   718→/** W18-A5 diagnostic: log unhandled in-world packets / UDP datagram sizes (dev only).
+   719→ *  Next.js inlines the LITERAL pattern process.env.NODE_ENV into client bundles
+   720→ *  (optional chaining defeats the replacement and leaves `process` undefined in
+   721→ *  the browser — W18-A5 fix). */
+   722→const NET_RX_DEBUG = process.env.NODE_ENV !== 'production';
+   723→
+   724→/** One in-flight world/asset stream (Net.StreamBuilder, Streamable.java). */
+   725→interface StreamBuilder {
+   726→  id: number;
+   727→  total: number;
+   728→  type: number;
+   729→  parts: Uint8Array[];
+   730→  got: number;
+   731→}
+   732→
+   733→interface ActiveJoin {
+   734→  ip: string;
+   735→  port: number;
+   736→  ws: WebSocket;
+   737→  decoder: TcpFrameDecoder;
+   738→  handlers: JoinHandlers;
+   739→  packet: ConnectPacketParams;
+   740→  tcpRegistered: boolean;
+   741→  udpRegistered: boolean;
+   742→  gameConnected: boolean;
+   743→  /** net.setClientLoaded — true once the world stream finished loading. */
+   744→  clientLoaded: boolean;
+   745→  cancelled: boolean;
+   746→  failed: boolean;
+   747→  streams: Map<number, StreamBuilder>;
+   748→  worldStreamId: number;
+   749→  lastTcpWrite: number;
+   750→  lastTcpRead: number;
+   751→  lastUdpWrite: number;
+   752→  timers: ReturnType<typeof setTimeout>[];
+   753→  keepAliveTimer: ReturnType<typeof setInterval> | null;
+   754→}
+   755→
+   756→/** The single live connection (Java Net.active — one client connection). */
+   757→let activeJoin: ActiveJoin | null = null;
+   758→
+   759→function closeActiveJoin(): void {
+   760→  const join = activeJoin;
+   761→  activeJoin = null;
+   762→  // Back to local singleplayer semantics — Java net.active() goes false here,
+   763→  // re-enabling the client-side wave logic (state.update's isNetClient gate).
+   764→  state.isNetClient = false;
+   765→  if (join === null) return;
+   766→  for (const t of join.timers) clearTimeout(t);
+   767→  join.timers.length = 0;
+   768→  if (join.keepAliveTimer !== null) {
+   769→    clearInterval(join.keepAliveTimer);
+   770→    join.keepAliveTimer = null;
+   771→  }
+   772→  try {
+   773→    join.ws.onclose = null;
+   774→    join.ws.onerror = null;
+   775→    join.ws.onmessage = null;
+   776→  } catch {
+   777→    /* already dead */
+   778→  }
+   779→  try {
+   780→    join.ws.close();
+   781→  } catch {
+   782→    /* already closed */
+   783→  }
+   784→}
+   785→
+   786→function sendTcp(join: ActiveJoin, framed: Uint8Array): void {
+   787→  if (activeJoin !== join || join.cancelled || join.failed) return;
+   788→  const out = new Uint8Array(framed.length + 1);
+   789→  out[0] = 0x01; // bridge channel tag: TCP data
+   790→  out.set(framed, 1);
+   791→  try {
+   792→    join.ws.send(out);
+   793→    join.lastTcpWrite = Date.now();
+   794→  } catch {
+   795→    // writing on a dead socket: arc throws; treat as disconnect
+   796→    finishDisconnected(join, 'closed');
+   797→  }
+   798→}
+   799→
+   800→function sendUdpDatagram(join: ActiveJoin, datagram: Uint8Array): void {
+   801→  if (activeJoin !== join || join.cancelled || join.failed) return;
+   802→  const out = new Uint8Array(datagram.length + 1);
+   803→  out[0] = 0x02; // bridge channel tag: UDP datagram (proxy arcnet relay)
+   804→  out.set(datagram, 1);
+   805→  try {
+   806→    join.ws.send(out);
+   807→    join.lastUdpWrite = Date.now();
+   808→  } catch {
+   809→    finishDisconnected(join, 'closed');
+   810→  }
+   811→}
+   812→
+   813→function failJoin(join: ActiveJoin, raw: string): void {
+   814→  if (activeJoin !== join || join.cancelled || join.failed) return;
+   815→  join.failed = true;
+   816→  const handlers = join.handlers;
+   817→  closeActiveJoin();
+   818→  handlers.onFail(raw);
+   819→}
+   820→
+   821→function finishDisconnected(join: ActiveJoin, reason: 'closed' | 'timeout' | 'error'): void {
+   822→  if (activeJoin !== join || join.cancelled || join.failed) return;
+   823→  const handlers = join.handlers;
+   824→  closeActiveJoin();
+   825→  handlers.onDisconnected(reason);
+   826→}
+   827→
+   828→/** Disconnect reason mapping for proxy close/WS-close strings → DcReason. */
+   829→function bridgeCloseReason(raw: string | undefined | null): 'closed' | 'timeout' | 'error' {
+   830→  const r = (raw ?? '').toLowerCase();
+   831→  if (r.includes('timeout')) return 'timeout';
+   832→  if (r.includes('closed')) return 'closed';
+   833→  return 'error';
+   834→}
+   835→
+   836→function handleFrame(join: ActiveJoin, frame: import('./packet-io').TcpFrame): void {
+   837→  join.lastTcpRead = Date.now();
+   838→  if (NET_RX_DEBUG) {
+   839→    // W18-A5 diagnostic: every decoded arc frame (dev only)
+   840→    console.log(`[net-rx] frame ${frame.kind === 'framework' ? `fw${frame.fwid}` : `id=${frame.id}`} len=${frame.kind === 'packet' ? frame.data.length : '-'}`);
+   841→  }
+   842→  if (frame.kind === 'framework') {
+   843→    if (frame.fwid === FRAMEWORK_REGISTER_TCP && !join.tcpRegistered) {
+   844→      // arc Client L270-282: RegisterTCP received; the UDP registration loop
+   845→      // is performed by the proxy's arcnet relay (browsers have no UDP).
+   846→      join.tcpRegistered = true;
+   847→      return;
+   848→    }
+   849→    if (frame.fwid === FRAMEWORK_REGISTER_UDP && !join.udpRegistered) {
+   850→      // arc Client L283-291: setConnected + notifyConnected → Mindustry
+   851→      // Connect event → NetClient handler sends the ConnectPacket.
+   852→      join.udpRegistered = true;
+   853→      join.gameConnected = true;
+   854→      sendTcp(join, buildConnectPacket(join.packet));
+   855→      join.handlers.onEstablish();
+   856→      return;
+   857→    }
+   858→    // keepAlive (server-side), ping, discover — arc consumes these silently.
+   859→    return;
+   860→  }
+   861→
+   862→  const { id, data } = frame;
+   863→  if (id === PACKET_STREAM_BEGIN) {
+   864→    // Net.java L292-298: streams.put(id, new StreamBuilder(begin, incremental))
+   865→    const begin = readStreamBegin(data);
+   866→    join.streams.set(begin.id, { id: begin.id, total: begin.total, type: begin.type, parts: [], got: 0 });
+   867→    if (begin.type === PACKET_WORLD_STREAM) {
+   868→      join.worldStreamId = begin.id;
+   869→      join.handlers.onWorldStreamBegin(begin.total);
+   870→    }
+   871→    return;
+   872→  }
+   873→  if (id === PACKET_STREAM_CHUNK) {
+   874→    // Net.java L299-316
+   875→    const chunk = readStreamChunk(data);
+   876→    const builder = join.streams.get(chunk.id);
+   877→    if (builder === undefined) {
+   878→      failJoin(join, 'mismatch'); // "Received stream chunk without a StreamBegin"
+   879→      return;
+   880→    }
+   881→    builder.parts.push(chunk.chunk);
+   882→    builder.got += chunk.chunk.length;
+   883→    if (builder.id === join.worldStreamId) {
+   884→      join.handlers.onWorldStreamProgress(builder.got, builder.total);
+   885→    }
+   886→    if (builder.got >= builder.total) {
+   887→      join.streams.delete(builder.id);
+   888→      if (builder.id === join.worldStreamId) {
+   889→        void onWorldStreamComplete(join, builder);
+   890→      }
+   891→    }
+   892→    return;
+   893→  }
+   894→  if (id === PACKET_KICK_REASON) {
+   895→    // NetClient.java L401-413: kick(KickReason) — 1-byte ordinal (TypeIO L825)
+   896→    const ordinal = data.length > 0 ? data[0] : 0;
+   897→    const reason = KICK_REASONS[ordinal] ?? 'kick';
+   898→    const handlers = join.handlers;
+   899→    join.cancelled = true; // disconnectQuietly: no further callbacks
+   900→    closeActiveJoin();
+   901→    handlers.onKickReason(reason);
+   902→    return;
+   903→  }
+   904→  if (id === PACKET_KICK_STRING) {
+   905→    // NetClient.java L415-420: kick(String) — TypeIO.writeString
+   906→    const pos = { p: 0 };
+   907→    const text = readTypeIOString(data, pos) ?? '';
+   908→    const handlers = join.handlers;
+   909→    join.cancelled = true;
+   910→    closeActiveJoin();
+   911→    handlers.onKickString(text);
+   912→    return;
+   913→  }
+   914→  if (id === PACKET_SEND_MESSAGE) {
+   915→    // NetClient.java L322-329: Call.sendMessage(String) — TypeIO.writeString.
+   916→    // No sender/unformatted (null / -1 in the callback).
+   917→    const pos = { p: 0 };
+   918→    const message = readTypeIOString(data, pos) ?? '';
+   919→    // W23-I concurrency guard: optional dispatch — the JoinHandlers interface
+   920→    // requires these, but dialogs.ts wiring can lag (cross-agent in-flight
+   921→    // state); a missing method must not crash the join on the server's
+   922→    // welcome message (packet 106 arrives right after connectConfirm).
+   923→    join.handlers.onChatMessage?.(message, null, -1);
+   924→    return;
+   925→  }
+   926→  if (id === PACKET_SEND_MESSAGE2) {
+   927→    // NetClient.java L306-320: Call.sendMessage(String, String, Player) —
+   928→    // writeString x2 + TypeIO.writeEntity (i32 sender id, -1 = null;
+   929→    // javap SendMessageCallPacket2.write).
+   930→    const pos = { p: 0 };
+   931→    const message = readTypeIOString(data, pos) ?? '';
+   932→    const unformatted = readTypeIOString(data, pos);
+   933→    let senderId = -1;
+   934→    if (pos.p + 4 <= data.length) {
+   935→      senderId = ((data[pos.p] << 24) | (data[pos.p + 1] << 16) | (data[pos.p + 2] << 8) | data[pos.p + 3]) | 0;
+   936→    }
+   937→    join.handlers.onChatMessage?.(message, unformatted, senderId);
+   938→    return;
+   939→  }
+   940→  if (id === PACKET_PLAYER_DISCONNECT) {
+   941→    // NetClient.java L516-521: Call.playerDisconnect(int) — Writes.i playerid.
+   942→    let playerid = -1;
+   943→    if (data.length >= 4) {
+   944→      playerid = ((data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3]) | 0;
+   945→    }
+   946→    join.handlers.onPlayerDisconnect?.(playerid);
+   947→    return;
+   948→  }
+   949→  // Other CallPackets (setRules, setPosition, labels, snapshots...) belong to
+   950→  // the in-world sync layer (future work) — queued in Java until
+   951→  // setClientLoaded, so discarding them here matches the pre-loaded window.
+   952→  if (NET_RX_DEBUG) {
+   953→    // W18-A5 diagnostic: which in-world packets the server actually pushes
+   954→    // (dev only — the discard bucket above is the shipped behavior).
+   955→    console.log(`[net-rx] unhandled packet id=${id} len=${data.length}`);
+   956→  }
+   957→}
+   958→
+   959→async function onWorldStreamComplete(join: ActiveJoin, builder: StreamBuilder): Promise<void> {
+   960→  if (activeJoin !== join || join.cancelled || join.failed) return;
+   961→  const total = builder.parts.reduce((n, p) => n + p.length, 0);
+   962→  const zlibBytes = new Uint8Array(total);
+   963→  let off = 0;
+   964→  for (const part of builder.parts) {
+   965→    zlibBytes.set(part, off);
+   966→    off += part.length;
+   967→  }
+   968→  try {
+   969→    // NetClient.java L145-149: NetworkIO.loadWorld(new InflaterInputStream(...))
+   970→    await loadWorldFromZlib(zlibBytes);
+   971→  } catch (e) {
+   972→    // Java: net.handleException → ArcNetException/parse errors map to
+   973→    // error.mismatch ("mismatch"); EOF-style truncation to error.io.
+   974→    failJoin(join, `mismatch (${e instanceof Error ? e.message : String(e)})`);
+   975→    return;
+   976→  }
+   977→  if (activeJoin !== join || join.cancelled || join.failed) return;
+   978→  // finishConnecting (NetClient.java L683-696): state playing FIRST, then the
+   979→  // connectConfirm post (the UI half — join.hide/loadfrag.hide — is the
+   980→  // onWorldLoaded callback).
+   981→  state.set(State.playing);
+   982→  // Java gates the whole Logic wave section on !net.active() — from here on
+   983→  // the SERVER owns waves (they arrive as in-world packets, not ported yet);
+   984→  // the client must not tick the timer or spawn enemies locally.
+   985→  state.isNetClient = true;
+   986→  const confirm = new Uint8Array(6);
+   987→  confirm[0] = 0; // u16 frame length = 4
+   988→  confirm[1] = 4;
+   989→  confirm[2] = PACKET_CONNECT_CONFIRM; // v160.8 packet id 34 (W21-A8), empty payload
+   990→  confirm[3] = 0; // u16 uncompressed length = 0
+   991→  confirm[4] = 0;
+   992→  confirm[5] = 0; // no compression
+   993→  sendTcp(join, confirm);
+   994→  join.clientLoaded = true;
+   995→  join.handlers.onWorldLoaded(netViewPos !== null ? { ...netViewPos } : { x: 0, y: 0 });
+   996→}
+   997→
+   998→/**
+   999→ * net.connect(ip, port) for the browser: WebSocket → proxy :3001 (arcnet
+  1000→ * handshake mode) → server TCP+UDP. The proxy performs the arc UDP
+  1001→ * registration on our behalf (mini-services/proxy/src/arcnet.ts); everything
+  1002→ * above the transport is byte-exact vanilla.
+  1003→ *
+  1004→ * A previous connection is closed first (JoinDialog.connect calls net.reset()
+  1005→ * before net.connect in vanilla — same effect; double-join is safe).
+  1006→ */
+  1007→export function joinNet(
+  1008→  ip: string,
+  1009→  port: number,
+  1010→  packet: ConnectPacketParams,
+  1011→  handlers: JoinHandlers,
+  1012→): JoinController {
+  1013→  // net.reset() (Net.java L352-358): close any active connection quietly.
+  1014→  closeActiveJoin();
+  1015→
+  1016→  const join: ActiveJoin = {
+  1017→    ip,
+  1018→    port,
+  1019→    ws: null as unknown as WebSocket, // assigned per bridge-URL attempt below
+  1020→    decoder: new TcpFrameDecoder(),
+  1021→    handlers,
+  1022→    packet,
+  1023→    tcpRegistered: false,
+  1024→    udpRegistered: false,
+  1025→    gameConnected: false,
+  1026→    clientLoaded: false,
+  1027→    cancelled: false,
+  1028→    failed: false,
+  1029→    streams: new Map(),
+  1030→    worldStreamId: -1,
+  1031→    lastTcpWrite: Date.now(),
+  1032→    lastTcpRead: Date.now(),
+  1033→    lastUdpWrite: Date.now(),
+  1034→    timers: [],
+  1035→    keepAliveTimer: null,
+  1036→  };
+  1037→  activeJoin = join;
+  1038→
+  1039→  const later = (fn: () => void, ms: number): void => {
+  1040→    join.timers.push(setTimeout(fn, ms));
+  1041→  };
+  1042→
+  1043→  // WebSocket must open promptly (the gateway/proxy is local) — cleared on open.
+  1044→  let wsOpenTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+  1045→    wsOpenTimer = null;
+  1046→    if (activeJoin === join && !join.cancelled && !join.failed) {
+  1047→      failJoin(join, 'WebSocket error (transport unreachable)');
+  1048→    }
+  1049→  }, WS_OPEN_TIMEOUT_MS);
+  1050→
+  1051→  // W18-A5: bridge URL candidates — the gateway transform URL first (public
+  1052→  // sandbox deployment), then the same-host direct proxy URL (local dev has
+  1053→  // no gateway in front of :3000). A failure to OPEN is transport-level and
+  1054→  // advances to the next candidate; only exhaustion becomes a join failure.
+  1055→  const candidates = bridgeWsUrlCandidates();
+  1056→  let candidateIndex = 0;
+  1057→
+  1058→  const transportFailed = (raw: string): void => {
+  1059→    if (activeJoin !== join || join.cancelled || join.failed) return;
+  1060→    candidateIndex++;
+  1061→    if (candidateIndex < candidates.length) {
+  1062→      attempt();
+  1063→      return;
+  1064→    }
+  1065→    failJoin(join, raw);
+  1066→  };
+  1067→
+  1068→  const attach = (ws: WebSocket): void => {
+  1069→    join.ws = ws;
+  1070→    ws.binaryType = 'arraybuffer';
+  1071→    let opened = false;
+  1072→
+  1073→    // W24-2 stale-handler guard (same class as testProxyConnection): after
+  1074→    // transportFailed advances to the next candidate, attach() reassigns
+  1075→    // join.ws — the previous candidate's own close/error events must not
+  1076→    // re-enter transportFailed a second time. Only the CURRENT socket's
+  1077→    // events count; a superseded socket is already closing on its own.
+  1078→    ws.onopen = () => {
+  1079→      if (join.ws !== ws) return;
+  1080→      if (activeJoin !== join) return;
+  1081→      opened = true;
+  1082→      if (wsOpenTimer !== null) {
+  1083→        clearTimeout(wsOpenTimer);
+  1084→        wsOpenTimer = null;
+  1085→      }
+  1086→      // bridge control frame — arcnet:true makes the proxy run the arc UDP
+  1087→      // registration loop and relay UDP datagrams (see proxy/src/arcnet.ts).
+  1088→      ws.send(JSON.stringify({
+  1089→        type: 'connect',
+  1090→        target: { host: ip, port, protocol: 'tcp' },
+  1091→        options: { transport: 'websocket', timeoutMs: ARC_CONNECT_TIMEOUT_MS, arcnet: true },
+  1092→      }));
+  1093→    };
+  1094→
+  1095→    ws.onmessage = (ev: MessageEvent) => {
+  1096→      if (join.ws !== ws) return;
+  1097→      if (activeJoin !== join || join.cancelled || join.failed) return;
+  1098→      if (typeof ev.data === 'string') {
+  1099→        try {
+  1100→          const msg = JSON.parse(ev.data) as { type?: string; message?: string; error?: string; reason?: string };
+  1101→          if (msg.type === 'connected') {
+  1102→            // TCP dial succeeded (pre-handshake; the game Connect event is the
+  1103→            // RegisterUDP frame below). arc Client.connect now waits for
+  1104→            // RegisterTCP within the 5000ms budget (SocketTimeoutException
+  1105→            // "Connected, but timed out during TCP registration."), then for
+  1106→            // the UDP registration confirmation.
+  1107→            join.lastTcpRead = Date.now();
+  1108→            later(() => {
+  1109→              if (activeJoin === join && !join.tcpRegistered) {
+  1110→                failJoin(join, 'Connected, but timed out during TCP registration.');
+  1111→              }
+  1112→            }, ARC_CONNECT_TIMEOUT_MS);
+  1113→            later(() => {
+  1114→              if (activeJoin === join && join.tcpRegistered && !join.udpRegistered) {
+  1115→                failJoin(join, `Connected, but timed out during UDP registration: ${ip}:${port}`);
+  1116→              }
+  1117→            }, ARC_CONNECT_TIMEOUT_MS);
+  1118→          } else if (msg.type === 'error') {
+  1119→            failJoin(join, msg.message ?? msg.error ?? 'connection error');
+  1120→          } else if (msg.type === 'closed') {
+  1121→            if (join.gameConnected) {
+  1122→              finishDisconnected(join, bridgeCloseReason(msg.reason ?? msg.message));
+  1123→            } else {
+  1124→              failJoin(join, msg.message ?? msg.reason ?? 'connection is closed');
+  1125→            }
+  1126→          }
+  1127→        } catch {
+  1128→          failJoin(join, 'invalid proxy response');
+  1129→        }
+  1130→        return;
+  1131→      }
+  1132→      const framed = new Uint8Array(ev.data as ArrayBuffer);
+  1133→      if (framed.length < 1) return;
+  1134→      if (NET_RX_DEBUG && framed[0] === 0x01) {
+  1135→        // W18-A5 diagnostic: every TCP relay chunk, first bytes hex
+  1136→        const head = Array.from(framed.subarray(0, Math.min(12, framed.length)))
+  1137→          .map((b) => b.toString(16).padStart(2, '0')).join(' ');
+  1138→        console.log(`[net-rx] tcp chunk len=${framed.length - 1} head=${head}`);
+  1139→      }
+  1140→      if (framed[0] === 0x01) {
+  1141→        // server TCP bytes → arc frames
+  1142→        let frames: import('./packet-io').TcpFrame[];
+  1143→        try {
+  1144→          frames = join.decoder.push(framed.subarray(1));
+  1145→        } catch (e) {
+  1146→          // LZ4Exception / framing errors → Net.handleException(ArcNetException)
+  1147→          // → Net.showError("mismatch") in Java.
+  1148→          failJoin(join, `mismatch (${e instanceof Error ? e.message : String(e)})`);
+  1149→          return;
+  1150→        }
+  1151→        for (const frame of frames) {
+  1152→          handleFrame(join, frame);
+  1153→          if (activeJoin !== join || join.cancelled || join.failed) return;
+  1154→        }
+  1155→      } else if (framed[0] === 0x02) {
+  1156→        // server UDP datagram (entity snapshots — in-world sync is future
+  1157→        // work; arc would notifyReceived here).
+  1158→        join.lastTcpRead = Date.now();
+  1159→        if (NET_RX_DEBUG) {
+  1160→          console.log(`[net-rx] udp datagram len=${framed.length - 1}`);
+  1161→        }
+  1162→      }
+  1163→    };
+  1164→
+  1165→    ws.onerror = () => {
+  1166→      if (join.ws !== ws) return;
+  1167→      if (activeJoin !== join || join.cancelled || join.failed) return;
+  1168→      if (!opened && !join.gameConnected) {
+  1169→        // transport-level failure — try the next bridge URL; this socket's
+  1170→        // stale events are neutralized by the join.ws identity guard above
+  1171→        transportFailed('WebSocket error (transport unreachable)');
+  1172→        return;
+  1173→      }
+  1174→      if (!join.gameConnected) {
+  1175→        failJoin(join, 'WebSocket error (transport unreachable)');
+  1176→      }
+  1177→    };
+  1178→
+  1179→    ws.onclose = () => {
+  1180→      if (join.ws !== ws) return;
+  1181→      if (activeJoin !== join || join.cancelled || join.failed) return;
+  1182→      if (!opened) {
+  1183→        transportFailed('connection is closed');
+  1184→        return;
+  1185→      }
+  1186→      if (join.gameConnected) {
+  1187→        finishDisconnected(join, 'closed');
+  1188→      } else {
+  1189→        failJoin(join, 'connection is closed');
+  1190→      }
+  1191→    };
+  1192→  };
+  1193→
+  1194→  const attempt = (): void => {
+  1195→    if (activeJoin !== join || join.cancelled || join.failed) return;
+  1196→    let ws: WebSocket;
+  1197→    try {
+  1198→      ws = new WebSocket(candidates[candidateIndex]);
+  1199→    } catch (e) {
+  1200→      transportFailed(e instanceof Error ? e.message : String(e));
+  1201→      return;
+  1202→    }
+  1203→    attach(ws);
+  1204→  };
+  1205→
+  1206→  attempt();
+  1207→
+  1208→  // arc Client.update keepAlive loop (Client.java L217-321, 1s tick):
+  1209→  //  - TCP keepAlive after 8s without a write (TcpConnection L16)
+  1210→  //  - UDP keepAlive datagram after 19s without a write (UdpConnection L16)
+  1211→  //  - close when the server has not been READ for 12s (TcpConnection L18 —
+  1212→  //    the server drops us on the same timeout)
+  1213→  join.keepAliveTimer = setInterval(() => {
+  1214→    if (activeJoin !== join || join.cancelled || join.failed) return;
+  1215→    const now = Date.now();
+  1216→    if (join.gameConnected) {
+  1217→      if (now - join.lastTcpWrite >= TCP_KEEPALIVE_MS) {
+  1218→        sendTcp(join, TCP_KEEPALIVE_FRAME);
+  1219→      }
+  1220→      if (join.udpRegistered && now - join.lastUdpWrite >= UDP_KEEPALIVE_MS) {
+  1221→        sendUdpDatagram(join, UDP_KEEPALIVE_DATAGRAM);
+  1222→      }
+  1223→    }
+  1224→    if (now - join.lastTcpRead >= TCP_TIMEOUT_MS) {
+  1225→      // arc Client.update: tcp.isTimedOut → close() → DcReason.closed
+  1226→      finishDisconnected(join, 'closed');
+  1227→    }
+  1228→  }, 1000);
+  1229→
+  1230→  return {
+  1231→    cancel(): void {
+  1232→      if (activeJoin !== join) return;
+  1233→      join.cancelled = true; // quiet disconnect (disconnectQuietly)
+  1234→      closeActiveJoin();
+  1235→    },
+  1236→    established(): boolean {
+  1237→      return join.gameConnected;
+  1238→    },
+  1239→  };
+  1240→}
+  1241→
+  1242→/** Whether a join/connection is currently live (Net.active/client()). */
+  1243→export function netActive(): boolean {
+  1244→  return activeJoin !== null;
+  1245→}
+  1246→
+  1247→/** Whether the last join finished its world load (net.clientLoaded). */
+  1248→export function netClientLoaded(): boolean {
+  1249→  return activeJoin !== null && activeJoin.clientLoaded;
+  1250→}
+  1251→
+  1252→// ===========================================================================
+  1253→// W23-D — in-game client calls (chat + quiet disconnect)
+  1254→// ===========================================================================
+  1255→
+  1256→/**
+  1257→ * Call.sendChatMessage(message) — ChatFragment.sendMessage (ChatFragment.java
+  1258→ * L236) → Call.sendChatMessage → Net.send(new SendChatMessageCallPacket, true)
+  1259→ * (javap Call.sendChatMessage: reliable=true). The packet payload is exactly
+  1260→ * TypeIO.writeString(message) (javap SendChatMessageCallPacket.write).
+  1261→ * Returns whether the packet could be sent (net.active + gameConnected).
+  1262→ */
+  1263→export function sendChatMessage(message: string): boolean {
+  1264→  const join = activeJoin;
+  1265→  if (join === null || !join.gameConnected || join.cancelled || join.failed) return false;
+  1266→  const payload: number[] = [];
+  1267→  writeTypeIOString(payload, message);
+  1268→  sendTcp(join, buildGamePacketFrame(PACKET_SEND_CHAT, new Uint8Array(payload)));
+  1269→  return true;
+  1270→}
+  1271→
+  1272→/**
+  1273→ * Call.pingLocation(player, x, y, text) — ChatFragment.checkPing
+  1274→ * (ChatFragment.java L202-219) → Call.pingLocation → client payload
+  1275→ * [f32 x][f32 y][TypeIO.writeString text] (javap PingLocationCallPacket.write
+  1276→ * — the Player entity is only written by the server broadcast). Returns
+  1277→ * whether the packet could be sent.
+  1278→ */
+  1279→export function sendPingLocation(x: number, y: number, text: string): boolean {
+  1280→  const join = activeJoin;
+  1281→  if (join === null || !join.gameConnected || join.cancelled || join.failed) return false;
+  1282→  const view = new DataView(new ArrayBuffer(8));
+  1283→  view.setFloat32(0, x, false); // big-endian (arc Writes.f)
+  1284→  view.setFloat32(4, y, false);
+  1285→  const payload: number[] = [];
+  1286→  for (let i = 0; i < 8; i++) payload.push(view.getUint8(i));
+  1287→  writeTypeIOString(payload, text);
+  1288→  sendTcp(join, buildGamePacketFrame(PACKET_PING_LOCATION, new Uint8Array(payload)));
+  1289→  return true;
+  1290→}
+  1291→
+  1292→/**
+  1293→ * netClient.disconnectQuietly() (NetClient.java L731-736): quiet=true,
+  1294→ * connecting=false, net.disconnect() — no dialogs, no further callbacks. The
+  1295→ * caller (PausedDialog.runExitSave for a net client) then resets to the menu.
+  1296→ */
+  1297→export function disconnectQuietly(): boolean {
+  1298→  if (activeJoin === null) return false;
+  1299→  const join = activeJoin;
+  1300→  join.cancelled = true; // quiet: the close fires no handler callbacks
+  1301→  closeActiveJoin();
+  1302→  return true;
+  1303→}
+  1304→

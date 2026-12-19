@@ -1,0 +1,1585 @@
+     1→/**
+     2→ * content-parser.ts — JSON content-pack parser (items / liquids / blocks /
+     3→ * bullets) for the web mod loader.
+     4→ *
+     5→ * Java reference: mindustry.mod.ContentParser (v159.7) + Mods#loadContent
+     6→ * (Mods.java L865-928):
+     7→ * - Folders: content/<type.name>s/ (lower-case, pluralized — Mods.java
+     8→ *   L875-877 `lower + (lower.endsWith("s") ? "" : "s")`), every .json/.hjson
+     9→ *   file, sorted per-mod by file name (LoadRun.compareTo L856-862).
+    10→ * - Two-phase parse (ContentParser.parse L1024-1054 + read()/finishParsing()
+    11→ *   L964-1014): ALL content instances are created + registered first, then
+    12→ *   their fields are read — cross references (block → bullet/item) resolve
+    13→ *   regardless of file order. Mirrored by `createPass` + `readPass` below.
+    14→ * - Content names are prefixed `<modname>-<name>` (block L592, item helper
+    15→ *   L931, liquid L710); a JSON entry whose name matches VANILLA content of
+    16→ *   the same type PATCHES it instead (locate L1100-1103).
+    17→ * - readBundle (L939-961): JSON "name"/"description" fields become bundle
+    18→ *   keys `<type>.<contentName>.name/.description` and are removed.
+    19→ * - readFields (L1265-1330): unknown fields produce a warning, never a
+    20→ *   crash; "requirements"-style string forms ("copper/25", L467-470) are
+    21→ *   accepted.
+    22→ * - Block specifics (L578-616): "type" resolves the Block subclass
+    23→ *   (default "Block", L592); `requirements` + hidden buildVisibility ⇒
+    24→ *   shown (L610-612); size cap maxBlockSize=12 (L605-606).
+    25→ * - Bullet (L186-190): "type" resolves the BulletType subclass, default
+    26→ *   BasicBulletType.
+    27→ *
+    28→ * Port deviations (documented, see W21-A9.md):
+    29→ * - Java resolves block/bullet subclasses from ClassMap (any of ~200 game
+    30→ *   classes). The port maps the common content-pack types explicitly
+    31→ *   (BLOCK_TYPES / BULLET_TYPES below); unknown types fall back to the base
+    32→ *   class with a warning instead of failing the mod.
+    33→ * - Behaviors: the vanilla content wave attaches Buildings in
+    34→ *   world/blocks/apply.ts; the loader attaches the matching Build class for
+    35→ *   the mapped families (crafter/conveyor/turret/generator/pump/storage…),
+    36→ *   mirroring apply.ts's `attach()` flags.
+    37→ * - Not parsed (out of P0 scope): units, weathers, planets, statuses,
+    38→ *   effects, scheme-meshes, mod dependencies. Files are counted + skipped.
+    39→ */
+    40→
+    41→import { ContentType, content } from '@/game/mindustry/core/content';
+    42→import { Color } from '@/game/arc/graphics/color';
+    43→import { Core } from '@/game/core';
+    44→import { bundle } from '@/game/mindustry/core/bundles';
+    45→import { Item, Liquid, CellLiquid, ItemStack, StatusEffect } from '@/game/mindustry/type/types';
+    46→import { StatusEffects } from '@/game/mindustry/content/statuses';
+    47→import {
+    48→  Block,
+    49→  Category,
+    50→  BuildVisibility,
+    51→  BlockGroup,
+    52→} from '@/game/mindustry/world/block';
+    53→import {
+    54→  GenericCrafter,
+    55→  AttributeCrafter,
+    56→  HeatCrafter,
+    57→  WallBlock,
+    58→  DoorBlock,
+    59→  ConveyorBlock,
+    60→  JunctionBlock,
+    61→  RouterBlock,
+    62→  SorterBlock,
+    63→  OverflowGateBlock,
+    64→  ItemBridgeBlock,
+    65→  DirectionBridgeBlock,
+    66→  DirectionLiquidBridgeBlock,
+    67→  ItemTurretBlock,
+    68→  PowerTurretBlock,
+    69→  LaserTurretBlock,
+    70→  LiquidTurretBlock,
+    71→  ContinuousTurretBlock,
+    72→  ContinuousLiquidTurretBlock,
+    73→  TractorBeamTurretBlock,
+    74→  PointDefenseTurretBlock,
+    75→  BuildTurretBlock,
+    76→  BatteryBlock,
+    77→  ConsumeGeneratorBlock,
+    78→  ThermalGeneratorBlock,
+    79→  SolarGeneratorBlock,
+    80→  HeaterGeneratorBlock,
+    81→  PowerNodeBlock,
+    82→  PowerDiodeBlock,
+    83→  BeamNodeBlock,
+    84→  LightBlockDef,
+    85→  NuclearReactorBlock,
+    86→  ImpactReactorBlock,
+    87→  VariableReactorBlock,
+    88→  PumpBlock,
+    89→  SolidPumpBlock,
+    90→  FrackerBlock,
+    91→  ConduitBlock,
+    92→  LiquidBlockDef,
+    93→  LiquidRouterBlock,
+    94→  LiquidJunctionBlock,
+    95→  LiquidBridgeBlock,
+    96→  StorageBlock,
+    97→  CoreBlockDef,
+    98→  UnloaderBlock,
+    99→  GenericDrill,
+   100→  BeamDrillBlock,
+   101→  BurstDrillBlock,
+   102→  SeparatorBlock,
+   103→  WallCrafterBlock,
+   104→  HeatProducerBlock,
+   105→  HeatConductorBlock,
+   106→  IncineratorBlock,
+   107→  ItemIncineratorBlock,
+   108→  FloorBlock,
+   109→  OverlayFloorBlock,
+   110→  ShallowLiquidBlock,
+   111→  OreBlock,
+   112→  SteamVentBlock,
+   113→  StaticWallBlock,
+   114→  TallBlockDef,
+   115→  TreeBlockDef,
+   116→  SeaBushBlock,
+   117→  SeaweedBlock,
+   118→  PropBlock,
+   119→  CliffBlock,
+   120→  ColoredWallBlock,
+   121→  StaticPropBlock,
+   122→  StaticTreeBlock,
+   123→  RemoveWallBlock,
+   124→  RemoveOreBlock,
+   125→  ColoredFloorBlock,
+   126→  EmptyFloorBlock,
+   127→  RuneOverlayBlock,
+   128→  MendProjectorBlock,
+   129→  OverdriveProjectorBlock,
+   130→  ForceProjectorBlock,
+   131→  RegenProjectorBlock,
+   132→  ShockwaveTowerBlock,
+   133→  ShieldWallBlock,
+   134→  BaseShieldBlock,
+   135→  ShockMineBlock,
+   136→  RadarBlock,
+   137→  AutoDoorBlock,
+   138→  StackConveyorBlock,
+   139→  DuctBlock,
+   140→  DuctRouterBlock,
+   141→  DuctBridgeBlock,
+   142→  OverflowDuctBlock,
+   143→  DirectionalUnloaderBlock,
+   144→  MassDriverBlock,
+   145→  ItemSourceBlock,
+   146→  LiquidSourceBlock,
+   147→  ItemVoidBlock,
+   148→  LiquidVoidBlock,
+   149→  PowerSourceBlock,
+   150→  PowerVoidBlock,
+   151→  UnitFactoryBlock,
+   152→  ReconstructorBlock,
+   153→  UnitAssemblerBlock,
+   154→  UnitAssemblerModuleBlock,
+   155→  RepairTowerBlock,
+   156→  RepairTurretBlock,
+   157→  UnitCargoLoaderBlock,
+   158→  UnitCargoUnloadPointBlock,
+   159→  PayloadConveyorBlock,
+   160→  PayloadRouterBlock,
+   161→  PayloadDeconstructorBlock,
+   162→  PayloadMassDriverBlock,
+   163→  LogicBlockDef,
+   164→  MemoryBlockDef,
+   165→  MessageBlockDef,
+   166→  SwitchBlockDef,
+   167→  LogicDisplayBlock,
+   168→  TileableLogicDisplayBlock,
+   169→  CanvasBlockDef,
+   170→  LaunchPadBlock,
+   171→  LandingPadBlock,
+   172→  AcceleratorBlock,
+   173→  ThrusterBlock,
+   174→  TargetDummyBlock,
+   175→  LiquidStack,
+   176→  ConsumeItemFlammableDef,
+   177→  ConsumeItemRadioactiveDef,
+   178→  ConsumeItemExplodeDef,
+   179→  ConsumeCoolantDef,
+   180→  ConsumeLiquidsDef,
+   181→  type AmmoData,
+   182→} from '@/game/mindustry/content/blocks-def';
+   183→import {
+   184→  BasicBulletType,
+   185→  ArtilleryBulletType,
+   186→  MissileBulletType,
+   187→  FlakBulletType,
+   188→} from '@/game/mindustry/entities/bullets';
+   189→import { parseModJson } from './manifest';
+   190→import type { ZipArchive } from './zip-reader';
+   191→
+   192→// ---------------------------------------------------------------------------
+   193→// result types
+   194→// ---------------------------------------------------------------------------
+   195→
+   196→export interface ContentFileError {
+   197→  file: string;
+   198→  error: string;
+   199→}
+   200→
+   201→/** Per-mod content registration report (surfaced in the ModsDialog + smoke). */
+   202→export interface ContentParseResult {
+   203→  items: number;
+   204→  liquids: number;
+   205→  blocks: number;
+   206→  bullets: number;
+   207→  /** vanilla content entries patched by this mod (name list). */
+   208→  patched: string[];
+   209→  /** content types present in the zip but skipped by this loader. */
+   210→  skipped: Record<string, number>;
+   211→  sprites: number;
+   212→  /** sounds/*.ogg|mp3|wav decoded + registered (W23-G). */
+   213→  sounds: number;
+   214→  bundleKeys: number;
+   215→  scripts: string[];
+   216→  errors: ContentFileError[];
+   217→  warnings: string[];
+   218→}
+   219→
+   220→export function emptyParseResult(): ContentParseResult {
+   221→  return {
+   222→    items: 0, liquids: 0, blocks: 0, bullets: 0,
+   223→    patched: [], skipped: {}, sprites: 0, sounds: 0, bundleKeys: 0, scripts: [],
+   224→    errors: [], warnings: [],
+   225→  };
+   226→}
+   227→
+   228→/** Java Mods.metaFiles L34 (content mods): metadata file names, priority order. */
+   229→export const META_FILES = ['mod.json', 'mod.hjson', 'mod.hmeta'] as const;
+   230→
+   231→/** Finds + parses the manifest of an archive (Mods.findMeta + loadMod L1085). */
+   232→export function findManifestEntry(archive: ZipArchive): { name: string; text: string } | null {
+   233→  for (const name of META_FILES) {
+   234→    const entry = archive.getRooted(name) ?? archive.get(name);
+   235→    if (entry != null) return { name, text: new TextDecoder().decode(entry.data) };
+   236→  }
+   237→  return null;
+   238→}
+   239→
+   240→// ---------------------------------------------------------------------------
+   241→// shared field-reading helpers
+   242→// ---------------------------------------------------------------------------
+   243→
+   244→/** Java Strings.stripColors-equivalent colors for logs only; field copy. */
+   245→function warnOnce(result: ContentParseResult, message: string): void {
+   246→  if (result.warnings.length < 64) result.warnings.push(message);
+   247→}
+   248→
+   249→/** Java ContentParser.readFields L1281 — unknown fields warn, never throw. */
+   250→function unknownField(result: ContentParseResult, file: string, field: string, kind: string): void {
+   251→  warnOnce(result, `[${file}] Unknown field '${field}' for ${kind} (ignored)`);
+   252→}
+   253→
+   254→function num(value: unknown, fallback: number): number {
+   255→  if (typeof value === 'number' && Number.isFinite(value)) return value;
+   256→  if (typeof value === 'string') {
+   257→    const parsed = Number(value);
+   258→    if (Number.isFinite(parsed) && value.trim().length > 0) return parsed;
+   259→  }
+   260→  return fallback;
+   261→}
+   262→
+   263→function bool(value: unknown, fallback: boolean): boolean {
+   264→  if (typeof value === 'boolean') return value;
+   265→  if (value === 'true') return true;
+   266→  if (value === 'false') return false;
+   267→  return fallback;
+   268→}
+   269→
+   270→/** Java Color.valueOf — hex strings with optional '#', 6 or 8 digits. */
+   271→function color(value: unknown, fallback: Color): Color {
+   272→  if (typeof value === 'string') {
+   273→    try {
+   274→      return new Color().setHex(value);
+   275→    } catch {
+   276→      return fallback;
+   277→    }
+   278→  }
+   279→  return fallback;
+   280→}
+   281→
+   282→function itemByName(name: string): Item | null {
+   283→  return content.getByName<Item>(ContentType.item, name);
+   284→}
+   285→
+   286→function liquidByName(name: string): Liquid | null {
+   287→  return content.getByName<Liquid>(ContentType.liquid, name);
+   288→}
+   289→
+   290→function statusByName(name: string): StatusEffect | null {
+   291→  const direct = content.getByName<StatusEffect>(ContentType.status, name);
+   292→  if (direct != null) return direct;
+   293→  const field = (StatusEffects as unknown as Record<string, unknown>)[name];
+   294→  return field instanceof StatusEffect ? field : null;
+   295→}
+   296→
+   297→/** ContentParser.readBundle (L939-961): "name"/"description" → bundle keys. */
+   298→function readBundleFields(
+   299→  type: string, contentName: string, value: Record<string, unknown>, result: ContentParseResult,
+   300→): void {
+   301→  const key = `${type}.${contentName}`;
+   302→  if (typeof value['name'] === 'string' && !bundle.has(`${key}.name`)) {
+   303→    bundle.properties.set(`${key}.name`, value['name']);
+   304→    result.bundleKeys++;
+   305→  }
+   306→  delete value['name'];
+   307→  if (typeof value['description'] === 'string' && !bundle.has(`${key}.description`)) {
+   308→    bundle.properties.set(`${key}.description`, value['description']);
+   309→    result.bundleKeys++;
+   310→  }
+   311→  delete value['description'];
+   312→  if (typeof value['details'] === 'string' && !bundle.has(`${key}.details`)) {
+   313→    bundle.properties.set(`${key}.details`, value['details']);
+   314→    result.bundleKeys++;
+   315→  }
+   316→  delete value['details'];
+   317→}
+   318→
+   319→/** Content reference resolution (Java ContentParser.locate L1100-1103):
+   320→ *  exact name (vanilla or already-registered) → <mod>-prefixed name. */
+   321→function resolveItem(name: string, mod: string): Item | null {
+   322→  return itemByName(name) ?? itemByName(`${mod}-${name}`);
+   323→}
+   324→
+   325→function resolveLiquid(name: string, mod: string): Liquid | null {
+   326→  return liquidByName(name) ?? liquidByName(`${mod}-${name}`);
+   327→}
+   328→
+   329→function resolveStatus(name: string, mod: string): StatusEffect | null {
+   330→  return statusByName(name) ?? statusByName(`${mod}-${name}`);
+   331→}
+   332→
+   333→/** Java "copper/25" string ItemStack form (ContentParser L467-470) + object/array forms. */
+   334→function parseItemStack(
+   335→  value: unknown, mod: string, file: string, result: ContentParseResult,
+   336→): ItemStack | null {
+   337→  if (typeof value === 'string') {
+   338→    const slash = value.indexOf('/');
+   339→    if (slash !== -1) {
+   340→      const item = resolveItem(value.slice(0, slash).trim(), mod);
+   341→      const amount = Number.parseInt(value.slice(slash + 1).trim(), 10);
+   342→      if (item != null && Number.isFinite(amount)) return new ItemStack(item, amount);
+   343→    }
+   344→    warnOnce(result, `[${file}] Invalid item stack '${value}'`);
+   345→    return null;
+   346→  }
+   347→  if (value !== null && typeof value === 'object') {
+   348→    const rec = value as Record<string, unknown>;
+   349→    const item = typeof rec['item'] === 'string' ? resolveItem(rec['item'], mod) : null;
+   350→    const amount = num(rec['amount'], 0);
+   351→    if (item != null) return new ItemStack(item, amount);
+   352→    warnOnce(result, `[${file}] Invalid item stack (unknown item '${String(rec['item'])}')`);
+   353→  }
+   354→  return null;
+   355→}
+   356→
+   357→function parseItemStackArray(value: unknown, mod: string, file: string, result: ContentParseResult): ItemStack[] {
+   358→  if (!Array.isArray(value)) return [];
+   359→  const out: ItemStack[] = [];
+   360→  for (const entry of value) {
+   361→    const stack = parseItemStack(entry, mod, file, result);
+   362→    if (stack != null) out.push(stack);
+   363→  }
+   364→  return out;
+   365→}
+   366→
+   367→// ---------------------------------------------------------------------------
+   368→// block "type" → port class map (Java ClassMap resolution subset)
+   369→// ---------------------------------------------------------------------------
+   370→
+   371→type BlockCtor = new (name: string) => Block;
+   372→
+   373→/** JSON "type" value → port Block subclass.
+   374→ *
+   375→ *  Java reference: ContentParser.resolve (L1433-1458) looks the name up in
+   376→ *  ClassMap.classes (~200 block classes); the port maps the classes it has
+   377→ *  1:1 in blocks-def.ts. resolveBlockType() below applies Java's
+   378→ *  capitalize-first-letter fallback (L1438: `Character.isLowerCase(...)
+   379→ *  ? Strings.capitalize(base) : base`) so mods writing `itemTurret` / `floor`
+   380→ *  resolve like Java. Unknown types fall back to base Block with a warning
+   381→ *  (Java: resolve() defaults to the passed base class with a warn, L1453-1455). */
+   382→const BLOCK_TYPES: Record<string, BlockCtor> = {
+   383→  Block,
+   384→  GenericCrafter,
+   385→  AttributeCrafter,
+   386→  HeatCrafter,
+   387→  SolidCrafter: GenericCrafter, // pre-v7 alias, no separate port class
+   388→  Wall: WallBlock,
+   389→  ArmorWall: WallBlock,
+   390→  StaticWall: StaticWallBlock,
+   391→  ColoredWall: ColoredWallBlock,
+   392→  ShieldWall: ShieldWallBlock,
+   393→  BaseShield: BaseShieldBlock,
+   394→  RemoveWall: RemoveWallBlock,
+   395→  ShockMine: ShockMineBlock,
+   396→  Door: DoorBlock,
+   397→  AutoDoor: AutoDoorBlock,
+   398→  TallBlock: TallBlockDef,
+   399→  TreeBlock: TreeBlockDef,
+   400→  StaticTree: StaticTreeBlock,
+   401→  StaticProp: StaticPropBlock,
+   402→  Prop: PropBlock,
+   403→  Cliff: CliffBlock,
+   404→  SeaBush: SeaBushBlock,
+   405→  Seaweed: SeaweedBlock,
+   406→  Conveyor: ConveyorBlock,
+   407→  ArmoredConveyor: ConveyorBlock,
+   408→  StackConveyor: StackConveyorBlock,
+   409→  Duct: DuctBlock,
+   410→  DuctRouter: DuctRouterBlock,
+   411→  DuctBridge: DuctBridgeBlock,
+   412→  DuctJunction: JunctionBlock,
+   413→  OverflowDuct: OverflowDuctBlock,
+   414→  Junction: JunctionBlock,
+   415→  Router: RouterBlock,
+   416→  Sorter: SorterBlock,
+   417→  OverflowGate: OverflowGateBlock,
+   418→  ItemBridge: ItemBridgeBlock,
+   419→  BufferedItemBridge: ItemBridgeBlock,
+   420→  DirectionBridge: DirectionBridgeBlock,
+   421→  DirectionLiquidBridge: DirectionLiquidBridgeBlock,
+   422→  MassDriver: MassDriverBlock,
+   423→  DirectionalUnloader: DirectionalUnloaderBlock,
+   424→  Unloader: UnloaderBlock,
+   425→  ItemSource: ItemSourceBlock,
+   426→  LiquidSource: LiquidSourceBlock,
+   427→  ItemVoid: ItemVoidBlock,
+   428→  LiquidVoid: LiquidVoidBlock,
+   429→  ItemTurret: ItemTurretBlock,
+   430→  PowerTurret: PowerTurretBlock,
+   431→  LaserTurret: LaserTurretBlock,
+   432→  LiquidTurret: LiquidTurretBlock,
+   433→  ContinuousTurret: ContinuousTurretBlock,
+   434→  ContinuousLiquidTurret: ContinuousLiquidTurretBlock,
+   435→  TractorBeamTurret: TractorBeamTurretBlock,
+   436→  PointDefenseTurret: PointDefenseTurretBlock,
+   437→  BuildTurret: BuildTurretBlock,
+   438→  Battery: BatteryBlock,
+   439→  ConsumeGenerator: ConsumeGeneratorBlock,
+   440→  ThermalGenerator: ThermalGeneratorBlock,
+   441→  SolarGenerator: SolarGeneratorBlock,
+   442→  HeaterGenerator: HeaterGeneratorBlock,
+   443→  PowerNode: PowerNodeBlock,
+   444→  LongPowerNode: PowerNodeBlock,
+   445→  PowerDiode: PowerDiodeBlock,
+   446→  BeamNode: BeamNodeBlock,
+   447→  LightBlock: LightBlockDef,
+   448→  NuclearReactor: NuclearReactorBlock,
+   449→  ImpactReactor: ImpactReactorBlock,
+   450→  VariableReactor: VariableReactorBlock,
+   451→  PowerSource: PowerSourceBlock,
+   452→  PowerVoid: PowerVoidBlock,
+   453→  Pump: PumpBlock,
+   454→  SolidPump: SolidPumpBlock,
+   455→  Fracker: FrackerBlock,
+   456→  Conduit: ConduitBlock,
+   457→  ArmoredConduit: ConduitBlock,
+   458→  LiquidBlock: LiquidBlockDef,
+   459→  LiquidRouter: LiquidRouterBlock,
+   460→  LiquidJunction: LiquidJunctionBlock,
+   461→  LiquidBridge: LiquidBridgeBlock,
+   462→  StorageBlock: StorageBlock,
+   463→  CoreBlock: CoreBlockDef,
+   464→  Drill: GenericDrill,
+   465→  BeamDrill: BeamDrillBlock,
+   466→  BurstDrill: BurstDrillBlock,
+   467→  Separator: SeparatorBlock,
+   468→  WallCrafter: WallCrafterBlock,
+   469→  HeatProducer: HeatProducerBlock,
+   470→  HeatConductor: HeatConductorBlock,
+   471→  Incinerator: IncineratorBlock,
+   472→  ItemIncinerator: ItemIncineratorBlock,
+   473→  Floor: FloorBlock,
+   474→  OverlayFloor: OverlayFloorBlock,
+   475→  ShallowLiquid: ShallowLiquidBlock,
+   476→  OreBlock: OreBlock,
+   477→  SteamVent: SteamVentBlock,
+   478→  ColoredFloor: ColoredFloorBlock,
+   479→  EmptyFloor: EmptyFloorBlock,
+   480→  RuneOverlay: RuneOverlayBlock,
+   481→  MendProjector: MendProjectorBlock,
+   482→  OverdriveProjector: OverdriveProjectorBlock,
+   483→  ForceProjector: ForceProjectorBlock,
+   484→  RegenProjector: RegenProjectorBlock,
+   485→  ShockwaveTower: ShockwaveTowerBlock,
+   486→  Radar: RadarBlock,
+   487→  UnitFactory: UnitFactoryBlock,
+   488→  Reconstructor: ReconstructorBlock,
+   489→  UnitAssembler: UnitAssemblerBlock,
+   490→  UnitAssemblerModule: UnitAssemblerModuleBlock,
+   491→  RepairTower: RepairTowerBlock,
+   492→  RepairTurret: RepairTurretBlock,
+   493→  UnitCargoLoader: UnitCargoLoaderBlock,
+   494→  UnitCargoUnloadPoint: UnitCargoUnloadPointBlock,
+   495→  PayloadConveyor: PayloadConveyorBlock,
+   496→  PayloadRouter: PayloadRouterBlock,
+   497→  PayloadDeconstructor: PayloadDeconstructorBlock,
+   498→  PayloadMassDriver: PayloadMassDriverBlock,
+   499→  LogicBlock: LogicBlockDef,
+   500→  MemoryBlock: MemoryBlockDef,
+   501→  MessageBlock: MessageBlockDef,
+   502→  SwitchBlock: SwitchBlockDef,
+   503→  LogicDisplay: LogicDisplayBlock,
+   504→  TileableLogicDisplay: TileableLogicDisplayBlock,
+   505→  CanvasBlock: CanvasBlockDef,
+   506→  LaunchPad: LaunchPadBlock,
+   507→  LandingPad: LandingPadBlock,
+   508→  Accelerator: AcceleratorBlock,
+   509→  Thruster: ThrusterBlock,
+   510→  TargetDummy: TargetDummyBlock,
+   511→};
+   512→
+   513→/** Java ContentParser.resolve (L1433-1458): capitalize a lower-case first
+   514→ *  letter before the ClassMap lookup (L1438), warn + default when unknown
+   515→ *  (L1453-1455 — Java defaults to the passed base class, here Block). */
+   516→function resolveBlockType(typeName: string, file: string, result: ContentParseResult): string {
+   517→  let key = typeName;
+   518→  if (key.length > 0 && key[0] === key[0]!.toLowerCase() && key[0] !== key[0]!.toUpperCase()) {
+   519→    key = key[0]!.toUpperCase() + key.slice(1);
+   520→  }
+   521→  if (key in BLOCK_TYPES) return key;
+   522→  warnOnce(result, `[${file}] Unknown block type '${typeName}' — using base Block (Java: class resolution)`);
+   523→  return 'Block';
+   524→}
+   525→
+   526→/** Bullet "type" → port BulletType subclass (default BasicBulletType, Java L186).
+   527→ *  Laser bullet classes extend BulletType (not BasicBulletType) and fall
+   528→ *  back to BasicBulletType with a warning — documented limitation. */
+   529→const BULLET_TYPES: Record<string, new (speed?: number, damage?: number, sprite?: string) => BasicBulletType> = {
+   530→  BasicBulletType,
+   531→  ArtilleryBulletType,
+   532→  MissileBulletType,
+   533→  FlakBulletType,
+   534→};
+   535→/** Behavior families: attach the port's Build class (apply.ts attach pattern). */
+   536→type BehaviorFamily =
+   537→  | 'crafter' | 'conveyor' | 'junction' | 'router' | 'sorter' | 'bridge'
+   538→  | 'item-turret' | 'power-turret' | 'laser-turret' | 'liquid-turret'
+   539→  | 'battery' | 'consume-generator' | 'thermal-generator' | 'solar-generator'
+   540→  | 'power-node' | 'pump' | 'solid-pump' | 'conduit' | 'liquid-router' | 'liquid-junction'
+   541→  | 'liquid-bridge' | 'storage' | 'core' | 'unloader'
+   542→  | 'drill' | 'beam-drill' | 'burst-drill' | 'separator' | 'wall-crafter'
+   543→  | 'heat-crafter' | 'heat-producer' | 'heat-conductor' | 'heater-generator'
+   544→  | 'variable-reactor' | 'nuclear-reactor' | 'power-diode'
+   545→  | 'mend-projector' | 'overdrive-projector' | 'force-projector'
+   546→  | 'shockwave-tower' | 'radar' | 'repair-tower'
+   547→  | 'duct' | 'duct-router' | 'duct-junction' | 'overflow-duct'
+   548→  | 'stack-conveyor' | 'mass-driver'
+   549→  | 'logic' | 'memory' | 'message' | 'switch'
+   550→  | 'launch-pad' | 'accelerator' | 'unit-factory' | 'reconstructor'
+   551→  | 'item-source' | 'liquid-source' | 'item-void' | 'power-source';
+   552→
+   553→const TYPE_BEHAVIOR: Record<string, BehaviorFamily> = {
+   554→  GenericCrafter: 'crafter', AttributeCrafter: 'crafter', HeatCrafter: 'heat-crafter', SolidCrafter: 'crafter',
+   555→  Conveyor: 'conveyor', ArmoredConveyor: 'conveyor',
+   556→  Junction: 'junction', Router: 'router', Sorter: 'sorter', OverflowGate: 'router',
+   557→  ItemBridge: 'bridge', BufferedItemBridge: 'bridge', DuctBridge: 'bridge',
+   558→  DuctJunction: 'junction',
+   559→  ItemTurret: 'item-turret', PowerTurret: 'power-turret', LaserTurret: 'laser-turret', LiquidTurret: 'liquid-turret',
+   560→  Battery: 'battery',
+   561→  ConsumeGenerator: 'consume-generator', ThermalGenerator: 'thermal-generator', SolarGenerator: 'solar-generator',
+   562→  HeaterGenerator: 'heater-generator', VariableReactor: 'variable-reactor', NuclearReactor: 'nuclear-reactor',
+   563→  PowerNode: 'power-node', LongPowerNode: 'power-node', PowerDiode: 'power-diode',
+   564→  Pump: 'pump', SolidPump: 'solid-pump', Fracker: 'solid-pump',
+   565→  Conduit: 'conduit', ArmoredConduit: 'conduit', LiquidRouter: 'liquid-router', LiquidJunction: 'liquid-junction',
+   566→  LiquidBridge: 'liquid-bridge',
+   567→  StorageBlock: 'storage', CoreBlock: 'core', Unloader: 'unloader', DirectionalUnloader: 'unloader',
+   568→  Drill: 'drill', BeamDrill: 'beam-drill', BurstDrill: 'burst-drill',
+   569→  Separator: 'separator', WallCrafter: 'wall-crafter',
+   570→  HeatProducer: 'heat-producer', HeatConductor: 'heat-conductor',
+   571→  MendProjector: 'mend-projector', OverdriveProjector: 'overdrive-projector', ForceProjector: 'force-projector',
+   572→  ShockwaveTower: 'shockwave-tower', Radar: 'radar', RepairTower: 'repair-tower',
+   573→  Duct: 'duct', DuctRouter: 'duct-router', OverflowDuct: 'overflow-duct',
+   574→  StackConveyor: 'stack-conveyor', MassDriver: 'mass-driver',
+   575→  LogicBlock: 'logic', MemoryBlock: 'memory', MessageBlock: 'message', SwitchBlock: 'switch',
+   576→  LaunchPad: 'launch-pad', Accelerator: 'accelerator',
+   577→  UnitFactory: 'unit-factory', Reconstructor: 'reconstructor',
+   578→  ItemSource: 'item-source', LiquidSource: 'liquid-source', ItemVoid: 'item-void', PowerSource: 'power-source',
+   579→};
+   580→
+   581→// Behavior Build classes — the same modules apply.ts attaches vanilla content
+   582→// with. The loader runs after applyBlockBehaviors() in the boot order (and
+   583→// the bun smoke harness imports the content graph first), so these are
+   584→// module-cache hits, never fresh cycle entries.
+   585→import {
+   586→  GenericCrafterBuild, PumpBuild, SolidPumpBuild, DrillBuild,
+   587→  BurstDrillBuild, SeparatorBuild, WallCrafterBuild,
+   588→} from '@/game/mindustry/world/blocks/production';
+   589→import {
+   590→  ConveyorBuild,
+   591→  JunctionBuild,
+   592→  RouterBuild,
+   593→  SorterBuild,
+   594→  ItemBridgeBuild,
+   595→  ConduitBuild,
+   596→  LiquidRouterBuild,
+   597→  LiquidJunctionBuild,
+   598→  LiquidBridgeBuild,
+   599→  DuctBuild,
+   600→  DuctRouterBuild,
+   601→  DuctJunctionBuild,
+   602→  OverflowDuctBuild,
+   603→  ItemSourceBuild,
+   604→  LiquidSourceBuild,
+   605→  ItemVoidBuild,
+   606→} from '@/game/mindustry/world/blocks/distribution';
+   607→import {
+   608→  ItemTurretBuild,
+   609→  PowerTurretBuild,
+   610→  LaserTurretBuild,
+   611→  LiquidTurretBuild,
+   612→} from '@/game/mindustry/world/blocks/turrets';
+   613→import {
+   614→  BatteryBuild,
+   615→  ConsumeGeneratorBuild,
+   616→  ThermalGeneratorBuild,
+   617→  SolarGeneratorBuild,
+   618→  PowerNodeBuild,
+   619→  PowerSourceBuild,
+   620→  NuclearReactorBuild,
+   621→} from '@/game/mindustry/world/blocks/powerblocks';
+   622→import { StorageBuild, CoreBuild, UnloaderBuild } from '@/game/mindustry/world/blocks/storage';
+   623→import {
+   624→  MendProjectorBuild,
+   625→  OverdriveProjectorBuild,
+   626→  ForceProjectorBuild,
+   627→  ShockwaveTowerBuild,
+   628→  RadarBuild,
+   629→  RepairTowerBuild,
+   630→} from '@/game/mindustry/world/blocks/defense';
+   631→import {
+   632→  HeatCrafterBuild,
+   633→  HeatProducerBuild,
+   634→  HeatConductorBuild,
+   635→  HeaterGeneratorBuild,
+   636→  VariableReactorBuild,
+   637→} from '@/game/mindustry/world/blocks/heat';
+   638→import { PowerDiodeBuild } from '@/game/mindustry/world/blocks/power2';
+   639→import { StackConveyorBuild, MassDriverBuild } from '@/game/mindustry/world/blocks/transport2';
+   640→import {
+   641→  LogicBuild,
+   642→  MemoryBuild,
+   643→  MessageBuild,
+   644→  SwitchBuild,
+   645→} from '@/game/mindustry/world/blocks/logicblocks';
+   646→import { LaunchPadBuild, AcceleratorBuild } from '@/game/mindustry/world/blocks/launch';
+   647→import { UnitFactoryBuild, ReconstructorBuild } from '@/game/mindustry/world/blocks/units';
+   648→import type { Building } from '@/game/mindustry/world/building';
+   649→
+   650→type BuildFactory = () => Building;
+   651→
+   652→const BEHAVIOR_FACTORIES: Record<BehaviorFamily, BuildFactory> = {
+   653→  crafter: () => new GenericCrafterBuild(),
+   654→  conveyor: () => new ConveyorBuild(),
+   655→  junction: () => new JunctionBuild(),
+   656→  router: () => new RouterBuild(),
+   657→  sorter: () => new SorterBuild(),
+   658→  bridge: () => new ItemBridgeBuild(),
+   659→  'item-turret': () => new ItemTurretBuild(),
+   660→  'power-turret': () => new PowerTurretBuild(),
+   661→  'laser-turret': () => new LaserTurretBuild(),
+   662→  'liquid-turret': () => new LiquidTurretBuild(),
+   663→  battery: () => new BatteryBuild(),
+   664→  'consume-generator': () => new ConsumeGeneratorBuild(),
+   665→  'thermal-generator': () => new ThermalGeneratorBuild(),
+   666→  'solar-generator': () => new SolarGeneratorBuild(),
+   667→  'power-node': () => new PowerNodeBuild(),
+   668→  pump: () => new PumpBuild(),
+   669→  'solid-pump': () => new SolidPumpBuild(),
+   670→  conduit: () => new ConduitBuild(),
+   671→  'liquid-router': () => new LiquidRouterBuild(),
+   672→  'liquid-junction': () => new LiquidJunctionBuild(),
+   673→  'liquid-bridge': () => new LiquidBridgeBuild(),
+   674→  storage: () => new StorageBuild(),
+   675→  core: () => new CoreBuild(),
+   676→  unloader: () => new UnloaderBuild(),
+   677→  drill: () => new DrillBuild(),
+   678→  'beam-drill': () => new DrillBuild(),
+   679→  'burst-drill': () => new BurstDrillBuild(),
+   680→  separator: () => new SeparatorBuild(),
+   681→  'wall-crafter': () => new WallCrafterBuild(),
+   682→  'heat-crafter': () => new HeatCrafterBuild(),
+   683→  'heat-producer': () => new HeatProducerBuild(),
+   684→  'heat-conductor': () => new HeatConductorBuild(),
+   685→  'heater-generator': () => new HeaterGeneratorBuild(),
+   686→  'variable-reactor': () => new VariableReactorBuild(),
+   687→  'nuclear-reactor': () => new NuclearReactorBuild(),
+   688→  'power-diode': () => new PowerDiodeBuild(),
+   689→  'mend-projector': () => new MendProjectorBuild(),
+   690→  'overdrive-projector': () => new OverdriveProjectorBuild(),
+   691→  'force-projector': () => new ForceProjectorBuild(),
+   692→  'shockwave-tower': () => new ShockwaveTowerBuild(),
+   693→  radar: () => new RadarBuild(),
+   694→  'repair-tower': () => new RepairTowerBuild(),
+   695→  duct: () => new DuctBuild(),
+   696→  'duct-router': () => new DuctRouterBuild(),
+   697→  'duct-junction': () => new DuctJunctionBuild(),
+   698→  'overflow-duct': () => new OverflowDuctBuild(),
+   699→  'stack-conveyor': () => new StackConveyorBuild(),
+   700→  'mass-driver': () => new MassDriverBuild(),
+   701→  logic: () => new LogicBuild(),
+   702→  memory: () => new MemoryBuild(),
+   703→  message: () => new MessageBuild(),
+   704→  switch: () => new SwitchBuild(),
+   705→  'launch-pad': () => new LaunchPadBuild(),
+   706→  accelerator: () => new AcceleratorBuild(),
+   707→  'unit-factory': () => new UnitFactoryBuild(),
+   708→  reconstructor: () => new ReconstructorBuild(),
+   709→  'item-source': () => new ItemSourceBuild(),
+   710→  'liquid-source': () => new LiquidSourceBuild(),
+   711→  'item-void': () => new ItemVoidBuild(),
+   712→  'power-source': () => new PowerSourceBuild(),
+   713→};
+   714→
+   715→/** Attach the family Build to a parsed block (apply.ts attach() semantics). */
+   716→function attachBehavior(type: string, block: Block): void {
+   717→  const family = TYPE_BEHAVIOR[type];
+   718→  if (family === undefined) return; // walls/floors/props/payload families: no Build needed
+   719→  block.buildType = BEHAVIOR_FACTORIES[family];
+   720→  // apply.ts attach() flags: keep the behavior classes' expectations true.
+   721→  switch (family) {
+   722→    case 'crafter': block.update = true; block.hasItems = true; if (block.itemCapacity <= 0) block.itemCapacity = 10; break;
+   723→    case 'conveyor': block.update = true; block.hasItems = true; if (block.itemCapacity <= 0) block.itemCapacity = 3; break;
+   724→    case 'junction': case 'router': case 'sorter': case 'bridge': block.update = true; block.hasItems = true; break;
+   725→    case 'item-turret': block.update = true; block.hasItems = true; block.hasLiquids = true; if (block.itemCapacity <= 0) block.itemCapacity = 10; break;
+   726→    case 'power-turret': case 'laser-turret': block.update = true; block.hasPower = true; block.hasLiquids = true; break;
+   727→    case 'liquid-turret': block.update = true; block.hasLiquids = true; if (block.liquidCapacity < 0) block.liquidCapacity = 10; break;
+   728→    case 'battery': block.hasPower = true; break;
+   729→    case 'consume-generator': block.update = true; block.hasPower = true; block.hasItems = true; break;
+   730→    case 'thermal-generator': case 'solar-generator': block.update = true; block.hasPower = true; break;
+   731→    case 'heater-generator': case 'variable-reactor': block.update = true; block.hasPower = true; block.hasLiquids = true; break;
+   732→    case 'nuclear-reactor': block.update = true; block.hasPower = true; block.hasItems = true; block.hasLiquids = true; break;
+   733→    case 'power-node': block.hasPower = true; break;
+   734→    case 'power-diode': block.hasPower = true; break;
+   735→    case 'pump': case 'solid-pump': block.update = true; block.hasLiquids = true; if (block.liquidCapacity < 0) block.liquidCapacity = 10; break;
+   736→    case 'conduit': case 'liquid-router': case 'liquid-junction': block.hasLiquids = true; break;
+   737→    case 'liquid-bridge': block.update = true; block.hasLiquids = true; break;
+   738→    case 'storage': case 'core': block.hasItems = true; if (block.itemCapacity <= 0) block.itemCapacity = 10; break;
+   739→    case 'unloader': block.update = true; block.hasItems = true; break;
+   740→    case 'drill': case 'beam-drill': case 'burst-drill': block.update = true; block.hasItems = true; break;
+   741→    case 'separator': case 'wall-crafter': block.update = true; block.hasItems = true; break;
+   742→    case 'heat-crafter': block.update = true; block.hasItems = true; break;
+   743→    case 'heat-producer': case 'heat-conductor': block.update = true; break;
+   744→    case 'mend-projector': block.update = true; block.hasItems = true; block.hasPower = true; break;
+   745→    case 'overdrive-projector': block.update = true; block.hasItems = true; block.hasPower = true; block.hasLiquids = true; break;
+   746→    case 'force-projector': case 'shockwave-tower': block.update = true; block.hasPower = true; block.hasLiquids = true; break;
+   747→    case 'radar': block.update = true; block.hasPower = true; break;
+   748→    case 'repair-tower': block.update = true; block.hasPower = true; block.hasLiquids = true; break;
+   749→    case 'duct': case 'duct-router': case 'overflow-duct': block.update = true; block.hasItems = true; break;
+   750→    case 'duct-junction': block.update = true; block.hasItems = true; break;
+   751→    case 'stack-conveyor': block.update = true; block.hasItems = true; break;
+   752→    case 'mass-driver': block.update = true; block.hasItems = true; block.hasPower = true; break;
+   753→    case 'logic': case 'memory': case 'message': case 'switch': block.update = true; break;
+   754→    case 'launch-pad': block.update = true; block.hasItems = true; block.hasPower = true; break;
+   755→    case 'accelerator': block.update = true; block.hasPower = true; break;
+   756→    case 'unit-factory': case 'reconstructor': block.update = true; block.hasItems = true; block.hasPower = true; block.hasLiquids = true; break;
+   757→    case 'item-source': case 'item-void': block.update = true; block.hasItems = true; break;
+   758→    case 'liquid-source': block.update = true; block.hasLiquids = true; break;
+   759→    case 'power-source': block.hasPower = true; break;
+   760→  }
+   761→}
+   762→
+   763→// ---------------------------------------------------------------------------
+   764→// per-type field readers
+   765→// ---------------------------------------------------------------------------
+   766→
+   767→function readItemFields(item: Item, value: Record<string, unknown>, file: string, result: ContentParseResult): void {
+   768→  for (const [field, raw] of Object.entries(value)) {
+   769→    switch (field) {
+   770→      case 'color': item.color = color(raw, item.color); break;
+   771→      case 'hardness': item.hardness = num(raw, item.hardness); break;
+   772→      case 'cost': item.cost = num(raw, item.cost); break;
+   773→      case 'explosiveness': item.explosiveness = num(raw, item.explosiveness); break;
+   774→      case 'flammability': item.flammability = num(raw, item.flammability); break;
+   775→      case 'radioactivity': item.radioactivity = num(raw, item.radioactivity); break;
+   776→      case 'charge': item.charge = num(raw, item.charge); break;
+   777→      case 'healthScaling': item.healthScaling = num(raw, item.healthScaling); break;
+   778→      case 'lowPriority': item.lowPriority = bool(raw, item.lowPriority); break;
+   779→      case 'buildable': item.buildable = bool(raw, item.buildable); break;
+   780→      case 'hidden': item.hidden = bool(raw, item.hidden); break;
+   781→      case 'alwaysUnlocked': item.alwaysUnlocked = bool(raw, item.alwaysUnlocked); break;
+   782→      case 'frames': item.frames = num(raw, item.frames); break;
+   783→      case 'transitionFrames': item.transitionFrames = num(raw, item.transitionFrames); break;
+   784→      case 'frameTime': item.frameTime = num(raw, item.frameTime); break;
+   785→      case 'research': break; // tech-tree attach — not ported
+   786→      default: unknownField(result, file, field, `item '${item.name}'`); break;
+   787→    }
+   788→  }
+   789→}
+   790→
+   791→function readLiquidFields(liquid: Liquid, mod: string, value: Record<string, unknown>, file: string, result: ContentParseResult): void {
+   792→  for (const [field, raw] of Object.entries(value)) {
+   793→    switch (field) {
+   794→      case 'color': liquid.color = color(raw, liquid.color); break;
+   795→      case 'barColor': liquid.barColor = color(raw, liquid.barColor ?? Color.white.cpy()); break;
+   796→      case 'lightColor': liquid.lightColor = color(raw, liquid.lightColor); break;
+   797→      case 'gasColor': liquid.gasColor = color(raw, liquid.gasColor); break;
+   798→      case 'flammability': liquid.flammability = num(raw, liquid.flammability); break;
+   799→      case 'temperature': liquid.temperature = num(raw, liquid.temperature); break;
+   800→      case 'heatCapacity': liquid.heatCapacity = num(raw, liquid.heatCapacity); break;
+   801→      case 'viscosity': liquid.viscosity = num(raw, liquid.viscosity); break;
+   802→      case 'explosiveness': liquid.explosiveness = num(raw, liquid.explosiveness); break;
+   803→      case 'boilPoint': liquid.boilPoint = num(raw, liquid.boilPoint); break;
+   804→      case 'gas': liquid.gas = bool(raw, liquid.gas); break;
+   805→      case 'hidden': liquid.hidden = bool(raw, liquid.hidden); break;
+   806→      case 'alwaysUnlocked': liquid.alwaysUnlocked = bool(raw, liquid.alwaysUnlocked); break;
+   807→      case 'coolant': liquid.coolant = bool(raw, liquid.coolant); break;
+   808→      case 'incinerable': liquid.incinerable = bool(raw, liquid.incinerable); break;
+   809→      case 'moveThroughBlocks': liquid.moveThroughBlocks = bool(raw, liquid.moveThroughBlocks); break;
+   810→      case 'blockReactive': liquid.blockReactive = bool(raw, liquid.blockReactive); break;
+   811→      case 'capPuddles': liquid.capPuddles = bool(raw, liquid.capPuddles); break;
+   812→      case 'particleEffect': if (typeof raw === 'string') liquid.particleEffect = raw; break;
+   813→      case 'particleSpacing': liquid.particleSpacing = num(raw, liquid.particleSpacing); break;
+   814→      case 'vaporEffect': if (typeof raw === 'string') liquid.vaporEffect = raw; break;
+   815→      case 'effect': {
+   816→        if (typeof raw === 'string') {
+   817→          const effect = statusByName(raw) ?? statusByName(`${mod}-${raw}`);
+   818→          if (effect != null) liquid.effect = effect;
+   819→          else warnOnce(result, `[${file}] Unknown status effect '${raw}' for liquid '${liquid.name}'`);
+   820→        }
+   821→        break;
+   822→      }
+   823→      case 'canStayOn': {
+   824→        if (Array.isArray(raw)) {
+   825→          for (const entry of raw) {
+   826→            if (typeof entry === 'string') {
+   827→              const other = liquidByName(entry) ?? liquidByName(`${mod}-${entry}`);
+   828→              if (other != null && other !== liquid) liquid.canStayOn.add(other);
+   829→            }
+   830→          }
+   831→        }
+   832→        break;
+   833→      }
+   834→      case 'type': break; // consumed by the creator
+   835→      case 'research': break; // tech-tree attach — not ported
+   836→      default: unknownField(result, file, field, `liquid '${liquid.name}'`); break;
+   837→    }
+   838→  }
+   839→}
+   840→
+   841→/** Java ContentParser.readBlockConsumers (L523-575) — the "consumes" object.
+   842→ *  W23-H: liquids/coolant/powerBuffered/remove + item-filter consumers
+   843→ *  added (Java L542-570); each maps to the port's blocks-def Consume class
+   844→ *  (consume(Consume) is the port's generic Block.consume). */
+   845→function readBlockConsumers(block: Block, mod: string, consumes: Record<string, unknown>, file: string, result: ContentParseResult): void {
+   846→  for (const [kind, raw] of Object.entries(consumes)) {
+   847→    switch (kind) {
+   848→      case 'item': {
+   849→        const stack = parseItemStack(raw, mod, file, result);
+   850→        if (stack != null) block.consumeItems([stack]);
+   851→        break;
+   852→      }
+   853→      case 'items': {
+   854→        if (Array.isArray(raw)) {
+   855→          const stacks = parseItemStackArray(raw, mod, file, result);
+   856→          if (stacks.length > 0) block.consumeItems(stacks);
+   857→        } else if (typeof raw === 'string') {
+   858→          const stack = parseItemStack(raw, mod, file, result);
+   859→          if (stack != null) block.consumeItems([stack]);
+   860→        }
+   861→        break;
+   862→      }
+   863→      case 'itemsBoost': { // Java L552-553: ConsumeItems + boost
+   864→        const stacks = Array.isArray(raw) ? parseItemStackArray(raw, mod, file, result) : [];
+   865→        if (stacks.length > 0) {
+   866→          const cons = block.consumeItems(stacks);
+   867→          cons.booster = true;
+   868→        }
+   869→        break;
+   870→      }
+   871→      case 'itemFlammable': { // Java L543 → ConsumeItemFlammable
+   872→        block.consume(new ConsumeItemFlammableDef(num((raw as Record<string, unknown>)?.['minFlammability'] ?? raw, 0.2)));
+   873→        break;
+   874→      }
+   875→      case 'itemRadioactive': { // Java L544 → ConsumeItemRadioactive
+   876→        block.consume(new ConsumeItemRadioactiveDef(num((raw as Record<string, unknown>)?.['minRadioactivity'] ?? raw, 0.2)));
+   877→        break;
+   878→      }
+   879→      case 'itemExplode': { // Java L547 → ConsumeItemExplode
+   880→        block.consume(new ConsumeItemExplodeDef(num((raw as Record<string, unknown>)?.['threshold'] ?? raw, 0.5)));
+   881→        break;
+   882→      }
+   883→      case 'liquid': {
+   884→        // Java L482-489: the "water/0.1" string shorthand is accepted too
+   885→        if (typeof raw === 'string') {
+   886→          const slash = raw.indexOf('/');
+   887→          if (slash !== -1) {
+   888→            const liquid = resolveLiquid(raw.slice(0, slash).trim(), mod);
+   889→            const amount = Number.parseFloat(raw.slice(slash + 1).trim());
+   890→            if (liquid != null && Number.isFinite(amount)) block.consumeLiquid(liquid, amount);
+   891→            else warnOnce(result, `[${file}] Unknown liquid in consumes.liquid '${raw}'`);
+   892→            break;
+   893→          }
+   894→        }
+   895→        if (raw !== null && typeof raw === 'object') {
+   896→          const rec = raw as Record<string, unknown>;
+   897→          const liquid = typeof rec['liquid'] === 'string' ? resolveLiquid(rec['liquid'], mod) : null;
+   898→          if (liquid != null) block.consumeLiquid(liquid, num(rec['amount'], 0.1));
+   899→          else warnOnce(result, `[${file}] Unknown liquid in consumes.liquid`);
+   900→        }
+   901→        break;
+   902→      }
+   903→      case 'liquids': { // Java L557-559 → ConsumeLiquids(LiquidStack[])
+   904→        const stacks: LiquidStack[] = [];
+   905→        const entries = Array.isArray(raw) ? raw
+   906→          : raw !== null && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>)['perLiquid'])
+   907→            ? (raw as Record<string, unknown>)['perLiquid'] as unknown[] : null;
+   908→        if (entries != null) {
+   909→          for (const entry of entries) {
+   910→            if (entry !== null && typeof entry === 'object') {
+   911→              const rec = entry as Record<string, unknown>;
+   912→              const liquid = typeof rec['liquid'] === 'string' ? resolveLiquid(rec['liquid'], mod) : null;
+   913→              if (liquid != null) stacks.push(new LiquidStack(liquid, num(rec['amount'], 0.1)));
+   914→              else warnOnce(result, `[${file}] Unknown liquid in consumes.liquids`);
+   915→            } else if (typeof entry === 'string') {
+   916→              const slash = entry.indexOf('/');
+   917→              const liquid = slash !== -1 ? resolveLiquid(entry.slice(0, slash).trim(), mod) : null;
+   918→              const amount = slash !== -1 ? Number.parseFloat(entry.slice(slash + 1).trim()) : NaN;
+   919→              if (liquid != null && Number.isFinite(amount)) stacks.push(new LiquidStack(liquid, amount));
+   920→            }
+   921→          }
+   922→        }
+   923→        if (stacks.length > 0) block.consume(new ConsumeLiquidsDef(stacks));
+   924→        else if (entries == null) warnOnce(result, `[${file}] Unsupported consumes.liquids form (expected array)`);
+   925→        break;
+   926→      }
+   927→      case 'coolant': { // Java L560 → ConsumeCoolant (default amount 1)
+   928→        const rec = raw !== null && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+   929→        const cons = new ConsumeCoolantDef(num(rec['amount'], 1));
+   930→        if ('maxTemp' in rec) (cons as unknown as { maxTemp: number }).maxTemp = num(rec['maxTemp'], 0.5);
+   931→        if ('maxFlammability' in rec) (cons as unknown as { maxFlammability: number }).maxFlammability = num(rec['maxFlammability'], 0.1);
+   932→        block.consume(cons);
+   933→        break;
+   934→      }
+   935→      case 'power': {
+   936→        if (typeof raw === 'number') block.consumePower(raw);
+   937→        else if (raw !== null && typeof raw === 'object') {
+   938→          const rec = raw as Record<string, unknown>;
+   939→          block.consumePower(num(rec['usage'] ?? rec['power'], 0.1));
+   940→        }
+   941→        break;
+   942→      }
+   943→      case 'powerBuffered': { // Java L570: consumePowerBuffered(float)
+   944→        block.consumePowerBuffered(num(raw, 0));
+   945→        break;
+   946→      }
+   947→      case 'remove': { // Java L526-539: remove all / specific consumer types
+   948→        const names = typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw.filter((r): r is string => typeof r === 'string') : [];
+   949→        if (names.includes('all')) {
+   950→          block.removeConsumers(() => true);
+   951→        } else {
+   952→          warnOnce(result, `[${file}] consumes.remove '${names.join(',')}' — only 'all' is supported on the web port`);
+   953→        }
+   954→        break;
+   955→      }
+   956→      default:
+   957→        warnOnce(result, `[${file}] Unknown consumption type '${kind}' for block '${block.name}' (Java throws)`);
+   958→        break;
+   959→    }
+   960→  }
+   961→}
+   962→
+   963→/** AmmoData from a registered BulletType (mod turret ammo by name). */
+   964→function bulletToAmmoData(bullet: BasicBulletType): AmmoData {
+   965→  return {
+   966→    type: bullet.constructor.name,
+   967→    speed: bullet.speed,
+   968→    damage: bullet.damage,
+   969→    lifetime: bullet.lifetime,
+   970→    width: bullet.width,
+   971→    height: bullet.height,
+   972→    hitSize: bullet.hitSize,
+   973→    splashDamage: bullet.splashDamage,
+   974→    splashDamageRadius: bullet.splashDamageRadius,
+   975→    status: bullet.status ?? null,
+   976→    statusDuration: bullet.statusDuration,
+   977→    pierce: bullet.pierce,
+   978→    pierceCap: bullet.pierceCap,
+   979→    collidesAir: bullet.collidesAir,
+   980→    collidesGround: bullet.collidesGround,
+   981→    collidesTiles: bullet.collidesTiles,
+   982→    drag: bullet.drag,
+   983→    knockback: bullet.knockback,
+   984→    ammoMultiplier: bullet.ammoMultiplier,
+   985→    reloadMultiplier: bullet.reloadMultiplier,
+   986→  };
+   987→}
+   988→
+   989→function readBlockFields(
+   990→  block: Block, typeName: string, modInternalName: string,
+   991→  value: Record<string, unknown>, file: string, result: ContentParseResult,
+   992→): void {
+   993→  const hasRequirements = 'requirements' in value;
+   994→  let requirements: ItemStack[] | null = null;
+   995→  let category: Category | null = null;
+   996→
+   997→  for (const [field, raw] of Object.entries(value)) {
+   998→    switch (field) {
+   999→      // ---- placement / identity ----
+  1000→      case 'requirements': requirements = parseItemStackArray(raw, modInternalName, file, result); break;
+  1001→      case 'category': {
+  1002→        if (typeof raw === 'string') {
+  1003→          const cat = (Category as unknown as Record<string, unknown>)[raw];
+  1004→          if (typeof cat === 'number') category = cat as Category;
+  1005→          else warnOnce(result, `[${file}] Unknown category '${raw}'`);
+  1006→        }
+  1007→        break;
+  1008→      }
+  1009→      case 'buildVisibility': {
+  1010→        if (typeof raw === 'string') {
+  1011→          const visibility = (BuildVisibility as unknown as Record<string, BuildVisibility>)[raw];
+  1012→          if (visibility != null) block.buildVisibility = visibility;
+  1013→          else warnOnce(result, `[${file}] Unknown buildVisibility '${raw}'`);
+  1014→        }
+  1015→        break;
+  1016→      }
+  1017→      case 'type': break; // consumed by the creator
+  1018→      case 'size': block.size = Math.min(Math.max(1, num(raw, 1)), 12); break; // Java maxBlockSize L605-606
+  1019→      case 'health': block.health = num(raw, block.health); break;
+  1020→      case 'scaledHealth': block.scaledHealth = num(raw, block.scaledHealth); break;
+  1021→      case 'armor': block.armor = num(raw, block.armor); break;
+  1022→      case 'insulated': block.insulated = bool(raw, block.insulated); break;
+  1023→      case 'solid': block.solid = bool(raw, block.solid); break;
+  1024→      case 'destructible': block.destructible = bool(raw, block.destructible); break;
+  1025→      case 'breakable': block.breakable = bool(raw, block.breakable); break;
+  1026→      case 'update': block.update = bool(raw, block.update); break;
+  1027→      case 'rotate': block.rotate = bool(raw, block.rotate); break;
+  1028→      case 'squareSprite': block.squareSprite = bool(raw, block.squareSprite); break;
+  1029→      case 'variants': block.variants = num(raw, block.variants); break;
+  1030→      case 'inEditor': block.inEditor = bool(raw, block.inEditor); break;
+  1031→      case 'placeableLiquid': block.placeableLiquid = bool(raw, block.placeableLiquid); break;
+  1032→      case 'group': {
+  1033→        if (typeof raw === 'string') {
+  1034→          const group = (BlockGroup as unknown as Record<string, unknown>)[raw];
+  1035→          if (typeof group === 'number') block.group = group as BlockGroup;
+  1036→        }
+  1037→        break;
+  1038→      }
+  1039→      // ---- modules ----
+  1040→      case 'hasItems': block.hasItems = bool(raw, block.hasItems); break;
+  1041→      case 'itemCapacity': block.itemCapacity = num(raw, block.itemCapacity); break;
+  1042→      case 'hasLiquids': block.hasLiquids = bool(raw, block.hasLiquids); break;
+  1043→      case 'liquidCapacity': block.liquidCapacity = num(raw, block.liquidCapacity); break;
+  1044→      case 'hasPower': block.hasPower = bool(raw, block.hasPower); break;
+  1045→      case 'consumesPower': block.consumesPower = bool(raw, block.consumesPower); break;
+  1046→      case 'outputsPower': block.outputsPower = bool(raw, block.outputsPower); break;
+  1047→      case 'consumes': {
+  1048→        if (raw !== null && typeof raw === 'object') readBlockConsumers(block, modInternalName, raw as Record<string, unknown>, file, result);
+  1049→        break;
+  1050→      }
+  1051→      case 'consumePower': block.consumePower(num(raw, 0.1)); break; // common mod shorthand
+  1052→      // ---- crafter (GenericCrafter) ----
+  1053→      case 'craftTime': if (block instanceof GenericCrafter) block.craftTime = num(raw, block.craftTime); break;
+  1054→      case 'outputItem': {
+  1055→        if (block instanceof GenericCrafter) {
+  1056→          const stack = parseItemStack(raw, modInternalName, file, result);
+  1057→          if (stack != null) block.outputItem = stack;
+  1058→        }
+  1059→        break;
+  1060→      }
+  1061→      case 'outputItems': {
+  1062→        if (block instanceof GenericCrafter) {
+  1063→          const stacks = parseItemStackArray(raw, modInternalName, file, result);
+  1064→          if (stacks.length > 0) block.outputItems = stacks;
+  1065→        }
+  1066→        break;
+  1067→      }
+  1068→      case 'outputLiquid': {
+  1069→        if (block instanceof GenericCrafter) {
+  1070→          // Java accepts both {liquid, amount} and the "liquid/amount" string
+  1071→          // shorthand (ContentParser L486 — LiquidStack string form).
+  1072→          if (typeof raw === 'string') {
+  1073→            const slash = raw.indexOf('/');
+  1074→            if (slash !== -1) {
+  1075→              const liquid = resolveLiquid(raw.slice(0, slash).trim(), modInternalName);
+  1076→              const amount = Number.parseFloat(raw.slice(slash + 1).trim());
+  1077→              if (liquid != null && Number.isFinite(amount)) {
+  1078→                block.hasLiquids = true;
+  1079→                block.outputLiquid = { liquid, amount };
+  1080→              } else {
+  1081→                warnOnce(result, `[${file}] Unknown liquid in outputLiquid '${raw}'`);
+  1082→              }
+  1083→            }
+  1084→          } else if (raw !== null && typeof raw === 'object') {
+  1085→            const rec = raw as Record<string, unknown>;
+  1086→            const liquid = typeof rec['liquid'] === 'string' ? resolveLiquid(rec['liquid'], modInternalName) : null;
+  1087→            const amount = num(rec['amount'], 1);
+  1088→            if (liquid != null) {
+  1089→              block.hasLiquids = true;
+  1090→              block.outputLiquid = { liquid, amount };
+  1091→            } else {
+  1092→              warnOnce(result, `[${file}] Unknown liquid in outputLiquid`);
+  1093→            }
+  1094→          }
+  1095→        }
+  1096→        break;
+  1097→      }
+  1098→      case 'craftEffect': if (block instanceof GenericCrafter && typeof raw === 'string') block.craftEffect = raw; break;
+  1099→      case 'updateEffect': if (block instanceof GenericCrafter && typeof raw === 'string') block.updateEffect = raw; break;
+  1100→      case 'updateEffectChance': if (block instanceof GenericCrafter) block.updateEffectChance = num(raw, block.updateEffectChance); break;
+  1101→      // ---- generator ----
+  1102→      case 'powerProduction': if ('powerProduction' in block) (block as unknown as { powerProduction: number }).powerProduction = num(raw, 1); break;
+  1103→      case 'itemDuration': if ('itemDuration' in block) (block as { itemDuration: number }).itemDuration = num(raw, 100); break;
+  1104→      // ---- turret ----
+  1105→      case 'range': if ('range' in block) (block as unknown as { range: number }).range = num(raw, 50) * 8; break; // Java tiles→units
+  1106→      case 'reload': if ('reload' in block) (block as unknown as { reload: number }).reload = num(raw, 10); break;
+  1107→      case 'inaccuracy': if ('inaccuracy' in block) (block as unknown as { inaccuracy: number }).inaccuracy = num(raw, 0); break;
+  1108→      case 'shootCone': if ('shootCone' in block) (block as unknown as { shootCone: number }).shootCone = num(raw, 8); break;
+  1109→      case 'rotateSpeed': if ('rotateSpeed' in block) (block as unknown as { rotateSpeed: number }).rotateSpeed = num(raw, 2); break;
+  1110→      case 'targetAir': if ('targetAir' in block) (block as unknown as { targetAir: boolean }).targetAir = bool(raw, true); break;
+  1111→      case 'targetGround': if ('targetGround' in block) (block as unknown as { targetGround: boolean }).targetGround = bool(raw, true); break;
+  1112→      case 'ammo': {
+  1113→        if (block instanceof ItemTurretBlock && raw !== null && typeof raw === 'object') {
+  1114→          for (const [itemName, ammoValue] of Object.entries(raw as Record<string, unknown>)) {
+  1115→            const item = resolveItem(itemName, modInternalName);
+  1116→            if (item == null) {
+  1117→              warnOnce(result, `[${file}] Unknown ammo item '${itemName}' for turret '${block.name}'`);
+  1118→              continue;
+  1119→            }
+  1120→            if (typeof ammoValue === 'string') {
+  1121→              const bullet = bulletByName(ammoValue) ?? bulletByName(`${modInternalName}-${ammoValue}`);
+  1122→              if (bullet != null) block.ammoTypes.set(item, bulletToAmmoData(bullet));
+  1123→              else warnOnce(result, `[${file}] Unknown bullet '${ammoValue}' in ammo for turret '${block.name}'`);
+  1124→            } else if (ammoValue !== null && typeof ammoValue === 'object') {
+  1125→              const rec = ammoValue as Record<string, unknown>;
+  1126→              const data: AmmoData = {
+  1127→                type: typeof rec['type'] === 'string' ? rec['type'] : 'BasicBulletType',
+  1128→                speed: num(rec['speed'], 1),
+  1129→                damage: num(rec['damage'], 1),
+  1130→                lifetime: num(rec['lifetime'], 40),
+  1131→                width: num(rec['width'], 5),
+  1132→                height: num(rec['height'], 7),
+  1133→                splashDamage: num(rec['splashDamage'], 0),
+  1134→                splashDamageRadius: num(rec['splashDamageRadius'], 0),
+  1135→                ammoMultiplier: num(rec['ammoMultiplier'], 2),
+  1136→                reloadMultiplier: num(rec['reloadMultiplier'], 1),
+  1137→              };
+  1138→              if (typeof rec['bullet'] === 'string') data.bullet = rec['bullet'];
+  1139→              if (typeof rec['status'] === 'string') data.status = resolveStatus(rec['status'], modInternalName);
+  1140→              block.ammoTypes.set(item, data);
+  1141→            }
+  1142→          }
+  1143→        }
+  1144→        break;
+  1145→      }
+  1146→      // ---- recognized but not ported (visual/tree-only in Java) ----
+  1147→      case 'research': break; // tech-tree attach (research.ts wave)
+  1148→      case 'drawer': break; // DrawBlock drawer tree (renderer wave)
+  1149→      case 'shownPlanets': break;
+  1150→      case 'buildVisibility2': break;
+  1151→      // ---- storage ----
+  1152→      case 'itemCapacity2': break; // no such field; silently ignore near-miss
+  1153→      case 'coreMerge': break;
+  1154→      default: unknownField(result, file, field, `block '${block.name}'`); break;
+  1155→    }
+  1156→  }
+  1157→
+  1158→  // Java L610-612: requirements + hidden buildVisibility ⇒ shown.
+  1159→  if (hasRequirements) {
+  1160→    if (requirements != null) block.requirements = requirements;
+  1161→    if (category != null) block.category = category;
+  1162→    if (block.buildVisibility === BuildVisibility.hidden) block.buildVisibility = BuildVisibility.shown;
+  1163→  } else if (category != null) {
+  1164→    block.category = category;
+  1165→  }
+  1166→}
+  1167→
+  1168→/** This session's mod-registered bullets by content name — turret "ammo"
+  1169→ *  references resolve against it (Java resolves via ContentParser's field
+  1170→ *  lookup; the port's BulletType carries no name, so the loader keeps the
+  1171→ *  map itself). Vanilla bullets are NOT name-addressable in the port. */
+  1172→const modBullets = new Map<string, BasicBulletType>();
+  1173→
+  1174→function bulletByName(name: string): BasicBulletType | null {
+  1175→  return modBullets.get(name) ?? null;
+  1176→}
+  1177→
+  1178→function readBulletFields(
+  1179→  bullet: BasicBulletType, label: string, mod: string, value: Record<string, unknown>, file: string, result: ContentParseResult,
+  1180→): void {
+  1181→  for (const [field, raw] of Object.entries(value)) {
+  1182→    switch (field) {
+  1183→      case 'speed': bullet.speed = num(raw, bullet.speed); break;
+  1184→      case 'damage': bullet.damage = num(raw, bullet.damage); break;
+  1185→      case 'lifetime': bullet.lifetime = num(raw, bullet.lifetime); break;
+  1186→      case 'width': bullet.width = num(raw, bullet.width); break;
+  1187→      case 'height': bullet.height = num(raw, bullet.height); break;
+  1188→      case 'hitSize': bullet.hitSize = num(raw, bullet.hitSize); break;
+  1189→      case 'splashDamage': bullet.splashDamage = num(raw, bullet.splashDamage); break;
+  1190→      case 'splashDamageRadius': bullet.splashDamageRadius = num(raw, bullet.splashDamageRadius); break;
+  1191→      case 'inaccuracy': bullet.inaccuracy = num(raw, bullet.inaccuracy); break;
+  1192→      case 'drag': bullet.drag = num(raw, bullet.drag); break;
+  1193→      case 'knockback': bullet.knockback = num(raw, bullet.knockback); break;
+  1194→      case 'pierce': bullet.pierce = bool(raw, bullet.pierce); break;
+  1195→      case 'pierceCap': bullet.pierceCap = num(raw, bullet.pierceCap); break;
+  1196→      case 'hitShake': bullet.hitShake = num(raw, bullet.hitShake); break;
+  1197→      case 'ammoMultiplier': bullet.ammoMultiplier = num(raw, bullet.ammoMultiplier); break;
+  1198→      case 'reloadMultiplier': bullet.reloadMultiplier = num(raw, bullet.reloadMultiplier); break;
+  1199→      case 'collidesAir': bullet.collidesAir = bool(raw, bullet.collidesAir); break;
+  1200→      case 'collidesGround': bullet.collidesGround = bool(raw, bullet.collidesGround); break;
+  1201→      case 'collidesTiles': bullet.collidesTiles = bool(raw, bullet.collidesTiles); break;
+  1202→      case 'absorbable': bullet.absorbable = bool(raw, bullet.absorbable); break;
+  1203→      case 'hittable': bullet.hittable = bool(raw, bullet.hittable); break;
+  1204→      case 'reflectable': bullet.reflectable = bool(raw, bullet.reflectable); break;
+  1205→      case 'scaleLife': bullet.scaleLife = bool(raw, bullet.scaleLife); break;
+  1206→      case 'frontColor': if (typeof raw === 'string') bullet.frontColor = color(raw, bullet.frontColor); break;
+  1207→      case 'backColor': if (typeof raw === 'string') bullet.backColor = color(raw, bullet.backColor); break;
+  1208→      case 'sprite': if (typeof raw === 'string') bullet.sprite = raw; break;
+  1209→      case 'hitEffect': if (typeof raw === 'string') bullet.hitEffect = raw; break;
+  1210→      case 'despawnEffect': if (typeof raw === 'string') bullet.despawnEffect = raw; break;
+  1211→      case 'shootEffect': if (typeof raw === 'string') bullet.shootEffect = raw; break;
+  1212→      case 'status': {
+  1213→        if (typeof raw === 'string') {
+  1214→          const status = resolveStatus(raw, mod);
+  1215→          if (status != null) bullet.status = status;
+  1216→          else warnOnce(result, `[${file}] Unknown status '${raw}' for bullet`);
+  1217→        }
+  1218→        break;
+  1219→      }
+  1220→      case 'statusDuration': bullet.statusDuration = num(raw, bullet.statusDuration); break;
+  1221→      case 'lightning': bullet.lightning = num(raw, bullet.lightning); break;
+  1222→      case 'lightningDamage': bullet.lightningDamage = num(raw, bullet.lightningDamage); break;
+  1223→      case 'lightningLength': bullet.lightningLength = num(raw, bullet.lightningLength); break;
+  1224→      case 'type': break; // consumed by the creator
+  1225→      default: unknownField(result, file, field, `bullet '${label}'`); break;
+  1226→    }
+  1227→  }
+  1228→}
+  1229→
+  1230→// ---------------------------------------------------------------------------
+  1231→// sprite + bundle loading (browser only; headless counts and skips)
+  1232→// ---------------------------------------------------------------------------
+  1233→
+  1234→/** Java Mods.packSprites region naming (L385-411): file base name, prefixed
+  1235→ *  with the mod name UNLESS the part after the first hyphen already starts
+  1236→ *  with "<modname>-" (category-prefixed sprites, e.g. block-<mod>-x-full). */
+  1237→export function modSpriteRegionName(modInternalName: string, fileName: string): string {
+  1238→  const baseName = fileName.replace(/\.[^./]*$/, '');
+  1239→  if (baseName.length === 0) return baseName;
+  1240→  const hyphen = baseName.indexOf('-');
+  1241→  const alreadyPrefixed = hyphen !== -1 && baseName.slice(hyphen + 1).startsWith(`${modInternalName}-`);
+  1242→  return alreadyPrefixed ? baseName : `${modInternalName}-${baseName}`;
+  1243→}
+  1244→
+  1245→/**
+  1246→ * Registers sprites/*.png as atlas regions (browser only — needs GL +
+  1247→ * createImageBitmap; Java packs them into the main atlas in Mods.java
+  1248→ * L381-423, the port keeps them as standalone textures in the same region
+  1249→ * namespace). Returns the number of regions added.
+  1250→ *
+  1251→ * W23-G: `sprites-override/` is also processed (Java packSprites L170-175,
+  1252→ * prefix=false): the region name is the FILE name unprefixed and REPLACES
+  1253→ * the vanilla atlas region (regionmap.set overwrite); overriding a
+  1254→ * non-existent sprite logs Java's warning (L392) instead of failing.
+  1255→ */
+  1256→export async function registerModSprites(modInternalName: string, archive: ZipArchive, result: ContentParseResult): Promise<number> {
+  1257→  const added = await registerSpriteFolder(modInternalName, archive, 'sprites', true, result);
+  1258→  result.sprites += added;
+  1259→  const overrides = await registerSpriteFolder(modInternalName, archive, 'sprites-override', false, result);
+  1260→  result.sprites += overrides;
+  1261→  return added + overrides;
+  1262→}
+  1263→
+  1264→/** One sprite folder pass (Java packSprites(packer, sprites, mod, prefix)). */
+  1265→async function registerSpriteFolder(
+  1266→  modInternalName: string, archive: ZipArchive, folder: 'sprites' | 'sprites-override',
+  1267→  prefix: boolean, result: ContentParseResult,
+  1268→): Promise<number> {
+  1269→  const sprites = archive.entriesUnder(folder);
+  1270→  if (sprites.length === 0) return 0;
+  1271→  // headless (bun / no GL): count only
+  1272→  if (typeof createImageBitmap === 'undefined' || typeof document === 'undefined') return sprites.length;
+  1273→  const atlas = Core.atlas;
+  1274→  const gl = (await import('@/game/arc/graphics/batch')).Draw.batch?.gl ?? null;
+  1275→  const regionmap = atlas == null ? null : (atlas as unknown as { regionmap: Map<string, unknown> }).regionmap;
+  1276→  if (atlas == null || gl == null || regionmap == null) return sprites.length;
+  1277→  const { Texture } = await import('@/game/arc/graphics/texture');
+  1278→  const { AtlasRegion } = await import('@/game/arc/graphics/region');
+  1279→  let added = 0;
+  1280→  for (const sprite of sprites) {
+  1281→    if (!sprite.name.toLowerCase().endsWith('.png')) continue;
+  1282→    const path = sprite.name.slice(folder.length + 1);
+  1283→    const baseName = path.split('/').pop()!;
+  1284→    if (baseName.length === 0) continue; // Java L397-398 empty-name fix
+  1285→    // Java L398: override-existence check uses the first dot segment
+  1286→    // ("block-mod-x-full" → "block-mod-x-full"; "a.b" → "a")
+  1287→    const dot = baseName.indexOf('.');
+  1288→    const checkName = dot === -1 ? baseName : baseName.slice(0, dot);
+  1289→    // Java L421-422: fullName = prefix? "<mod>-<baseName>" : baseName
+  1290→    const regionName = prefix ? modSpriteRegionName(modInternalName, baseName) : baseName;
+  1291→    if (!prefix && !regionmap.has(checkName)) {
+  1292→      warnOnce(result, `Sprite '${checkName}' attempts to override a non-existent sprite (Java: log warn, sprite still loaded)`);
+  1293→    }
+  1294→    try {
+  1295→      const blob = new Blob([sprite.data.slice().buffer as ArrayBuffer], { type: 'image/png' });
+  1296→      const bitmap = await createImageBitmap(blob);
+  1297→      const texture = Texture.fromImage(gl.raw, bitmap, { minFilter: 'nearest', magFilter: 'nearest' });
+  1298→      bitmap.close();
+  1299→      const region = new AtlasRegion();
+  1300→      region.name = regionName;
+  1301→      region.texture = texture;
+  1302→      region.packedWidth = texture.width;
+  1303→      region.packedHeight = texture.height;
+  1304→      region.originalWidth = texture.width;
+  1305→      region.originalHeight = texture.height;
+  1306→      region.width = texture.width;
+  1307→      region.height = texture.height;
+  1308→      if (prefix) atlas.regions.push(region);
+  1309→      // overrides REPLACE the regionmap entry (sprites-override semantics);
+  1310→      // prefixed sprites append (new content names)
+  1311→      regionmap.set(regionName, region);
+  1312→      added++;
+  1313→    } catch (e) {
+  1314→      warnOnce(result, `Failed to load sprite '${sprite.name}': ${e instanceof Error ? e.message : e}`);
+  1315→    }
+  1316→  }
+  1317→  return added;
+  1318→}
+  1319→
+  1320→/**
+  1321→ * Registers sounds/*.ogg|mp3|wav as playable Sound objects in the Sounds
+  1322→ * registry, keyed by file base name (W23-G). Java reference: mod audio is
+  1323→ * served by the mod classloader / DataAudioLoader (sounds registered by
+  1324→ * file name, large files streamed — v160.8 DataAudioLoader L21-46); the
+  1325→ * port decodes the whole clip with WebAudio (decodeAudioData) and mounts
+  1326→ * it under Sounds[<basename>] so content JSON + scripts can resolve it by
+  1327→ * name. Returns the number of sounds registered.
+  1328→ */
+  1329→export async function registerModSounds(archive: ZipArchive, result: ContentParseResult): Promise<number> {
+  1330→  const sounds = archive.entriesUnder('sounds')
+  1331→    .filter((e) => /\.(ogg|mp3|wav)$/i.test(e.name));
+  1332→  if (sounds.length === 0) return 0;
+  1333→  // headless (bun / no WebAudio): count only
+  1334→  if (typeof OfflineAudioContext === 'undefined' && typeof AudioContext === 'undefined') {
+  1335→    result.sounds += sounds.length;
+  1336→    return 0;
+  1337→  }
+  1338→  const { Sound, Sounds } = await import('@/game/arc/audio/audio');
+  1339→  let added = 0;
+  1340→  for (const sound of sounds) {
+  1341→    const base = sound.name.split('/').pop() ?? sound.name;
+  1342→    const name = base.replace(/\.[^.]*$/, '');
+  1343→    try {
+  1344→      const instance = Sound.fromBytes(sound.data.slice().buffer as ArrayBuffer, name);
+  1345→      Sounds[name] = instance;
+  1346→      void instance.load();
+  1347→      added++;
+  1348→    } catch (e) {
+  1349→      warnOnce(result, `Failed to register sound '${sound.name}': ${e instanceof Error ? e.message : e}`);
+  1350→    }
+  1351→  }
+  1352→  result.sounds += added;
+  1353→  return added;
+  1354→}
+  1355→
+  1356→/** Parses a .properties text into a Map (java.util.Properties subset). */
+  1357→export function parsePropertiesText(text: string): Map<string, string> {
+  1358→  const out = new Map<string, string>();
+  1359→  let key = '';
+  1360→  let value = '';
+  1361→  let mode = 0; // 0 = key, 1 = value
+  1362→  let escaped = false;
+  1363→  let skipLine = false;
+  1364→  for (let i = 0; i < text.length; i++) {
+  1365→    const c = text[i]!;
+  1366→    if (escaped) {
+  1367→      if (mode === 0) key += c; else value += c;
+  1368→      escaped = false;
+  1369→      continue;
+  1370→    }
+  1371→    if (c === '\\') {
+  1372→      escaped = true;
+  1373→      continue;
+  1374→    }
+  1375→    if (c === '\n' || c === '\r') {
+  1376→      if (!skipLine && (key.length > 0 || value.length > 0)) out.set(key.trim(), value.trim());
+  1377→      key = ''; value = ''; mode = 0; skipLine = false;
+  1378→      continue;
+  1379→    }
+  1380→    if (mode === 0 && (c === '#' || c === '!')) { skipLine = true; continue; }
+  1381→    if (skipLine) continue;
+  1382→    if (mode === 0 && (c === '=' || c === ':')) { mode = 1; continue; }
+  1383→    if (mode === 0) key += c; else value += c;
+  1384→  }
+  1385→  if (!skipLine && (key.length > 0 || value.length > 0)) out.set(key.trim(), value.trim());
+  1386→  return out;
+  1387→}
+  1388→
+  1389→/**
+  1390→ * Applies mod bundle overrides (Mods.java L635-660): bundles/bundle.properties
+  1391→ * + the active locale variant add/override bundle keys. Vanilla keys CAN be
+  1392→ * overridden (Java putAll over the parent bundle chain).
+  1393→ */
+  1394→export function applyModBundles(archive: ZipArchive, result: ContentParseResult): number {
+  1395→  let applied = 0;
+  1396→  const locale = bundle.getLocale();
+  1397→  const candidates = locale !== 'en' && locale.length > 0
+  1398→    ? [`bundles/bundle_${locale}.properties`, 'bundles/bundle.properties']
+  1399→    : ['bundles/bundle.properties'];
+  1400→  for (const name of candidates) {
+  1401→    const text = archive.text(name);
+  1402→    if (text == null) continue;
+  1403→    for (const [key, value] of parsePropertiesText(text)) {
+  1404→      if (!bundle.has(key) || bundle.get(key) !== value) {
+  1405→        bundle.properties.set(key, value);
+  1406→        applied++;
+  1407→      }
+  1408→    }
+  1409→  }
+  1410→  result.bundleKeys += applied;
+  1411→  return applied;
+  1412→}
+  1413→
+  1414→// ---------------------------------------------------------------------------
+  1415→// main entry: parseModContent
+  1416→// ---------------------------------------------------------------------------
+  1417→
+  1418→interface DeferredRead {
+  1419→  run: () => void;
+  1420→}
+  1421→
+  1422→/** content/ folders this loader registers (Java ContentType order subset). */
+  1423→const CONTENT_FOLDERS: ReadonlyArray<{ type: ContentType; folder: string; kind: 'item' | 'block' | 'bullet' | 'liquid' }> = [
+  1424→  { type: ContentType.item, folder: 'items', kind: 'item' },
+  1425→  { type: ContentType.block, folder: 'blocks', kind: 'block' },
+  1426→  { type: ContentType.bullet, folder: 'bullets', kind: 'bullet' },
+  1427→  { type: ContentType.liquid, folder: 'liquids', kind: 'liquid' },
+  1428→];
+  1429→
+  1430→/** content folders recognized but skipped (counted for the report). */
+  1431→const SKIPPED_FOLDERS = ['units', 'weathers', 'planets', 'planets?', 'statuses', 'effects', 'sectors', 'teams', 'loadouts'];
+  1432→
+  1433→/**
+  1434→ * Parses + registers every content/ entry of one mod (Java Mods#loadContent
+  1435→ * L865-928 + ContentParser.parse L1024-1054). Errors are per-file (Java
+  1436→ * markError L1062-1072) — a bad entry never aborts the mod.
+  1437→ */
+  1438→export function parseModContent(modInternalName: string, archive: ZipArchive): ContentParseResult {
+  1439→  const result = emptyParseResult();
+  1440→
+  1441→  // scripts inventory (executed by the P1 script runner, index.ts)
+  1442→  for (const entry of archive.entriesUnder('scripts')) {
+  1443→    if (entry.name.toLowerCase().endsWith('.js')) result.scripts.push(entry.name);
+  1444→  }
+  1445→
+  1446→  // skipped content folders (out of scope — counted only)
+  1447→  for (const folder of SKIPPED_FOLDERS) {
+  1448→    const entries = archive.entriesUnder(`content/${folder}`);
+  1449→    if (entries.length > 0) result.skipped[folder] = entries.length;
+  1450→  }
+  1451→
+  1452→  // ---- create pass (Java parse(): create + register everything) ----
+  1453→  const deferred: DeferredRead[] = [];
+  1454→  const initBlocks: Block[] = [];
+  1455→  const initLiquids: Liquid[] = [];
+  1456→
+  1457→  for (const { type, folder, kind } of CONTENT_FOLDERS) {
+  1458→    const entries = archive.entriesUnder(`content/${folder}`)
+  1459→      .filter((e) => /\.(json|hjson)$/i.test(e.name))
+  1460→      .sort((a, b) => a.name.localeCompare(b.name)); // Java LoadRun sort L856-862
+  1461→
+  1462→    for (const entry of entries) {
+  1463→      const fileName = entry.name.split('/').pop()!;
+  1464→      const contentName = fileName.replace(/\.(json|hjson)$/i, '');
+  1465→      const file = `${folder}/${fileName}`;
+  1466→      let value: Record<string, unknown>;
+  1467→      try {
+  1468→        value = parseModJson(new TextDecoder().decode(entry.data));
+  1469→      } catch (e) {
+  1470→        result.errors.push({ file, error: e instanceof Error ? e.message : String(e) });
+  1471→        continue;
+  1472→      }
+  1473→
+  1474→      try {
+  1475→        switch (kind) {
+  1476→          case 'item': {
+  1477→            // Java parser() helper L923-937: vanilla patch or prefixed create.
+  1478→            const existing = content.getByName<Item>(ContentType.item, contentName);
+  1479→            const patching = existing != null;
+  1480→            const item = existing ?? content.handle(new Item(`${modInternalName}-${contentName}`));
+  1481→            if (patching) result.patched.push(`item:${contentName}`);
+  1482→            else result.items++;
+  1483→            readBundleFields('item', item.name, value, result);
+  1484→            deferred.push({ run: () => readItemFields(item, value, file, result) });
+  1485→            break;
+  1486→          }
+  1487→          case 'liquid': {
+  1488→            const existing = content.getByName<Liquid>(ContentType.liquid, contentName);
+  1489→            const patching = existing != null;
+  1490→            let liquid: Liquid;
+  1491→            if (patching) {
+  1492→              liquid = existing;
+  1493→            } else {
+  1494→              const typeName = typeof value['type'] === 'string' ? value['type'] : null;
+  1495→              liquid = typeName === 'CellLiquid' ? new CellLiquid(`${modInternalName}-${contentName}`) : new Liquid(`${modInternalName}-${contentName}`);
+  1496→              liquid = content.handle(liquid);
+  1497→            }
+  1498→            if (patching) result.patched.push(`liquid:${contentName}`);
+  1499→            else result.liquids++;
+  1500→            delete value['type']; // Java L711
+  1501→            readBundleFields('liquid', liquid.name, value, result);
+  1502→            deferred.push({ run: () => { readLiquidFields(liquid, modInternalName, value, file, result); } });
+  1503→            initLiquids.push(liquid);
+  1504→            break;
+  1505→          }
+  1506→          case 'block': {
+  1507→            const existing = content.getByName<Block>(ContentType.block, contentName);
+  1508→            const patching = existing != null && !('type' in value);
+  1509→            // Java L584-593: a patch that re-declares "type" is a NEW block.
+  1510→            let block: Block;
+  1511→            let typeName = 'Block';
+  1512→            if (patching) {
+  1513→              block = existing!;
+  1514→              result.patched.push(`block:${contentName}`);
+  1515→            } else {
+  1516→              typeName = typeof value['type'] === 'string' ? value['type'] : 'Block';
+  1517→              const ctor = BLOCK_TYPES[typeName];
+  1518→              if (ctor === undefined) {
+  1519→                warnOnce(result, `[${file}] Unknown block type '${typeName}' — using base Block (Java: class resolution)`);
+  1520→                typeName = 'Block';
+  1521→              } else {
+  1522→                typeName = ctor === Block ? 'Block' : typeName;
+  1523→              }
+  1524→              block = content.handle(new (BLOCK_TYPES[typeName] ?? Block)(`${modInternalName}-${contentName}`));
+  1525→              result.blocks++;
+  1526→              initBlocks.push(block);
+  1527→            }
+  1528→            readBundleFields('block', block.name, value, result);
+  1529→            const blockType = typeName;
+  1530→            const isPatch = patching;
+  1531→            deferred.push({
+  1532→              run: () => {
+  1533→                readBlockFields(block, blockType, modInternalName, value, file, result);
+  1534→                if (!isPatch) attachBehavior(blockType, block);
+  1535→              },
+  1536→            });
+  1537→            // Java: ContentLoader.init() runs for ALL content after mods —
+  1538→            // patched vanilla blocks re-derive stats with the modded fields.
+  1539→            initBlocks.push(block);
+  1540→            break;
+  1541→          }
+  1542→          case 'bullet': {
+  1543→            const typeName = typeof value['type'] === 'string' ? value['type'] : 'BasicBulletType';
+  1544→            const ctor = BULLET_TYPES[typeName] ?? BasicBulletType;
+  1545→            if (!(typeName in BULLET_TYPES)) {
+  1546→              warnOnce(result, `[${file}] Unknown bullet type '${typeName}' — using BasicBulletType`);
+  1547→            }
+  1548→            // BulletType ctor self-registers (bullets.ts L664)
+  1549→            const bullet = new ctor();
+  1550→            delete value['type'];
+  1551→            result.bullets++;
+  1552→            const bulletName = `${modInternalName}-${contentName}`;
+  1553→            modBullets.set(bulletName, bullet);
+  1554→            deferred.push({ run: () => readBulletFields(bullet, bulletName, modInternalName, value, file, result) });
+  1555→            break;
+  1556→          }
+  1557→        }
+  1558→      } catch (e) {
+  1559→        result.errors.push({ file, error: e instanceof Error ? e.message : String(e) });
+  1560→      }
+  1561→    }
+  1562→  }
+  1563→
+  1564→  // ---- read pass (Java finishParsing L1006-1014) ----
+  1565→  for (const read of deferred) {
+  1566→    try {
+  1567→      read.run();
+  1568→    } catch (e) {
+  1569→      result.errors.push({ file: '(fields)', error: e instanceof Error ? e.message : String(e) });
+  1570→    }
+  1571→  }
+  1572→
+  1573→  // ---- init pass (Java ContentLoader init; apply.ts L845-847 for blocks) ----
+  1574→  for (const liquid of initLiquids) liquid.init();
+  1575→  for (const block of initBlocks) {
+  1576→    try {
+  1577→      block.init();
+  1578→    } catch (e) {
+  1579→      result.errors.push({ file: `block:${block.name}`, error: `init failed: ${e instanceof Error ? e.message : String(e)}` });
+  1580→    }
+  1581→  }
+  1582→
+  1583→  return result;
+  1584→}
+  1585→

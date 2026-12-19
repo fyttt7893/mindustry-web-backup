@@ -1,0 +1,648 @@
+     1→/**
+     2→ * WebLauncher — the boot sequence and main loop of Mindustry Web.
+     3→ * Mirrors ClientLauncher/ApplicationCore wiring: platform → assets → content → UI → loop.
+     4→ *
+     5→ * The boot animation is the 1:1 port of mindustry.graphics.LoadRenderer
+     6→ * (v159.7) — the black "tech" loading screen with the diamond matrix, the four
+     7→ * stenciled corner panels (asset text / system bars / frame times / planet
+     8→ * grid), the skewed progress bar band and the `[[ content ]] <release  159.7>`
+     9→ * center text — driven by a virtual AssetManager (BootAssets) whose queue
+    10→ * mirrors the exact ClientLauncher.setup() load order. The renderer itself
+    11→ * lives in `mindustry/core/loadrenderer.ts` (shared with the world-load
+    12→ * overlay, which re-uses the same screen for map loading — the ui.loadAnd
+    13→ * role, drawn from the main loop below).
+    14→ *
+    15→ * After loading finishes, the main menu fades in through a port of
+    16→ * FadeInFragment (black overlay fading out over 40 frames), exactly like
+    17→ * UI.java's `new FadeInFragment().build(group)` on ClientLoad.
+    18→ */
+    19→import Core, { AppListener } from '../core';
+    20→import { WebApplication } from '../platform/webapp';
+    21→import { WebGraphics } from '../platform/graphics';
+    22→import { WebInput } from '../arc/input/input';
+    23→import { WebFiles, Fi } from '../arc/files/fi';
+    24→import { settings } from '../arc/settings';
+    25→import { TextureAtlas } from '../arc/graphics/region';
+    26→import { Texture } from '../arc/graphics/texture';
+    27→import { GL } from '../arc/graphics/gl';
+    28→import { SpriteBatch } from '../arc/graphics/batch';
+    29→import { Draw } from '../arc/graphics/batch';
+    30→import { SpriteShader } from '../arc/graphics/shaders';
+    31→import { Time } from '../arc/util/time';
+    32→import { Log } from '../arc/util/struct';
+    33→import { Mathf } from '../arc/util/math';
+    34→import { audio, initAudioManifest, preloadCoreSounds } from '../arc/audio/audio';
+    35→
+    36→// W19-A10 (#9) lazy boot: these used to be STATIC imports, which forced the
+    37→// browser to download the ENTIRE game bundle (~25 MB of dev chunks: every
+    38→// content module, the world/block graph behind menubg, all dialogs, the
+    39→// 5.7k-line inputhandler…) BEFORE bootGame could start — so during the whole
+    40→// JS-download period the user only ever saw the static pre-JS splash, and the
+    41→// real (canvas) LoadRenderer never painted until the end. They are now
+    42→// dynamic imports, awaited inside the loading-screen stage that corresponds
+    43→// to the Java asset phase (ClientLauncher.setup() queue order), i.e. the
+    44→// game code downloads WHILE the loading screen animates — the same model as
+    45→// the desktop original, whose AssetManager.update() loads every asset
+    46→// underneath LoadRenderer.draw(). Statically imported here remain only the
+    47→// arc framework + platform + core (light) needed to draw the loader.
+    48→import { content } from '../mindustry/core/content'; // no imports of its own — logContent only
+    49→
+    50→import { loadBundles } from '../mindustry/core/bundles';
+    51→import { LoadRenderer, BootAssets, FadeInElement, worldLoad } from '../mindustry/core/loadrenderer';
+    52→import { attachCursorElement } from '../arc/graphics/cursor';
+    53→import { state, State } from '../mindustry/core/state';
+    54→import { Scene } from '../arc/scene/scene';
+    55→import { Events, ClientLoadEvent } from '../mindustry/core/events';
+    56→import { initTitleManager, updateTitleFrame } from '../mindustry/ui/title-manager';
+    57→import { Vars, Version, mdtxEnabled } from '../mindustry/core/vars';
+    58→const ASSETS = '/assets';
+    59→
+    60→// ─────────────────────────────────────────────────────────────────────────────
+    61→// Boot sequence
+    62→// ─────────────────────────────────────────────────────────────────────────────
+    63→
+    64→async function loadAtlas(gl: GL): Promise<TextureAtlas> {
+    65→  const res = await fetch(`${ASSETS}/sprites/sprites.aatls`);
+    66→  if (!res.ok) throw new Error(`Failed to load sprites.aatls: ${res.status}`);
+    67→  const data = new Uint8Array(await res.arrayBuffer());
+    68→  return TextureAtlas.load(data, {
+    69→    baseUrl: `${ASSETS}/sprites/`,
+    70→    loadTexture: async (page, url) => {
+    71→      const imgRes = await fetch(url);
+    72→      if (!imgRes.ok) throw new Error(`Failed to load atlas page ${page.image}`);
+    73→      const blob = await imgRes.blob();
+    74→      const bmp = await createImageBitmap(blob, { imageOrientation: 'flipY' });
+    75→      const tex = Texture.fromImage(gl.raw, bmp, {
+    76→        minFilter: page.minFilter,
+    77→        magFilter: page.magFilter,
+    78→        wrapX: page.wrapX,
+    79→        wrapY: page.wrapY,
+    80→      });
+    81→      bmp.close();
+    82→      return tex;
+    83→    },
+    84→  });
+    85→}
+    86→
+    87→/** Maps.collectMsavFiles — recursive .msav listing under the internal maps/ dir. */
+    88→async function collectMsavFiles(dir: Fi, out: Fi[]): Promise<void> {
+    89→  let children: Fi[];
+    90→  try {
+    91→    children = await dir.list();
+    92→  } catch {
+    93→    return;
+    94→  }
+    95→  for (const child of children) {
+    96→    if (await child.isDirectory()) {
+    97→      await collectMsavFiles(child, out);
+    98→    } else if (child.extEquals('msav')) {
+    99→      out.push(child);
+   100→    }
+   101→  }
+   102→}
+   103→
+   104→function sleep(ms = 0): Promise<void> {
+   105→  return new Promise((resolve) => setTimeout(resolve, ms));
+   106→}
+   107→
+   108→/**
+   109→ * R9-9 handoff: page.tsx server-renders a static pre-JS splash
+   110→ * (`#prejs-splash`) that covers the blank period while the game bundle
+   111→ * downloads/parses. Once the GL canvas has painted its first LoadRenderer
+   112→ * frame, hide it — inside the same rAF callback, i.e. before the browser
+   113→ * paints, so there is neither a double splash nor a blank gap. Hidden via
+   114→ * style.display (not removal) so React's hydrated tree stays consistent;
+   115→ * missing element (stale HTML) is a no-op.
+   116→ */
+   117→function dismissPreJsSplash(): void {
+   118→  if (typeof document === 'undefined') return;
+   119→  document.getElementById('prejs-splash')?.style.setProperty('display', 'none');
+   120→}
+   121→
+   122→/**
+   123→ * The loading-screen render loop (ClientLauncher.update's `loader.draw()` branch).
+   124→ * Desktop paces asset work with assets.update(1000 / loadingFPS) — 20fps ≈ 50ms
+   125→ * of asset work per frame — while drawing the loader at full frame rate; this
+   126→ * port's boot tasks are fetch/async-driven and yield between steps instead.
+   127→ */
+   128→function startLoadingLoop(
+   129→  app: WebApplication,
+   130→  loader: LoadRenderer,
+   131→): () => void {
+   132→  let running = true;
+   133→  let splashDismissed = false;
+   134→  let raf = 0;
+   135→  let last = performance.now();
+   136→  const frame = (): void => {
+   137→    if (!running) return;
+   138→    raf = requestAnimationFrame(frame);
+   139→    const now = performance.now();
+   140→    const dt = Math.min((now - last) / 1000, 0.1);
+   141→    last = now;
+   142→    Time.update(dt);
+   143→    app.applyResize(); // keep the canvas sized while the app loop is not running
+   144→    try {
+   145→      loader.draw();
+   146→      // R9-9: the canvas now shows the real boot screen — hand over from the
+   147→      // static pre-JS splash in this same frame (no flash between the two).
+   148→      if (!splashDismissed) {
+   149→        splashDismissed = true;
+   150→        dismissPreJsSplash();
+   151→      }
+   152→    } catch (e) {
+   153→      Log.err('boot', `loading screen frame failed: ${e instanceof Error ? e.message : e}`);
+   154→    }
+   155→  };
+   156→  raf = requestAnimationFrame(frame);
+   157→  return () => {
+   158→    running = false;
+   159→    cancelAnimationFrame(raf);
+   160→  };
+   161→}
+   162→
+   163→/**
+   164→ * withTimeout — never let a single stalled fetch/await freeze the boot splash
+   165→ * forever (dev Fast Refresh mid-boot once left the sequential map loop hung;
+   166→ * the splash then covered the finished menu forever).
+   167→ */
+   168→function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+   169→  return new Promise<T>((resolve, reject) => {
+   170→    const t = setTimeout(() => reject(new Error(`boot stage timed out after ${ms}ms: ${label}`)), ms);
+   171→    p.then(
+   172→      (v) => { clearTimeout(t); resolve(v); },
+   173→      (e) => { clearTimeout(t); reject(e); },
+   174→    );
+   175→  });
+   176→}
+   177→
+   178→/**
+   179→ * Module refs loaded lazily during the boot stages (W19-A10) and handed back
+   180→ * to doBootGame for the post-boot wiring (main-loop listener, debug hook).
+   181→ */
+   182→interface BootRefs {
+   183→  renderer: typeof import('../mindustry/graphics/renderer');
+   184→  maps: typeof import('../mindustry/maps/maps');
+   185→  research: typeof import('../mindustry/game/research');
+   186→}
+   187→
+   188→/**
+   189→ * The virtual ClientLauncher.setup() + AssetManager loading phase.
+   190→ * Mirrors the desktop asset order so the loading screen behaves identically.
+   191→ * Every heavy game module is dynamically imported inside its matching stage —
+   192→ * the download time becomes part of that asset's load time, exactly like the
+   193→ * desktop AssetManager spends real time on each asset while the loader draws.
+   194→ */
+   195→async function runBootTasks(
+   196→  gl: GL,
+   197→  graphics: WebGraphics,
+   198→  assets: BootAssets,
+   199→  loader: LoadRenderer,
+   200→): Promise<BootRefs> {
+   201→  // ── pre-frame setup work (Vars.loadSettings: bundles; FileTree audio paths) ──
+   202→  await loadBundles();
+   203→
+   204→  const audioManifest = await initAudioManifest().catch(() => null);
+   205→  const musicPaths: string[] = audioManifest ? Object.values(audioManifest.music) : [];
+   206→  const soundPaths: string[] = audioManifest ? Object.values(audioManifest.sounds) : [];
+   207→
+   208→  // ── ClientLauncher.setup() queue (order matters — it is what the screen shows) ──
+   209→  assets.queue('sprites/error.png', 'Texture');
+   210→  assets.queue('outline', 'Font');
+   211→  assets.queue('tech', 'Font');
+   212→  assets.queue('sprites/sprites.aatls', 'TextureAtlas');
+   213→  assets.queue('maps', 'Map');
+   214→  for (const p of musicPaths) assets.queue(p, 'Music');
+   215→  for (const p of soundPaths) assets.queue(p, 'Sound');
+   216→  assets.queue('contentcreate', 'Content');
+   217→  assets.queue('mods', 'Mods');
+   218→  assets.queue('mergeUI', 'PixmapPacker');
+   219→  assets.queue('default', 'Font');
+   220→  assets.queue('monospace', 'Font');
+   221→  assets.queue('icon', 'Font');
+   222→  assets.queue('iconLarge', 'Font');
+   223→  assets.queue('logic', 'Font');
+   224→  assets.queue('schematics', 'Schematics');
+   225→  assets.queue('contentinit', 'ContentLoader');
+   226→  assets.queue('baseparts', 'BaseRegistry');
+   227→  assets.queue('sprites/schematic-background.png', 'Texture');
+   228→
+   229→  // ── AssetManager.update() — assets complete in queue order ──────────────────
+   230→
+   231→  // sprites/error.png — no web equivalent work
+   232→  assets.current = 'sprites/error.png';
+   233→  assets.complete('sprites/error.png', 'Texture');
+   234→
+   235→  // Fonts.loadDefaultFont(): "outline" + "tech". W19-A10: the UI module (and,
+   236→  // through its static graph, the rest of the game code) is dynamically
+   237→  // imported HERE — inside the loading screen — instead of up front, so this
+   238→  // await is where the game bundle actually downloads while the loader
+   239→  // animates. The loader's own tech font (loader.preloadTechFont, 44 KB) is
+   240→  // fetched in parallel at boot start, so the text panels appear as soon as
+   241→  // the tech face is ready — Java: assets.isLoaded("tech") flips early.
+   242→  assets.current = 'outline';
+   243→  const ui = await import('../mindustry/ui/ui');
+   244→  await ui.loadFonts();
+   245→  ui.fontsInitGL(gl);
+   246→  assets.complete('outline', 'Font');
+   247→  assets.current = 'tech';
+   248→  assets.complete('tech', 'Font');
+   249→
+   250→  // sprites/sprites.aatls
+   251→  assets.current = 'sprites/sprites.aatls';
+   252→  const atlas = await loadAtlas(gl);
+   253→  Core.atlas = atlas;
+   254→  Log.info('boot', `atlas: ${atlas.regions.length} regions, ${atlas.textures.length} pages`);
+   255→  assets.complete('sprites/sprites.aatls', 'TextureAtlas');
+   256→
+   257→  // "maps" loadRun — queues every map preview asset (appended at the queue tail)
+   258→  assets.current = 'maps';
+   259→  const mapFiles: Fi[] = [];
+   260→  await collectMsavFiles(Core.files!.internal('maps'), mapFiles);
+   261→  for (const f of mapFiles) assets.queue(f.path(), 'Texture');
+   262→  assets.complete('maps', 'Map');
+   263→
+   264→  // Musics.load() / Sounds.load() — desktop loaders are no-ops (lazy audio);
+   265→  // the web port only preloads the core UI sounds here.
+   266→  for (const p of musicPaths) {
+   267→    assets.current = p;
+   268→    assets.complete(p, 'Music');
+   269→  }
+   270→  try {
+   271→    await preloadCoreSounds();
+   272→  } catch (e) {
+   273→    Log.err('boot', `audio manifest failed (continuing silent): ${e}`);
+   274→  }
+   275→  for (const p of soundPaths) {
+   276→    assets.current = p;
+   277→    assets.complete(p, 'Sound');
+   278→  }
+   279→
+   280→  // contentcreate — createBaseContent + loadColors. W19-A10: dynamic imports;
+   281→  // after the ui/ui import above these are usually already in the module
+   282→  // cache (menubg pulls the content graph), so this stays a fast CPU stage,
+   283→  // but on a fresh graph the download happens here — the Java phase where
+   284→  // content is created.
+   285→  assets.current = 'contentcreate';
+   286→  const [
+   287→    { Items }, { StatusEffects }, { Liquids }, { Bullets }, { UnitTypes },
+   288→    { Blocks }, { Weathers }, { Planets, SectorPresets },
+   289→    { applyBlockBehaviors }, research,
+   290→  ] = await Promise.all([
+   291→    import('../mindustry/content/items'),
+   292→    import('../mindustry/content/statuses'),
+   293→    import('../mindustry/content/liquids'),
+   294→    import('../mindustry/entities/bullets'),
+   295→    import('../mindustry/content/units'),
+   296→    import('../mindustry/content/blocks'),
+   297→    import('../mindustry/content/weathers'),
+   298→    import('../mindustry/content/planets'),
+   299→    import('../mindustry/world/blocks/apply'),
+   300→    import('../mindustry/game/research'),
+   301→  ]);
+   302→  Items.load();
+   303→  StatusEffects.load();
+   304→  Liquids.load();
+   305→  Bullets.load();
+   306→  UnitTypes.load();
+   307→  Blocks.load();
+   308→  Weathers.load();
+   309→  Planets.load();
+   310→  SectorPresets.load();
+   311→  applyBlockBehaviors();
+   312→  // Tech trees load after all content (Java: content loader runs
+   313→  // SerpuloTechTree/ErekirTechTree.load once blocks/items/presets exist).
+   314→  research.initTechTree();
+   315→  content.logContent();
+   316→  assets.complete('contentcreate', 'Content');
+   317→
+   318→  // mods — JSON content packs persisted in IndexedDB (W21-A9b). Java loads
+   319→  // mods after base content; the port's 'mods' stage sits after
+   320→  // 'contentcreate', so mod content registers right after vanilla.
+   321→  assets.current = 'mods';
+   322→  await import('../mods/loader').then((m) => m.initMods());
+   323→  assets.complete('mods', 'Mods');
+   324→
+   325→  // mergeUI (fonts are pre-merged in this port)
+   326→  assets.current = 'mergeUI';
+   327→  assets.complete('mergeUI', 'PixmapPacker');
+   328→
+   329→  // module fonts (already built) + UI module assets: Styles/Icon registration
+   330→  for (const name of ['default', 'monospace', 'icon', 'iconLarge', 'logic']) {
+   331→    assets.current = name;
+   332→    assets.complete(name, 'Font');
+   333→  }
+   334→  assets.current = 'icon';
+   335→  await ui.UI.load();
+   336→
+   337→  // schematics (none at boot on web)
+   338→  assets.current = 'schematics';
+   339→  assets.complete('schematics', 'Schematics');
+   340→
+   341→  // contentinit — renderer shaders. W19-A10: dynamic import (the renderer
+   342→  // module brings the g3d/shader stack); the ref is returned for the
+   343→  // main-loop listener.
+   344→  // W19-A7 emergency fix: keep the module NAMESPACE in BootRefs (the type at
+   345→  // `interface BootRefs` and every call site — refs.renderer.renderer.* at
+   346→  // L542/562/587 — read it namespace-style). Destructuring the instance here
+   347→  // (W19-A10's `const { renderer }`) made refs.renderer the INSTANCE, so
+   348→  // refs.renderer.renderer was undefined and listener.render() threw
+   349→  // "Cannot read properties of undefined (reading 'draw')" EVERY frame in
+   350→  // the playing state — no world ever rendered (MP join and singleplayer
+   351→  // alike; verified live 17:12 via stack: chunk L24214 = this file's
+   352→  // refs.renderer.renderer.draw()).
+   353→  assets.current = 'contentinit';
+   354→  const rendererMod = await import('../mindustry/graphics/renderer');
+   355→  rendererMod.renderer.initGL(gl);
+   356→  rendererMod.renderer.resize(graphics.width, graphics.height);
+   357→  assets.complete('contentinit', 'ContentLoader');
+   358→
+   359→  // baseparts
+   360→  assets.current = 'baseparts';
+   361→  assets.complete('baseparts', 'BaseRegistry');
+   362→
+   363→  // sprites/schematic-background.png
+   364→  assets.current = 'sprites/schematic-background.png';
+   365→  assets.complete('sprites/schematic-background.png', 'Texture');
+   366→
+   367→  // ── the 114 map preview assets (queued by "maps", loaded last) ──────────────
+   368→  // W19-A10: the maps module is dynamically imported here (Java: the "maps"
+   369→  // loadRun queues every map preview asset; its loader lives in this phase).
+   370→  // Robustness: the whole stage is capped by a timeout — a stalled fetch must
+   371→  // never freeze the boot splash forever (game continues with partial maps).
+   372→  // W19-A7 emergency fix: same namespace pattern as renderer above —
+   373→  // BootRefs.maps is typed/consumed as the module namespace (refs.maps.maps at
+   374→  // L589), so keep `mapsMod` and only alias the instance for this boot body.
+   375→  const mapsMod = await import('../mindustry/maps/maps');
+   376→  const maps = mapsMod.maps;
+   377→  const before = maps.all.length;
+   378→  const total = mapFiles.length;
+   379→  let completed = 0;
+   380→  let done = false;
+   381→  const loadPromise = withTimeout(
+   382→    // W15-P1 (F10b flags): custom maps must RE-load at boot — Java Maps.load()
+   383→    // runs loadDefaultMaps() + loadCustomMaps(); the port only called the
+   384→    // default pass, so editor-imported maps vanished on refresh. Chained
+   385→    // AFTER the default pass so the progress accounting above (114 files)
+   386→    // stays correct; per-file errors are caught inside loadCustomMaps.
+   387→    maps.loadDefaultMaps().then(() => maps.loadCustomMaps()),
+   388→    45_000, 'maps.loadDefaultMaps',
+   389→  ).then(
+   390→    () => { done = true; },
+   391→    (err: unknown) => {
+   392→      done = true;
+   393→      Log.err('boot', `default map loading failed (continuing): ${err instanceof Error ? err.message : err}`);
+   394→    },
+   395→  );
+   396→  while (!done) {
+   397→    const n = Math.min(maps.all.length - before, total);
+   398→    while (completed < n) {
+   399→      assets.complete(mapFiles[completed]!.path(), 'Texture');
+   400→      completed++;
+   401→    }
+   402→    if (completed < total) assets.current = mapFiles[completed]!.path();
+   403→    await sleep(0); // let the loading screen render
+   404→  }
+   405→  while (completed < total) {
+   406→    assets.complete(mapFiles[completed]!.path(), 'Texture');
+   407→    completed++;
+   408→  }
+   409→  await loadPromise;
+   410→  Log.info('boot', `maps: ${maps.all.length} default maps`);
+   411→
+   412→  assets.current = 'system';
+   413→
+   414→  return { renderer: rendererMod, maps: mapsMod, research };
+   415→}
+   416→
+   417→// ── boot singleton ───────────────────────────────────────────────────────────
+   418→// React Fast Refresh remounts the page component mid-boot (effects re-fire,
+   419→// canvas may be re-created). Without a guard a second bootGame runs
+   420→// concurrently with the first: two loading loops fight over one canvas, and a
+   421→// mid-boot module swap strands the first boot's awaits — the splash then
+   422→// covers the screen forever (looked like "garbled menu text"). The guard
+   423→// reuses the in-flight boot when the canvas matches (Fast Refresh keeps the
+   424→// DOM node, so the same GL context keeps rendering), and tears down a stale
+   425→// boot bound to a dead canvas before starting fresh.
+   426→interface ActiveBoot {
+   427→  canvas: HTMLCanvasElement;
+   428→  app: WebApplication | null;
+   429→  stopLoadingLoop: (() => void) | null;
+   430→  promise: Promise<void>;
+   431→}
+   432→let activeBoot: ActiveBoot | null = null;
+   433→
+   434→export async function bootGame(canvas: HTMLCanvasElement): Promise<void> {
+   435→  const prev = activeBoot;
+   436→  if (prev != null) {
+   437→    if (prev.canvas === canvas && prev.promise) {
+   438→      // Same visible canvas: the running boot keeps owning it (Fast Refresh
+   439→      // remount) — just await it.
+   440→      return prev.promise;
+   441→    }
+   442→    // Stale boot on a dead canvas: stop its loops so it cannot draw again.
+   443→    try { prev.stopLoadingLoop?.(); } catch { /* already stopped */ }
+   444→    try { prev.app?.stop(); } catch { /* already stopped */ }
+   445→    if (prev.canvas.isConnected === false && prev.canvas !== canvas) {
+   446→      // old canvas detached — nothing else to do; GL context dies with it.
+   447→    }
+   448→    activeBoot = null;
+   449→  }
+   450→
+   451→  const bootPromise = doBootGame(canvas);
+   452→  activeBoot = { canvas, app: null, stopLoadingLoop: null, promise: bootPromise };
+   453→  try {
+   454→    await bootPromise;
+   455→  } catch (e) {
+   456→    if (activeBoot?.promise === bootPromise) activeBoot = null;
+   457→    throw e;
+   458→  }
+   459→}
+   460→
+   461→async function doBootGame(canvas: HTMLCanvasElement): Promise<void> {
+   462→  // ── 1. platform (ClientLauncher.setup pre-asset phase) ─────────────────────
+   463→  const graphics = new WebGraphics();
+   464→  graphics.init(canvas);
+   465→  Core.graphics = graphics;
+   466→
+   467→  // Java ClientLauncher.setup() L154 — Fonts.loadSystemCursors(): the
+   468→  // arrow/hand/ibeam system cursors become custom sprites right upon startup
+   469→  // (sprite fetches resolve async; CSS keyword fallbacks cover the gap).
+   470→  // W19-A10: ui/ui is no longer statically imported (lazy boot), so the call
+   471→  // rides a dynamic import — the module arrives with the fonts stage anyway,
+   472→  // and the CSS keyword fallbacks cover the gap until then, as before.
+   473→  attachCursorElement(canvas);
+   474→  void import('../mindustry/ui/ui').then((m) => m.Fonts.loadSystemCursors());
+   475→
+   476→  const gl = new GL(graphics.getGL());
+   477→
+   478→  const input = new WebInput();
+   479→  input.attach(canvas);
+   480→  Core.input = input;
+   481→
+   482→  const files = new WebFiles();
+   483→  Core.files = files;
+   484→  Core.settings = settings;
+   485→
+   486→  const app = new WebApplication(canvas, graphics);
+   487→  Core.app = app;
+   488→  app.applyResize(); // size the backing buffer for the loading screen
+   489→
+   490→  // W23-C: window title/favicon — the browser tab is the SDL window's
+   491→  // counterpart; DesktopLauncher.java L54/L113 (SdlConfig title + setWindowIcon)
+   492→  // exist BEFORE the loading screen, so the MindustryX favicon/title swap
+   493→  // runs here at the first JS tick. Vanilla mode is a no-op: the static
+   494→  // "Mindustry" <title> + favicon come from app/layout.tsx metadata.
+   495→  initTitleManager();
+   496→
+   497→  // batch + shaders exist before any asset loads (Java: setup() creates these)
+   498→  const batch = new SpriteBatch(gl as never, new SpriteShader(gl) as never);
+   499→  Draw.setBatch(batch);
+   500→
+   501→  // ClientLauncher: Time.setDeltaProvider(clamp(deltaSeconds * 60, 0.0001, maxDeltaClient))
+   502→  Time.setDeltaProvider((ds) => {
+   503→    const result = ds * 60;
+   504→    return Number.isNaN(result) || !Number.isFinite(result) ? 1 : Mathf.clamp(result, 0.0001, 4);
+   505→  });
+   506→
+   507→  // audio unlock-on-gesture
+   508→  const unlock = () => audio.unlock();
+   509→  canvas.addEventListener('pointerdown', unlock, { once: true });
+   510→  window.addEventListener('keydown', unlock, { once: true });
+   511→
+   512→  // ── 2. loading screen (ClientLauncher: loader.draw() while assets.update()) ─
+   513→  const assets = new BootAssets();
+   514→  const loader = new LoadRenderer(gl, assets);
+   515→  const beginTime = Time.millis();
+   516→  const stopLoadingLoop = startLoadingLoop(app, loader);
+   517→  if (activeBoot != null) {
+   518→    activeBoot.app = app;
+   519→    activeBoot.stopLoadingLoop = stopLoadingLoop;
+   520→  }
+   521→
+   522→  // The loader's own "tech" font (44 KB) — ClientLauncher.setup() queues the
+   523→  // font assets first, so the loading screen's text panels appear within the
+   524→  // first moments of loading, before any other stage, like the original.
+   525→  void loader.preloadTechFont().catch((e: unknown) => {
+   526→    Log.err('boot', `tech font preload failed: ${e instanceof Error ? e.message : e}`);
+   527→  });
+   528→
+   529→  let refs: BootRefs;
+   530→  try {
+   531→    refs = await runBootTasks(gl, graphics, assets, loader);
+   532→  } finally {
+   533→    stopLoadingLoop();
+   534→    loader.dispose();
+   535→  }
+   536→  Log.info('boot', `Total time to load: ${Time.timeSinceMillis(beginTime)}ms`);
+   537→
+   538→  // ── 3. modules init (Java: after assets finish, before the first game frame) ─
+   539→  // W19-A10: the remaining game modules load here (module cache hits for the
+   540→  // ones runBootTasks already pulled in; inputhandler/logic/physics/soundctl
+   541→  // come down now — still under the loading screen's final frames, and the
+   542→  // FadeInFragment black fade covers the menu reveal either way).
+   543→  const [ui, { soundctl }, { control }, logicMod, { updatePhysics }] = await Promise.all([
+   544→    import('../mindustry/ui/ui'),
+   545→    import('../mindustry/audio/soundctl'),
+   546→    import('../mindustry/input/inputhandler'),
+   547→    import('../mindustry/game/logic'),
+   548→    import('../mindustry/entities/physics'), // W10-C3: PhysicsProcess port
+   549→  ]);
+   550→  const scene = new Scene(batch, graphics.width, graphics.height);
+   551→  Core.scene = scene;
+   552→  input.setProcessor(scene as unknown as import('../arc/input/input').InputProcessor);
+   553→  ui.UI.init(scene);
+   554→  ui.UI.showMenu();
+   555→  soundctl.load();
+   556→  control.begin();
+   557→  scene.add(new FadeInElement()); // UI.java: new FadeInFragment().build(group)
+   558→
+   559→  // ── 4. main loop ────────────────────────────────────────────────────────────
+   560→  const listener: AppListener = {
+   561→    init: () => {
+   562→      Events.fire(new ClientLoadEvent());
+   563→      Vars.clientLoaded = true;
+   564→    },
+   565→    resize: (w, h) => {
+   566→      refs.renderer.renderer.resize(w, h);
+   567→      ui.UI.resize(scene, w, h);
+   568→    },
+   569→    update: () => {
+   570→      input.update();
+   571→      control.update();
+   572→      logicMod.logic.update();
+   573→      updatePhysics(); // Java ClientLauncher L254-260: async physics after logic update (self-guards on state.isPlaying)
+   574→      // W23-C: MindustryX Hooks.java L80-88 update() → updateTitle() every
+   575→      // frame (no-op in vanilla mode — the vanilla launcher has no title code).
+   576→      updateTitleFrame();
+   577→      soundctl.update();
+   578→      // menu-state exit cleanup
+   579→      if (state.isMenu) {
+   580→        state.teams.updateTeamStats?.();
+   581→      }
+   582→    },
+   583→    render: () => {
+   584→      const g = graphics.getGL();
+   585→      graphics.applyViewport();
+   586→      g.clearColor(0, 0, 0, 1);
+   587→      g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT);
+   588→      if (!state.isMenu) {
+   589→        refs.renderer.renderer.draw();
+   590→      }
+   591→      ui.UI.update(scene);
+   592→      // world-load loading screen (ClientLauncher.update()'s `loader.draw()`
+   593→      // position — drawn over everything while a map loads/generates)
+   594→      worldLoad.renderFrame();
+   595→    },
+   596→    pause: () => {
+   597→      if (!state.isMenu && !state.isPaused && state.isGame) {
+   598→        state.set(State.paused);
+   599→      }
+   600→    },
+   601→    resume: () => {
+   602→      if (state.isPaused) {
+   603→        state.set(State.playing);
+   604→      }
+   605→    },
+   606→  };
+   607→
+   608→  app.start(listener);
+   609→
+   610→  // W20-A3 (New Req 1): MindustryX client-QoL mod layer — activated ONLY by
+   611→  // the ?mdtx=true URL param (vars.ts mdtxEnabled, the ?device= pattern).
+   612→  // DYNAMIC import: with the flag absent none of the mod code is fetched or
+   613→  // run (zero vanilla impact, no import side effects). Wired AFTER
+   614→  // app.start(): the mod registers Events/drawOverlays hooks and builds its
+   615→  // HUD tables, all of which need the fully-initialized scene/renderer —
+   616→  // the equivalent point of MindustryX Hooks.onClientLoad.
+   617→  if (mdtxEnabled) {
+   618→    void import('../mods/mdtx').then((m) => m.activate()).catch((e: unknown) => {
+   619→      Log.err('mdtx', `MindustryX mod failed to activate: ${e instanceof Error ? e.message : e}`);
+   620→    });
+   621→  }
+   622→
+   623→  // debug hook (dev). W19-A10: world comes off the module cache (maps.ts
+   624→  // imported it during the maps stage). W23-C: core/game added for
+   625→  // evaluate-driven startGame/quitToMenu (acceptance flows enter a world
+   626→  // without driving the canvas UI). W23-I: net debug surface — bridge port
+   627→  // override (setBridgePort → mini-services/mdnet-bridge :3030) plus the
+   628→  // join/status probes for evaluate-driven multiplayer acceptance flows.
+   629→  const { world } = await import('../mindustry/world/world');
+   630→  const gameMod = await import('../mindustry/core/game');
+   631→  const netMod = await import('../mindustry/net/net-client');
+   632→  (globalThis as unknown as Record<string, unknown>).__game = {
+   633→    Core, UI: ui.UI, renderer: refs.renderer.renderer, state, scene,
+   634→    logic: logicMod.logic, control, batch: Draw.batch,
+   635→    maps: refs.maps.maps, world, content,
+   636→    loader: assets, research: refs.research.researchApi,
+   637→    startGame: gameMod.startGame, quitToMenu: gameMod.quitToMenu,
+   638→    net: {
+   639→      setBridgePort: netMod.setBridgePort,
+   640→      bridgePort: netMod.bridgePort,
+   641→      joinNet: netMod.joinNet,
+   642→      netActive: netMod.netActive,
+   643→      netClientLoaded: netMod.netClientLoaded,
+   644→      testProxyConnection: netMod.testProxyConnection,
+   645→    },
+   646→  };
+   647→}
+   648→

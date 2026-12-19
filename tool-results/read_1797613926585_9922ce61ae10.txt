@@ -1,0 +1,1110 @@
+     1→=== free ===
+     2→               total        used        free      shared  buff/cache   available
+     3→Mem:            4041        3878          85         126         352         162
+     4→=== [A] open + boot ===
+     5→✗ Failed to read: Resource temporarily unavailable (os error 11) (the command reached the daemon but no response came back; it may or may not have run, so it was not retried)
+     6→=== [B] join ===
+     7→✗ Failed to read: Resource temporarily unavailable (os error 11) (the command reached the daemon but no response came back; it may or may not have run, so it was not retried)
+     8→✗ Evaluation error: TypeError: Cannot read properties of undefined (reading 'state')
+     9→    at <anonymous>:1:38
+    10→=== [C] chat open + Tab mode cycle (Java L79-81 / enum L321-352) ===
+    11→✓ Done
+    12→✗ Evaluation error: TypeError: Cannot read properties of undefined (reading 'UI')
+    13→    at <anonymous>:1:41
+    14→✓ Done
+    15→✗ Evaluation error: TypeError: Cannot read properties of undefined (reading 'UI')
+    16→    at <anonymous>:1:37
+    17→✓ Done
+    18→✗ Evaluation error: TypeError: Cannot read properties of undefined (reading 'UI')
+    19→    at <anonymous>:1:37
+    20→=== [D] send team message (/t) ===
+    21→✗ Evaluation error: TypeError: Cannot read properties of undefined (reading 'UI')
+    22→    at <anonymous>:1:15
+    23→✓ Done
+    24→=== [E] second normal message ===
+    25→✓ Done
+    26→✗ Evaluation error: TypeError: Cannot read properties of undefined (reading 'UI')
+    27→    at <anonymous>:1:42
+    28→✗ Evaluation error: TypeError: Cannot read properties of undefined (reading 'UI')
+    29→    at <anonymous>:1:15
+    30→✓ Done
+    31→✗ Evaluation error: TypeError: Cannot read properties of undefined (reading 'UI')
+    32→    at <anonymous>:1:36
+    33→✓ Screenshot saved to /home/z/my-project/agent-ctx/W24-4-05-chat-stack2.png
+    34→=== [F] player list Tab (DesktopInput L233-234) ===
+    35→✓ Done
+    36→✗ Evaluation error: TypeError: Cannot read properties of undefined (reading 'UI')
+    37→    at <anonymous>:1:41
+    38→✓ Screenshot saved to /home/z/my-project/agent-ctx/W24-4-06-playerlist-open.png
+    39→=== [G] player list state dump ===
+    40→✗ Evaluation error: TypeError: Cannot read properties of undefined (reading 'UI')
+    41→    at <anonymous>:1:41
+    42→=== [H] count label text via element tree walk ===
+    43→✗ Evaluation error: TypeError: Cannot read properties of undefined (reading 'scene')
+    44→    at <anonymous>:1:268
+    45→    at <anonymous>:1:349
+    46→=== [I] Tab off ===
+    47→✓ Done
+    48→✗ Evaluation error: TypeError: Cannot read properties of undefined (reading 'UI')
+    49→    at <anonymous>:1:46
+    50→=== [J] console evidence ===
+    51→[log] [net-rx] udp datagram len=114
+    52→[log] [net-rx] udp datagram len=63
+    53→[log] [net-rx] udp datagram len=114
+    54→[log] [net-rx] udp datagram len=63
+    55→[log] [net-rx] udp datagram len=114
+    56→[log] [net-rx] udp datagram len=63
+    57→[log] [net-rx] udp datagram len=114
+    58→[log] [net-rx] udp datagram len=63
+    59→[log] [net-rx] udp datagram len=114
+    60→[log] [net-rx] udp datagram len=63
+    61→[log] [net-rx] udp datagram len=114
+    62→[log] [net-rx] udp datagram len=63
+    63→[log] [net-rx] udp datagram len=114
+    64→[log] [net-rx] udp datagram len=245
+    65→[log] [net-rx] udp datagram len=63
+    66→[log] [net-rx] udp datagram len=114
+    67→[log] [net-rx] udp datagram len=63
+    68→[log] [net-rx] udp datagram len=114
+    69→[log] [net-rx] udp datagram len=63
+    70→[log] [net-rx] udp datagram len=114
+    71→[log] [net-rx] udp datagram len=63
+    72→[log] [net-rx] udp datagram len=114
+    73→[log] [net-rx] udp datagram len=63
+    74→[log] [net-rx] udp datagram len=114
+    75→[log] [net-rx] tcp chunk len=4 head=01 00 02 fe 02
+    76→[log] [net-rx] frame fw2 len=-
+    77→[log] [net-rx] udp datagram len=63
+    78→[log] [net-rx] udp datagram len=114
+    79→[log] [net-rx] udp datagram len=63
+    80→[log] [net-rx] udp datagram len=114
+    81→[log] [Fast Refresh] rebuilding
+    82→[log] [net-rx] udp datagram len=63
+    83→[log] [net-rx] udp datagram len=114
+    84→[log] [net-rx] udp datagram len=63
+    85→[log] [Fast Refresh] done in 383ms
+    86→[log] [net-rx] udp datagram len=114
+    87→[log] [net-rx] udp datagram len=63
+    88→[log] [net-rx] udp datagram len=114
+    89→[log] [net-rx] udp datagram len=63
+    90→[log] [net-rx] udp datagram len=114
+    91→[log] [net-rx] udp datagram len=63
+    92→[log] [net-rx] udp datagram len=114
+    93→[log] [net-rx] udp datagram len=63
+    94→[log] [net-rx] udp datagram len=114
+    95→[log] [net-rx] udp datagram len=63
+    96→[log] [net-rx] udp datagram len=114
+    97→[log] [net-rx] udp datagram len=63
+    98→[log] [net-rx] udp datagram len=114
+    99→[log] [net-rx] udp datagram len=63
+   100→[log] [net-rx] udp datagram len=114
+   101→[log] [net-rx] udp datagram len=63
+   102→[log] [net-rx] udp datagram len=114
+   103→[log] [net-rx] udp datagram len=63
+   104→[log] [net-rx] udp datagram len=114
+   105→[log] [net-rx] udp datagram len=63
+   106→[log] [net-rx] udp datagram len=114
+   107→[log] [net-rx] udp datagram len=63
+   108→[log] [net-rx] udp datagram len=114
+   109→[log] [net-rx] udp datagram len=63
+   110→[log] [net-rx] udp datagram len=114
+   111→[log] [net-rx] udp datagram len=63
+   112→[log] [net-rx] udp datagram len=114
+   113→[log] [net-rx] udp datagram len=63
+   114→[log] [net-rx] udp datagram len=114
+   115→[log] [net-rx] udp datagram len=63
+   116→[log] [net-rx] udp datagram len=114
+   117→[log] [net-rx] udp datagram len=63
+   118→[log] [net-rx] udp datagram len=114
+   119→[log] [net-rx] udp datagram len=63
+   120→[log] [net-rx] udp datagram len=114
+   121→[log] [net-rx] udp datagram len=63
+   122→[log] [net-rx] udp datagram len=114
+   123→[log] [net-rx] udp datagram len=63
+   124→[log] [net-rx] udp datagram len=114
+   125→[log] [net-rx] udp datagram len=63
+   126→[log] [net-rx] udp datagram len=114
+   127→[log] [net-rx] udp datagram len=63
+   128→[log] [net-rx] udp datagram len=114
+   129→[log] [net-rx] udp datagram len=245
+   130→[log] [net-rx] udp datagram len=63
+   131→[log] [net-rx] udp datagram len=114
+   132→[log] [net-rx] udp datagram len=63
+   133→[log] [net-rx] udp datagram len=114
+   134→[log] [net-rx] udp datagram len=63
+   135→[log] [net-rx] udp datagram len=114
+   136→[log] [net-rx] udp datagram len=63
+   137→[log] [net-rx] udp datagram len=114
+   138→[log] [net-rx] udp datagram len=63
+   139→[log] [net-rx] udp datagram len=114
+   140→[log] [net-rx] udp datagram len=63
+   141→[log] [net-rx] udp datagram len=114
+   142→[log] [net-rx] udp datagram len=63
+   143→[log] [net-rx] udp datagram len=114
+   144→[log] [net-rx] udp datagram len=63
+   145→[log] [net-rx] udp datagram len=114
+   146→[log] [net-rx] udp datagram len=63
+   147→[log] [Fast Refresh] rebuilding
+   148→[log] [net-rx] udp datagram len=114
+   149→[log] [net-rx] udp datagram len=63
+   150→[log] [net-rx] udp datagram len=114
+   151→[log] [net-rx] udp datagram len=63
+   152→[log] [net-rx] udp datagram len=114
+   153→[log] [Fast Refresh] done in 597ms
+   154→[log] [net-rx] udp datagram len=63
+   155→[log] [net-rx] udp datagram len=114
+   156→[log] [net-rx] udp datagram len=63
+   157→[log] [net-rx] udp datagram len=114
+   158→[log] [net-rx] udp datagram len=63
+   159→[log] [net-rx] udp datagram len=114
+   160→[log] [net-rx] udp datagram len=63
+   161→[log] [net-rx] udp datagram len=114
+   162→[log] [net-rx] udp datagram len=63
+   163→[log] [net-rx] udp datagram len=114
+   164→[log] [net-rx] tcp chunk len=4 head=01 00 02 fe 02
+   165→[log] [net-rx] frame fw2 len=-
+   166→[log] [net-rx] udp datagram len=63
+   167→[log] [net-rx] udp datagram len=114
+   168→[log] [net-rx] udp datagram len=63
+   169→[log] [net-rx] udp datagram len=114
+   170→[log] [net-rx] udp datagram len=63
+   171→[log] [net-rx] udp datagram len=114
+   172→[log] [net-rx] udp datagram len=63
+   173→[log] [net-rx] udp datagram len=114
+   174→[log] [net-rx] udp datagram len=63
+   175→[log] [net-rx] udp datagram len=114
+   176→[log] [net-rx] udp datagram len=63
+   177→[log] [net-rx] udp datagram len=114
+   178→[log] [net-rx] udp datagram len=63
+   179→[log] [net-rx] udp datagram len=114
+   180→[log] [net-rx] udp datagram len=63
+   181→[log] [net-rx] udp datagram len=114
+   182→[log] [net-rx] udp datagram len=63
+   183→[log] [net-rx] udp datagram len=114
+   184→[log] [net-rx] udp datagram len=63
+   185→[log] [net-rx] udp datagram len=114
+   186→[log] [net-rx] udp datagram len=63
+   187→[log] [net-rx] udp datagram len=114
+   188→[log] [net-rx] udp datagram len=63
+   189→[log] [net-rx] udp datagram len=114
+   190→[log] [net-rx] udp datagram len=63
+   191→[log] [net-rx] udp datagram len=114
+   192→[log] [net-rx] udp datagram len=63
+   193→[log] [net-rx] udp datagram len=114
+   194→[log] [net-rx] udp datagram len=245
+   195→[log] [net-rx] udp datagram len=63
+   196→[log] [net-rx] udp datagram len=114
+   197→[log] [net-rx] udp datagram len=63
+   198→[log] [net-rx] udp datagram len=114
+   199→[log] [net-rx] udp datagram len=63
+   200→[log] [net-rx] udp datagram len=114
+   201→[log] [net-rx] udp datagram len=63
+   202→[log] [net-rx] udp datagram len=114
+   203→[log] [net-rx] udp datagram len=63
+   204→[log] [net-rx] udp datagram len=114
+   205→[log] [net-rx] udp datagram len=63
+   206→[log] [net-rx] udp datagram len=114
+   207→[log] [net-rx] udp datagram len=63
+   208→[log] [net-rx] udp datagram len=114
+   209→[log] [net-rx] udp datagram len=63
+   210→[log] [net-rx] udp datagram len=114
+   211→[log] [net-rx] udp datagram len=63
+   212→[log] [net-rx] udp datagram len=114
+   213→[log] [net-rx] udp datagram len=63
+   214→[log] [net-rx] udp datagram len=114
+   215→[log] [net-rx] udp datagram len=63
+   216→[log] [net-rx] udp datagram len=114
+   217→[log] [net-rx] udp datagram len=63
+   218→[log] [net-rx] udp datagram len=114
+   219→[log] [net-rx] udp datagram len=63
+   220→[log] [net-rx] udp datagram len=114
+   221→[log] [net-rx] udp datagram len=63
+   222→[log] [net-rx] udp datagram len=114
+   223→[log] [net-rx] udp datagram len=63
+   224→[log] [net-rx] udp datagram len=114
+   225→[log] [net-rx] udp datagram len=63
+   226→[log] [net-rx] udp datagram len=114
+   227→[log] [net-rx] udp datagram len=63
+   228→[log] [net-rx] udp datagram len=114
+   229→[log] [net-rx] udp datagram len=63
+   230→[log] [net-rx] udp datagram len=114
+   231→[log] [net-rx] udp datagram len=63
+   232→[log] [net-rx] udp datagram len=114
+   233→[log] [net-rx] udp datagram len=63
+   234→[log] [net-rx] udp datagram len=114
+   235→[log] [net-rx] udp datagram len=63
+   236→[log] [net-rx] udp datagram len=114
+   237→[log] [net-rx] udp datagram len=63
+   238→[log] [net-rx] udp datagram len=114
+   239→[log] [net-rx] udp datagram len=63
+   240→[log] [net-rx] udp datagram len=114
+   241→[log] [net-rx] udp datagram len=63
+   242→[log] [net-rx] udp datagram len=114
+   243→[log] [net-rx] udp datagram len=63
+   244→[log] [net-rx] udp datagram len=114
+   245→[log] [net-rx] udp datagram len=63
+   246→[log] [net-rx] udp datagram len=114
+   247→[log] [net-rx] tcp chunk len=4 head=01 00 02 fe 02
+   248→[log] [net-rx] frame fw2 len=-
+   249→[log] [net-rx] udp datagram len=63
+   250→[log] [net-rx] udp datagram len=114
+   251→[log] [net-rx] udp datagram len=63
+   252→[log] [net-rx] udp datagram len=114
+   253→[log] [net-rx] udp datagram len=63
+   254→[log] [net-rx] udp datagram len=114
+   255→[log] [net-rx] udp datagram len=63
+   256→[log] [net-rx] udp datagram len=114
+   257→[log] [net-rx] udp datagram len=245
+   258→[log] [net-rx] udp datagram len=63
+   259→[log] [net-rx] udp datagram len=114
+   260→[log] [net-rx] udp datagram len=63
+   261→[log] [net-rx] udp datagram len=114
+   262→[log] [net-rx] udp datagram len=63
+   263→[log] [net-rx] udp datagram len=114
+   264→[log] [net-rx] udp datagram len=63
+   265→[log] [net-rx] udp datagram len=114
+   266→[log] [net-rx] udp datagram len=63
+   267→[log] [net-rx] udp datagram len=114
+   268→[log] [net-rx] udp datagram len=63
+   269→[log] [net-rx] udp datagram len=114
+   270→[log] [net-rx] udp datagram len=63
+   271→[log] [net-rx] udp datagram len=114
+   272→[log] [net-rx] udp datagram len=64
+   273→[log] [net-rx] udp datagram len=114
+   274→[log] [net-rx] udp datagram len=63
+   275→[log] [net-rx] udp datagram len=114
+   276→[log] [net-rx] udp datagram len=63
+   277→[log] [net-rx] udp datagram len=114
+   278→[log] [net-rx] udp datagram len=63
+   279→[log] [net-rx] udp datagram len=114
+   280→[log] [net-rx] udp datagram len=63
+   281→[log] [net-rx] udp datagram len=114
+   282→[log] [net-rx] udp datagram len=63
+   283→[log] [net-rx] udp datagram len=114
+   284→[log] [net-rx] udp datagram len=63
+   285→[log] [net-rx] udp datagram len=114
+   286→[log] [net-rx] udp datagram len=63
+   287→[log] [net-rx] udp datagram len=114
+   288→[log] [net-rx] udp datagram len=63
+   289→[log] [net-rx] udp datagram len=114
+   290→[log] [net-rx] udp datagram len=64
+   291→[log] [net-rx] udp datagram len=114
+   292→[log] [net-rx] udp datagram len=63
+   293→[log] [net-rx] udp datagram len=114
+   294→[log] [net-rx] udp datagram len=63
+   295→[log] [net-rx] udp datagram len=114
+   296→[log] [net-rx] udp datagram len=63
+   297→[log] [net-rx] udp datagram len=114
+   298→[log] [net-rx] udp datagram len=63
+   299→[log] [net-rx] udp datagram len=114
+   300→[log] [net-rx] udp datagram len=63
+   301→[log] [net-rx] udp datagram len=114
+   302→[log] [net-rx] udp datagram len=65
+   303→[log] [net-rx] udp datagram len=114
+   304→[log] [net-rx] udp datagram len=65
+   305→[log] [net-rx] udp datagram len=114
+   306→[log] [net-rx] udp datagram len=63
+   307→[log] [net-rx] udp datagram len=114
+   308→[log] [net-rx] udp datagram len=63
+   309→[log] [net-rx] udp datagram len=114
+   310→[log] [net-rx] udp datagram len=63
+   311→[log] [net-rx] udp datagram len=114
+   312→[log] [net-rx] udp datagram len=63
+   313→[log] [net-rx] udp datagram len=114
+   314→[log] [net-rx] udp datagram len=63
+   315→[log] [net-rx] udp datagram len=114
+   316→[log] [net-rx] udp datagram len=63
+   317→[log] [net-rx] udp datagram len=114
+   318→[log] [net-rx] udp datagram len=245
+   319→[log] [net-rx] udp datagram len=63
+   320→[log] [net-rx] udp datagram len=114
+   321→[log] [net-rx] udp datagram len=64
+   322→[log] [net-rx] udp datagram len=114
+   323→[log] [net-rx] udp datagram len=63
+   324→[log] [net-rx] udp datagram len=114
+   325→[log] [net-rx] udp datagram len=63
+   326→[log] [net-rx] udp datagram len=114
+   327→[log] [net-rx] udp datagram len=63
+   328→[log] [net-rx] udp datagram len=114
+   329→[log] [net-rx] udp datagram len=63
+   330→[log] [net-rx] udp datagram len=114
+   331→[log] [net-rx] udp datagram len=63
+   332→[log] [net-rx] udp datagram len=114
+   333→[log] [net-rx] tcp chunk len=4 head=01 00 02 fe 02
+   334→[log] [net-rx] frame fw2 len=-
+   335→[log] [net-rx] udp datagram len=63
+   336→[log] [net-rx] udp datagram len=114
+   337→[log] [net-rx] udp datagram len=63
+   338→[log] [net-rx] udp datagram len=114
+   339→[log] [net-rx] udp datagram len=65
+   340→[log] [net-rx] udp datagram len=114
+   341→[log] [net-rx] udp datagram len=63
+   342→[log] [net-rx] udp datagram len=114
+   343→[log] [net-rx] udp datagram len=63
+   344→[log] [net-rx] udp datagram len=114
+   345→[log] [net-rx] udp datagram len=63
+   346→[log] [net-rx] udp datagram len=114
+   347→[log] [net-rx] udp datagram len=63
+   348→[log] [net-rx] udp datagram len=114
+   349→[log] [net-rx] udp datagram len=63
+   350→[log] [net-rx] udp datagram len=114
+   351→[log] [net-rx] udp datagram len=63
+   352→[log] [net-rx] udp datagram len=114
+   353→[log] [net-rx] udp datagram len=63
+   354→[log] [net-rx] udp datagram len=114
+   355→[log] [net-rx] udp datagram len=63
+   356→[log] [net-rx] udp datagram len=114
+   357→[log] [net-rx] udp datagram len=63
+   358→[log] [net-rx] udp datagram len=114
+   359→[log] [net-rx] udp datagram len=63
+   360→[log] [net-rx] udp datagram len=114
+   361→[log] [net-rx] udp datagram len=63
+   362→[log] [net-rx] udp datagram len=114
+   363→[log] [net-rx] udp datagram len=63
+   364→[log] [net-rx] udp datagram len=114
+   365→[log] [net-rx] udp datagram len=63
+   366→[log] [net-rx] udp datagram len=114
+   367→[log] [net-rx] udp datagram len=63
+   368→[log] [net-rx] udp datagram len=114
+   369→[log] [net-rx] udp datagram len=63
+   370→[log] [net-rx] udp datagram len=114
+   371→[log] [net-rx] udp datagram len=63
+   372→[log] [net-rx] udp datagram len=114
+   373→[log] [net-rx] udp datagram len=63
+   374→[log] [net-rx] udp datagram len=114
+   375→[log] [net-rx] udp datagram len=63
+   376→[log] [net-rx] udp datagram len=114
+   377→[log] [net-rx] udp datagram len=63
+   378→[log] [net-rx] udp datagram len=114
+   379→[log] [net-rx] udp datagram len=63
+   380→[log] [net-rx] udp datagram len=114
+   381→[log] [net-rx] udp datagram len=245
+   382→[log] [net-rx] udp datagram len=63
+   383→[log] [net-rx] udp datagram len=114
+   384→[log] [net-rx] udp datagram len=63
+   385→[log] [net-rx] udp datagram len=114
+   386→[log] [net-rx] udp datagram len=63
+   387→[log] [net-rx] udp datagram len=114
+   388→[log] [net-rx] udp datagram len=63
+   389→[log] [net-rx] udp datagram len=114
+   390→[log] [net-rx] udp datagram len=63
+   391→[log] [net-rx] udp datagram len=114
+   392→[log] [net-rx] udp datagram len=63
+   393→[log] [net-rx] udp datagram len=114
+   394→[log] [net-rx] udp datagram len=63
+   395→[log] [net-rx] udp datagram len=114
+   396→[log] [net-rx] udp datagram len=63
+   397→[log] [net-rx] udp datagram len=114
+   398→[log] [net-rx] udp datagram len=63
+   399→[log] [net-rx] udp datagram len=114
+   400→[log] [net-rx] udp datagram len=63
+   401→[log] [net-rx] udp datagram len=114
+   402→[log] [net-rx] udp datagram len=63
+   403→[log] [net-rx] udp datagram len=114
+   404→[log] [net-rx] udp datagram len=63
+   405→[log] [net-rx] udp datagram len=114
+   406→[log] [net-rx] udp datagram len=63
+   407→[log] [net-rx] udp datagram len=114
+   408→[log] [net-rx] udp datagram len=63
+   409→[log] [net-rx] udp datagram len=114
+   410→[log] [net-rx] udp datagram len=63
+   411→[log] [net-rx] udp datagram len=114
+   412→[log] [net-rx] udp datagram len=63
+   413→[log] [net-rx] udp datagram len=114
+   414→[log] [net-rx] udp datagram len=63
+   415→[log] [net-rx] udp datagram len=114
+   416→[log] [net-rx] udp datagram len=63
+   417→[log] [net-rx] udp datagram len=114
+   418→[log] [net-rx] tcp chunk len=4 head=01 00 02 fe 02
+   419→[log] [net-rx] frame fw2 len=-
+   420→[log] [net-rx] udp datagram len=63
+   421→[log] [net-rx] udp datagram len=114
+   422→[log] [net-rx] udp datagram len=63
+   423→[log] [net-rx] udp datagram len=114
+   424→[log] [net-rx] udp datagram len=63
+   425→[log] [net-rx] udp datagram len=114
+   426→[log] [net-rx] udp datagram len=63
+   427→[log] [net-rx] udp datagram len=114
+   428→[log] [net-rx] udp datagram len=63
+   429→[log] [net-rx] udp datagram len=114
+   430→[log] [net-rx] udp datagram len=63
+   431→[log] [net-rx] udp datagram len=114
+   432→[log] [net-rx] udp datagram len=63
+   433→[log] [net-rx] udp datagram len=114
+   434→[log] [net-rx] udp datagram len=63
+   435→[log] [net-rx] udp datagram len=114
+   436→[log] [net-rx] udp datagram len=63
+   437→[log] [net-rx] udp datagram len=114
+   438→[log] [net-rx] udp datagram len=63
+   439→[log] [net-rx] udp datagram len=114
+   440→[log] [net-rx] udp datagram len=63
+   441→[log] [net-rx] udp datagram len=114
+   442→[log] [net-rx] udp datagram len=63
+   443→[log] [net-rx] udp datagram len=114
+   444→[log] [net-rx] udp datagram len=245
+   445→[log] [net-rx] udp datagram len=63
+   446→[log] [net-rx] udp datagram len=114
+   447→[log] [net-rx] udp datagram len=63
+   448→[log] [net-rx] udp datagram len=114
+   449→[log] [net-rx] udp datagram len=64
+   450→[log] [net-rx] udp datagram len=114
+   451→[log] [net-rx] udp datagram len=63
+   452→[log] [net-rx] udp datagram len=114
+   453→[log] [net-rx] udp datagram len=63
+   454→[log] [net-rx] udp datagram len=114
+   455→[log] [net-rx] udp datagram len=63
+   456→[log] [net-rx] udp datagram len=114
+   457→[log] [net-rx] udp datagram len=63
+   458→[log] [net-rx] udp datagram len=114
+   459→[log] [net-rx] udp datagram len=63
+   460→[log] [net-rx] udp datagram len=114
+   461→[log] [net-rx] udp datagram len=63
+   462→[log] [net-rx] udp datagram len=114
+   463→[log] [net-rx] udp datagram len=63
+   464→[log] [net-rx] udp datagram len=114
+   465→[log] [net-rx] udp datagram len=63
+   466→[log] [net-rx] udp datagram len=114
+   467→[log] [net-rx] udp datagram len=63
+   468→[log] [net-rx] udp datagram len=114
+   469→[log] [net-rx] udp datagram len=63
+   470→[log] [net-rx] udp datagram len=114
+   471→[log] [net-rx] udp datagram len=63
+   472→[log] [net-rx] udp datagram len=114
+   473→[log] [net-rx] udp datagram len=63
+   474→[log] [net-rx] udp datagram len=114
+   475→[log] [net-rx] udp datagram len=63
+   476→[log] [net-rx] udp datagram len=114
+   477→[log] [net-rx] udp datagram len=63
+   478→[log] [net-rx] udp datagram len=114
+   479→[log] [net-rx] udp datagram len=63
+   480→[log] [net-rx] udp datagram len=114
+   481→[log] [net-rx] udp datagram len=63
+   482→[log] [net-rx] udp datagram len=114
+   483→[log] [net-rx] udp datagram len=63
+   484→[log] [net-rx] udp datagram len=114
+   485→[log] [net-rx] udp datagram len=63
+   486→[log] [net-rx] udp datagram len=114
+   487→[log] [net-rx] udp datagram len=63
+   488→[log] [net-rx] udp datagram len=114
+   489→[log] [net-rx] udp datagram len=63
+   490→[log] [net-rx] udp datagram len=114
+   491→[log] [net-rx] udp datagram len=63
+   492→[log] [net-rx] udp datagram len=114
+   493→[log] [net-rx] udp datagram len=63
+   494→[log] [net-rx] udp datagram len=114
+   495→[log] [net-rx] udp datagram len=63
+   496→[log] [net-rx] udp datagram len=114
+   497→[log] [net-rx] udp datagram len=64
+   498→[log] [net-rx] udp datagram len=114
+   499→[log] [net-rx] udp datagram len=63
+   500→[log] [net-rx] udp datagram len=114
+   501→[log] [net-rx] tcp chunk len=4 head=01 00 02 fe 02
+   502→[log] [net-rx] frame fw2 len=-
+   503→[log] [net-rx] udp datagram len=63
+   504→[log] [net-rx] udp datagram len=114
+   505→[log] [net-rx] udp datagram len=63
+   506→[log] [net-rx] udp datagram len=114
+   507→[log] [net-rx] udp datagram len=245
+   508→[log] [net-rx] udp datagram len=63
+   509→[log] [net-rx] udp datagram len=114
+   510→[log] [net-rx] udp datagram len=63
+   511→[log] [net-rx] udp datagram len=114
+   512→[log] [net-rx] udp datagram len=63
+   513→[log] [net-rx] udp datagram len=114
+   514→[log] [net-rx] udp datagram len=63
+   515→[log] [net-rx] udp datagram len=114
+   516→[log] [net-rx] udp datagram len=63
+   517→[log] [net-rx] udp datagram len=114
+   518→[log] [net-rx] udp datagram len=63
+   519→[log] [net-rx] udp datagram len=114
+   520→[log] [net-rx] udp datagram len=63
+   521→[log] [net-rx] udp datagram len=114
+   522→[log] [net-rx] udp datagram len=63
+   523→[log] [net-rx] udp datagram len=114
+   524→[log] [net-rx] udp datagram len=63
+   525→[log] [net-rx] udp datagram len=114
+   526→[log] [net-rx] udp datagram len=63
+   527→[log] [net-rx] udp datagram len=114
+   528→[log] [net-rx] udp datagram len=63
+   529→[log] [net-rx] udp datagram len=114
+   530→[log] [net-rx] udp datagram len=63
+   531→[log] [net-rx] udp datagram len=114
+   532→[log] [net-rx] udp datagram len=63
+   533→[log] [net-rx] udp datagram len=114
+   534→[log] [net-rx] udp datagram len=63
+   535→[log] [net-rx] udp datagram len=114
+   536→[log] [net-rx] udp datagram len=63
+   537→[log] [net-rx] udp datagram len=114
+   538→[log] [net-rx] udp datagram len=63
+   539→[log] [net-rx] udp datagram len=114
+   540→[log] [net-rx] udp datagram len=63
+   541→[log] [net-rx] udp datagram len=114
+   542→[log] [net-rx] udp datagram len=63
+   543→[log] [net-rx] udp datagram len=114
+   544→[log] [net-rx] udp datagram len=63
+   545→[log] [net-rx] udp datagram len=114
+   546→[log] [net-rx] udp datagram len=63
+   547→[log] [net-rx] udp datagram len=114
+   548→[log] [net-rx] udp datagram len=63
+   549→[log] [net-rx] udp datagram len=114
+   550→[log] [net-rx] udp datagram len=63
+   551→[log] [net-rx] udp datagram len=114
+   552→[log] [net-rx] udp datagram len=63
+   553→[log] [net-rx] udp datagram len=114
+   554→[log] [net-rx] udp datagram len=63
+   555→[log] [net-rx] udp datagram len=114
+   556→[log] [net-rx] udp datagram len=63
+   557→[log] [net-rx] udp datagram len=114
+   558→[log] [net-rx] udp datagram len=63
+   559→[log] [net-rx] udp datagram len=114
+   560→[log] [net-rx] udp datagram len=63
+   561→[log] [net-rx] udp datagram len=114
+   562→[log] [net-rx] udp datagram len=63
+   563→[log] [net-rx] udp datagram len=114
+   564→[log] [net-rx] udp datagram len=63
+   565→[log] [net-rx] udp datagram len=114
+   566→[log] [net-rx] udp datagram len=245
+   567→[log] [net-rx] udp datagram len=63
+   568→[log] [net-rx] udp datagram len=114
+   569→[log] [net-rx] udp datagram len=63
+   570→[log] [net-rx] udp datagram len=114
+   571→[log] [net-rx] udp datagram len=63
+   572→[log] [net-rx] udp datagram len=114
+   573→[log] [net-rx] udp datagram len=63
+   574→[log] [net-rx] udp datagram len=114
+   575→[log] [net-rx] udp datagram len=63
+   576→[log] [net-rx] udp datagram len=114
+   577→[log] [net-rx] udp datagram len=63
+   578→[log] [net-rx] udp datagram len=114
+   579→[log] [net-rx] udp datagram len=63
+   580→[log] [net-rx] udp datagram len=114
+   581→[log] [net-rx] udp datagram len=63
+   582→[log] [net-rx] udp datagram len=114
+   583→[log] [net-rx] udp datagram len=63
+   584→[log] [net-rx] udp datagram len=114
+   585→[log] [net-rx] tcp chunk len=4 head=01 00 02 fe 02
+   586→[log] [net-rx] frame fw2 len=-
+   587→[log] [net-rx] udp datagram len=63
+   588→[log] [net-rx] udp datagram len=114
+   589→[log] [net-rx] udp datagram len=63
+   590→[log] [net-rx] udp datagram len=114
+   591→[log] [net-rx] udp datagram len=63
+   592→[log] [net-rx] udp datagram len=114
+   593→[log] [net-rx] udp datagram len=63
+   594→[log] [net-rx] udp datagram len=114
+   595→[log] [net-rx] udp datagram len=63
+   596→[log] [net-rx] udp datagram len=114
+   597→[log] [net-rx] udp datagram len=63
+   598→[log] [net-rx] udp datagram len=114
+   599→[log] [net-rx] udp datagram len=63
+   600→[log] [net-rx] udp datagram len=114
+   601→[log] [net-rx] udp datagram len=63
+   602→[log] [net-rx] udp datagram len=114
+   603→[log] [net-rx] udp datagram len=63
+   604→[log] [net-rx] udp datagram len=114
+   605→[log] [net-rx] udp datagram len=63
+   606→[log] [net-rx] udp datagram len=114
+   607→[log] [net-rx] udp datagram len=63
+   608→[log] [net-rx] udp datagram len=114
+   609→[log] [net-rx] udp datagram len=63
+   610→[log] [net-rx] udp datagram len=114
+   611→[log] [net-rx] udp datagram len=63
+   612→[log] [net-rx] udp datagram len=114
+   613→[log] [net-rx] udp datagram len=63
+   614→[log] [net-rx] udp datagram len=114
+   615→[log] [net-rx] udp datagram len=63
+   616→[log] [net-rx] udp datagram len=114
+   617→[log] [net-rx] udp datagram len=63
+   618→[log] [net-rx] udp datagram len=114
+   619→[log] [net-rx] udp datagram len=63
+   620→[log] [net-rx] udp datagram len=114
+   621→[log] [net-rx] udp datagram len=63
+   622→[log] [net-rx] udp datagram len=114
+   623→[log] [net-rx] udp datagram len=63
+   624→[log] [net-rx] udp datagram len=114
+   625→[log] [net-rx] udp datagram len=63
+   626→[log] [net-rx] udp datagram len=114
+   627→[log] [net-rx] udp datagram len=63
+   628→[log] [net-rx] udp datagram len=114
+   629→[log] [net-rx] udp datagram len=245
+   630→[log] [net-rx] udp datagram len=63
+   631→[log] [net-rx] udp datagram len=114
+   632→[log] [net-rx] udp datagram len=63
+   633→[log] [net-rx] udp datagram len=114
+   634→[log] [net-rx] udp datagram len=63
+   635→[log] [net-rx] udp datagram len=114
+   636→[log] [net-rx] udp datagram len=63
+   637→[log] [net-rx] udp datagram len=114
+   638→[log] [net-rx] udp datagram len=63
+   639→[log] [net-rx] udp datagram len=114
+   640→[log] [net-rx] udp datagram len=63
+   641→[log] [net-rx] udp datagram len=114
+   642→[log] [net-rx] udp datagram len=63
+   643→[log] [net-rx] udp datagram len=114
+   644→[log] [net-rx] udp datagram len=63
+   645→[log] [net-rx] udp datagram len=114
+   646→[log] [net-rx] udp datagram len=63
+   647→[log] [net-rx] udp datagram len=114
+   648→[log] [net-rx] udp datagram len=63
+   649→[log] [net-rx] udp datagram len=114
+   650→[log] [net-rx] udp datagram len=63
+   651→[log] [net-rx] udp datagram len=114
+   652→[log] [net-rx] udp datagram len=63
+   653→[log] [net-rx] udp datagram len=114
+   654→[log] [net-rx] udp datagram len=63
+   655→[log] [net-rx] udp datagram len=114
+   656→[log] [net-rx] udp datagram len=63
+   657→[log] [net-rx] udp datagram len=114
+   658→[log] [net-rx] udp datagram len=63
+   659→[log] [net-rx] udp datagram len=114
+   660→[log] [net-rx] udp datagram len=63
+   661→[log] [net-rx] udp datagram len=114
+   662→[log] [net-rx] udp datagram len=63
+   663→[log] [net-rx] udp datagram len=114
+   664→[log] [net-rx] udp datagram len=63
+   665→[log] [net-rx] udp datagram len=114
+   666→[log] [net-rx] udp datagram len=63
+   667→[log] [net-rx] udp datagram len=114
+   668→[log] [net-rx] udp datagram len=63
+   669→[log] [net-rx] udp datagram len=114
+   670→[log] [net-rx] tcp chunk len=4 head=01 00 02 fe 02
+   671→[log] [net-rx] frame fw2 len=-
+   672→[log] [net-rx] udp datagram len=63
+   673→[log] [net-rx] udp datagram len=114
+   674→[log] [net-rx] udp datagram len=63
+   675→[log] [net-rx] udp datagram len=114
+   676→[log] [net-rx] udp datagram len=63
+   677→[log] [net-rx] udp datagram len=114
+   678→[log] [net-rx] udp datagram len=63
+   679→[log] [net-rx] udp datagram len=114
+   680→[log] [net-rx] udp datagram len=63
+   681→[log] [net-rx] udp datagram len=114
+   682→[log] [net-rx] udp datagram len=63
+   683→[log] [net-rx] udp datagram len=114
+   684→[log] [net-rx] udp datagram len=63
+   685→[log] [net-rx] udp datagram len=114
+   686→[log] [net-rx] udp datagram len=63
+   687→[log] [net-rx] udp datagram len=114
+   688→[log] [net-rx] udp datagram len=63
+   689→[log] [net-rx] udp datagram len=114
+   690→[log] [net-rx] udp datagram len=63
+   691→[log] [net-rx] udp datagram len=114
+   692→[log] [net-rx] udp datagram len=245
+   693→[log] [net-rx] udp datagram len=63
+   694→[log] [net-rx] udp datagram len=114
+   695→[log] [net-rx] udp datagram len=63
+   696→[log] [net-rx] udp datagram len=114
+   697→[log] [net-rx] udp datagram len=63
+   698→[log] [net-rx] udp datagram len=114
+   699→[log] [net-rx] udp datagram len=63
+   700→[log] [net-rx] udp datagram len=114
+   701→[log] [net-rx] udp datagram len=63
+   702→[log] [net-rx] udp datagram len=114
+   703→[log] [net-rx] udp datagram len=63
+   704→[log] [net-rx] udp datagram len=114
+   705→[log] [net-rx] udp datagram len=63
+   706→[log] [net-rx] udp datagram len=114
+   707→[log] [net-rx] udp datagram len=63
+   708→[log] [net-rx] udp datagram len=114
+   709→[log] [net-rx] udp datagram len=63
+   710→[log] [net-rx] udp datagram len=114
+   711→[log] [net-rx] udp datagram len=63
+   712→[log] [net-rx] udp datagram len=114
+   713→[log] [net-rx] udp datagram len=63
+   714→[log] [net-rx] udp datagram len=114
+   715→[log] [net-rx] udp datagram len=63
+   716→[log] [net-rx] udp datagram len=114
+   717→[log] [net-rx] udp datagram len=63
+   718→[log] [net-rx] udp datagram len=114
+   719→[log] [net-rx] udp datagram len=63
+   720→[log] [net-rx] udp datagram len=114
+   721→[log] [net-rx] udp datagram len=63
+   722→[log] [net-rx] udp datagram len=114
+   723→[log] [net-rx] udp datagram len=63
+   724→[log] [net-rx] udp datagram len=114
+   725→[log] [net-rx] udp datagram len=63
+   726→[log] [net-rx] udp datagram len=114
+   727→[log] [net-rx] udp datagram len=18
+   728→[log] [net-rx] udp datagram len=67
+   729→[log] [net-rx] udp datagram len=170
+   730→[log] [net-rx] udp datagram len=67
+   731→[log] [net-rx] udp datagram len=170
+   732→[log] [net-rx] udp datagram len=67
+   733→[log] [net-rx] udp datagram len=170
+   734→[log] [net-rx] udp datagram len=67
+   735→[log] [net-rx] udp datagram len=170
+   736→[log] [net-rx] udp datagram len=67
+   737→[log] [net-rx] udp datagram len=170
+   738→[log] [net-rx] udp datagram len=67
+   739→[log] [net-rx] udp datagram len=163
+   740→[log] [net-rx] udp datagram len=67
+   741→[log] [net-rx] udp datagram len=163
+   742→[log] [net-rx] udp datagram len=67
+   743→[log] [net-rx] udp datagram len=163
+   744→[log] [net-rx] udp datagram len=67
+   745→[log] [net-rx] udp datagram len=163
+   746→[log] [net-rx] udp datagram len=67
+   747→[log] [net-rx] udp datagram len=163
+   748→[log] [net-rx] udp datagram len=67
+   749→[log] [net-rx] udp datagram len=163
+   750→[log] [net-rx] udp datagram len=67
+   751→[log] [net-rx] udp datagram len=163
+   752→[log] [net-rx] udp datagram len=67
+   753→[log] [net-rx] udp datagram len=163
+   754→[log] [net-rx] udp datagram len=245
+   755→[log] [net-rx] udp datagram len=67
+   756→[log] [net-rx] udp datagram len=163
+   757→[log] [net-rx] tcp chunk len=4 head=01 00 02 fe 02
+   758→[log] [net-rx] frame fw2 len=-
+   759→[log] [net-rx] udp datagram len=67
+   760→[log] [net-rx] udp datagram len=163
+   761→[log] [net-rx] udp datagram len=67
+   762→[log] [net-rx] udp datagram len=163
+   763→[log] [net-rx] udp datagram len=67
+   764→[log] [net-rx] udp datagram len=163
+   765→[log] [net-rx] udp datagram len=67
+   766→[log] [net-rx] udp datagram len=163
+   767→[log] [net-rx] udp datagram len=67
+   768→[log] [net-rx] udp datagram len=163
+   769→[log] [net-rx] udp datagram len=67
+   770→[log] [net-rx] udp datagram len=163
+   771→[log] [net-rx] udp datagram len=67
+   772→[log] [net-rx] udp datagram len=163
+   773→[log] [net-rx] udp datagram len=67
+   774→[log] [net-rx] udp datagram len=163
+   775→[log] [net-rx] udp datagram len=67
+   776→[log] [net-rx] udp datagram len=163
+   777→[log] [net-rx] udp datagram len=67
+   778→[log] [net-rx] udp datagram len=163
+   779→[log] [net-rx] udp datagram len=67
+   780→[log] [net-rx] udp datagram len=163
+   781→[log] [net-rx] udp datagram len=67
+   782→[log] [net-rx] udp datagram len=163
+   783→[log] [net-rx] udp datagram len=67
+   784→[log] [net-rx] udp datagram len=163
+   785→[log] [net-rx] udp datagram len=67
+   786→[log] [net-rx] udp datagram len=163
+   787→[log] [net-rx] udp datagram len=67
+   788→[log] [net-rx] udp datagram len=163
+   789→[log] [net-rx] udp datagram len=67
+   790→[log] [net-rx] udp datagram len=163
+   791→[log] [net-rx] udp datagram len=67
+   792→[log] [net-rx] udp datagram len=163
+   793→[log] [net-rx] udp datagram len=67
+   794→[log] [net-rx] udp datagram len=163
+   795→[log] [net-rx] udp datagram len=67
+   796→[log] [net-rx] udp datagram len=163
+   797→[log] [net-rx] udp datagram len=67
+   798→[log] [net-rx] udp datagram len=163
+   799→[log] [net-rx] udp datagram len=67
+   800→[log] [net-rx] udp datagram len=163
+   801→[log] [net-rx] udp datagram len=67
+   802→[log] [net-rx] udp datagram len=163
+   803→[log] [net-rx] udp datagram len=67
+   804→[log] [net-rx] udp datagram len=163
+   805→[log] [net-rx] udp datagram len=67
+   806→[log] [net-rx] udp datagram len=163
+   807→[log] [net-rx] udp datagram len=67
+   808→[log] [net-rx] udp datagram len=163
+   809→[log] [net-rx] udp datagram len=67
+   810→[log] [net-rx] udp datagram len=163
+   811→[log] [net-rx] udp datagram len=67
+   812→[log] [net-rx] udp datagram len=163
+   813→[log] [net-rx] udp datagram len=67
+   814→[log] [net-rx] udp datagram len=163
+   815→[log] [net-rx] udp datagram len=67
+   816→[log] [net-rx] udp datagram len=163
+   817→[log] [net-rx] udp datagram len=245
+   818→[log] [net-rx] udp datagram len=67
+   819→[log] [net-rx] udp datagram len=163
+   820→[log] [net-rx] udp datagram len=67
+   821→[log] [net-rx] udp datagram len=163
+   822→[log] [Fast Refresh] rebuilding
+   823→[log] [net-rx] udp datagram len=67
+   824→[log] [net-rx] udp datagram len=163
+   825→[log] [net-rx] udp datagram len=67
+   826→[log] [net-rx] udp datagram len=163
+   827→[log] [net-rx] udp datagram len=67
+   828→[log] [Fast Refresh] done in 674ms
+   829→[log] [net-rx] udp datagram len=163
+   830→[log] [net-rx] udp datagram len=67
+   831→[log] [net-rx] udp datagram len=163
+   832→[log] [net-rx] udp datagram len=67
+   833→[log] [net-rx] udp datagram len=163
+   834→[log] [net-rx] udp datagram len=67
+   835→[log] [net-rx] udp datagram len=163
+   836→[log] [net-rx] udp datagram len=67
+   837→[log] [net-rx] udp datagram len=163
+   838→[log] [net-rx] udp datagram len=67
+   839→[log] [net-rx] udp datagram len=163
+   840→[log] [net-rx] udp datagram len=67
+   841→[log] [net-rx] udp datagram len=163
+   842→[log] [net-rx] tcp chunk len=4 head=01 00 02 fe 02
+   843→[log] [net-rx] frame fw2 len=-
+   844→[log] [net-rx] udp datagram len=67
+   845→[log] [net-rx] udp datagram len=163
+   846→[log] [net-rx] udp datagram len=67
+   847→[log] [net-rx] udp datagram len=163
+   848→[log] [net-rx] udp datagram len=67
+   849→[log] [Fast Refresh] rebuilding
+   850→[log] [net-rx] udp datagram len=163
+   851→[log] [net-rx] udp datagram len=67
+   852→[log] [net-rx] udp datagram len=163
+   853→[log] [Fast Refresh] done in 471ms
+   854→[log] [net-rx] udp datagram len=67
+   855→[log] [net-rx] udp datagram len=163
+   856→[log] [net-rx] udp datagram len=67
+   857→[log] [net-rx] udp datagram len=163
+   858→[log] [net-rx] udp datagram len=68
+   859→[log] [net-rx] udp datagram len=163
+   860→[log] [net-rx] udp datagram len=67
+   861→[log] [net-rx] udp datagram len=163
+   862→[log] [net-rx] udp datagram len=67
+   863→[log] [net-rx] udp datagram len=163
+   864→[log] [net-rx] udp datagram len=67
+   865→[log] [net-rx] udp datagram len=163
+   866→[log] [net-rx] udp datagram len=67
+   867→[log] [net-rx] udp datagram len=163
+   868→[log] [net-rx] udp datagram len=67
+   869→[log] [net-rx] udp datagram len=163
+   870→[log] [net-rx] udp datagram len=67
+   871→[log] [net-rx] udp datagram len=163
+   872→[log] [net-rx] udp datagram len=67
+   873→[log] [net-rx] udp datagram len=163
+   874→[log] [net-rx] udp datagram len=67
+   875→[log] [net-rx] udp datagram len=163
+   876→[log] [net-rx] udp datagram len=67
+   877→[log] [net-rx] udp datagram len=163
+   878→[log] [net-rx] udp datagram len=67
+   879→[log] [net-rx] udp datagram len=163
+   880→[log] [net-rx] udp datagram len=67
+   881→[log] [net-rx] udp datagram len=163
+   882→[log] [net-rx] udp datagram len=67
+   883→[log] [net-rx] udp datagram len=163
+   884→[log] [net-rx] udp datagram len=245
+   885→[log] [net-rx] udp datagram len=66
+   886→[log] [net-rx] udp datagram len=163
+   887→[log] [net-rx] udp datagram len=67
+   888→[log] [net-rx] udp datagram len=163
+   889→[log] [net-rx] udp datagram len=67
+   890→[log] [net-rx] udp datagram len=163
+   891→[log] [net-rx] udp datagram len=67
+   892→[log] [net-rx] udp datagram len=163
+   893→[log] [net-rx] udp datagram len=67
+   894→[log] [net-rx] udp datagram len=163
+   895→[log] [net-rx] udp datagram len=67
+   896→[log] [net-rx] udp datagram len=163
+   897→[log] [net-rx] udp datagram len=67
+   898→[log] [net-rx] udp datagram len=163
+   899→[log] [net-rx] udp datagram len=67
+   900→[log] [net-rx] udp datagram len=163
+   901→[log] [net-rx] udp datagram len=67
+   902→[log] [net-rx] udp datagram len=163
+   903→[log] [net-rx] udp datagram len=67
+   904→[log] [net-rx] udp datagram len=163
+   905→[log] [net-rx] udp datagram len=67
+   906→[log] [net-rx] udp datagram len=163
+   907→[log] [net-rx] udp datagram len=67
+   908→[log] [net-rx] udp datagram len=163
+   909→[log] [net-rx] udp datagram len=67
+   910→[log] [net-rx] udp datagram len=163
+   911→[log] [net-rx] udp datagram len=67
+   912→[log] [net-rx] udp datagram len=163
+   913→[log] [net-rx] udp datagram len=67
+   914→[log] [net-rx] udp datagram len=163
+   915→[log] [net-rx] udp datagram len=67
+   916→[log] [net-rx] udp datagram len=163
+   917→[log] [net-rx] udp datagram len=67
+   918→[log] [net-rx] udp datagram len=163
+   919→[log] [net-rx] udp datagram len=67
+   920→[log] [net-rx] udp datagram len=163
+   921→[log] [net-rx] udp datagram len=67
+   922→[log] [net-rx] udp datagram len=163
+   923→[log] [net-rx] udp datagram len=67
+   924→[log] [net-rx] udp datagram len=163
+   925→[log] [net-rx] udp datagram len=67
+   926→[log] [net-rx] udp datagram len=163
+   927→[log] [net-rx] udp datagram len=67
+   928→[log] [net-rx] udp datagram len=163
+   929→[log] [net-rx] tcp chunk len=4 head=01 00 02 fe 02
+   930→[log] [net-rx] frame fw2 len=-
+   931→[log] [net-rx] udp datagram len=67
+   932→[log] [net-rx] udp datagram len=163
+   933→[log] [net-rx] udp datagram len=67
+   934→[log] [net-rx] udp datagram len=163
+   935→[log] [net-rx] udp datagram len=67
+   936→[log] [net-rx] udp datagram len=163
+   937→[log] [net-rx] udp datagram len=67
+   938→[log] [net-rx] udp datagram len=163
+   939→[log] [net-rx] udp datagram len=67
+   940→[log] [net-rx] udp datagram len=163
+   941→[log] [net-rx] udp datagram len=67
+   942→[log] [net-rx] udp datagram len=163
+   943→[log] [net-rx] udp datagram len=67
+   944→[log] [net-rx] udp datagram len=163
+   945→[log] [net-rx] udp datagram len=67
+   946→[log] [net-rx] udp datagram len=163
+   947→[log] [net-rx] udp datagram len=245
+   948→[log] [net-rx] udp datagram len=67
+   949→[log] [net-rx] udp datagram len=163
+   950→[log] [net-rx] udp datagram len=67
+   951→[log] [net-rx] udp datagram len=163
+   952→[log] [net-rx] udp datagram len=67
+   953→[log] [net-rx] udp datagram len=163
+   954→[log] [net-rx] udp datagram len=67
+   955→[log] [net-rx] udp datagram len=163
+   956→[log] [net-rx] udp datagram len=67
+   957→[log] [net-rx] udp datagram len=163
+   958→[log] [net-rx] udp datagram len=67
+   959→[log] [net-rx] udp datagram len=163
+   960→[log] [net-rx] udp datagram len=67
+   961→[log] [net-rx] udp datagram len=163
+   962→[log] [net-rx] udp datagram len=67
+   963→[log] [net-rx] udp datagram len=163
+   964→[log] [net-rx] udp datagram len=67
+   965→[log] [net-rx] udp datagram len=163
+   966→[log] [net-rx] udp datagram len=67
+   967→[log] [net-rx] udp datagram len=163
+   968→[log] [net-rx] udp datagram len=67
+   969→[log] [net-rx] udp datagram len=163
+   970→[log] [net-rx] udp datagram len=67
+   971→[log] [net-rx] udp datagram len=163
+   972→[log] [net-rx] udp datagram len=67
+   973→[log] [net-rx] udp datagram len=163
+   974→[log] [net-rx] udp datagram len=67
+   975→[log] [net-rx] udp datagram len=163
+   976→[log] [net-rx] udp datagram len=67
+   977→[log] [net-rx] udp datagram len=163
+   978→[log] [net-rx] udp datagram len=67
+   979→[log] [net-rx] udp datagram len=163
+   980→[log] [net-rx] udp datagram len=67
+   981→[log] [net-rx] udp datagram len=163
+   982→[log] [net-rx] udp datagram len=67
+   983→[log] [net-rx] udp datagram len=163
+   984→[log] [net-rx] udp datagram len=68
+   985→[log] [net-rx] udp datagram len=163
+   986→[log] [net-rx] udp datagram len=67
+   987→[log] [net-rx] udp datagram len=163
+   988→[log] [net-rx] udp datagram len=67
+   989→[log] [net-rx] udp datagram len=163
+   990→[log] [net-rx] udp datagram len=67
+   991→[log] [net-rx] udp datagram len=163
+   992→[log] [net-rx] udp datagram len=67
+   993→[log] [net-rx] udp datagram len=163
+   994→[log] [net-rx] udp datagram len=67
+   995→[log] [net-rx] udp datagram len=163
+   996→[log] [net-rx] udp datagram len=67
+   997→[log] [net-rx] udp datagram len=163
+   998→[log] [net-rx] udp datagram len=67
+   999→[log] [net-rx] udp datagram len=163
+  1000→[log] [net-rx] udp datagram len=67
+  1001→[log] [net-rx] udp datagram len=163
+  1002→[log] [net-rx] udp datagram len=67
+  1003→[log] [net-rx] udp datagram len=163
+  1004→[log] [net-rx] udp datagram len=67
+  1005→[info] %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold
+  1006→[log] [HMR] connected
+  1007→[log] [17:07:52.188] [boot] atlas: 5182 regions, 4 pages
+  1008→[log] [Blocks] registered 447 blocks
+  1009→[log] [applyBlockBehaviors] 180 behaviors attached.
+  1010→[debug] [applyBlockBehaviors] known gaps (28):
+  1011→  - shielded-wall: ShieldWall not ported
+  1012→  - shock-mine: ShockMine not ported
+  1013→  - tank-assembler: UnitAssembler (payload system) not ported
+  1014→  - ship-assembler: UnitAssembler (payload system) not ported
+  1015→  - mech-assembler: UnitAssembler (payload system) not ported
+  1016→  - basic-assembler-module: UnitAssembler (payload system) not ported
+  1017→  - payload-loader: PayloadBlock family not ported
+  1018→  - payload-unloader: PayloadBlock family not ported
+  1019→  - payload-mass-driver: PayloadBlock family not ported
+  1020→  - large-payload-mass-driver: PayloadBlock family not ported
+  1021→  - constructor: Constructor (block payloads) not ported
+  1022→  - large-constructor: Constructor (block payloads) not ported
+  1023→  - unit-cargo-loader: UnitCargoLoader not ported
+  1024→  - unit-cargo-unload-point: UnitCargoUnloadPoint not ported
+  1025→  - canvas: CanvasBlock not ported
+  1026→  - large-canvas: CanvasBlock not ported
+  1027→  - launch-pad: LaunchPad (campaign) not ported
+  1028→  - advanced-launch-pad: LaunchPad (campaign) not ported
+  1029→  - landing-pad: LandingPad (campaign) not ported
+  1030→  - interplanetary-accelerator: Accelerator (campaign) not ported
+  1031→  - incinerator: Incinerator item/liquid burning not ported
+  1032→  - slag-incinerator: ItemIncinerator not ported
+  1033→  - illuminator: LightBlock visual only — default Building is sufficient
+  1034→  - blast-door: AutoDoor auto-open requires the units wave proximity check (manual DoorBuild attached as approximation)
+  1035→  - sublimate: ContinuousLiquidTurret continuous beam bookkeeping simplified (LiquidTurret spray behavior)
+  1036→  - lustre: ContinuousTurret continuous beam bookkeeping simplified (burst behavior)
+  1037→  - parallax: TractorBeamTurret pull force simplified
+  1038→  - regen-projector: RegenProjector continuous heal approximated by MendProjectorBuild behavior
+  1039→[applyBlockBehaviors] additional default-Building blocks (54): build1, build2, build3, build4, build5, build6, build7, build8, build9, build10, build11, build12, build13, build14, build15, build16, oxidation-chamber, electric-heater, slag-heater, phase-heater, heat-redirector, small-heat-redirector, heat-router, heat-reactor, force-projector, radar, build-tower, shockwave-tower, shield-projector, large-shield-projector, plastanium-conveyor, mass-driver, surge-conveyor, surge-router, diode, impact-reactor, flux-reactor, neoplasia-reactor, segment, payload-conveyor, payload-router, reinforced-payload-conveyor, reinforced-payload-router, small-deconstructor, deconstructor, payload-source, payload-void, heat-source, target-dummy, legacy-mech-pad, legacy-unit-factory, legacy-unit-factory-air, legacy-unit-factory-ground, command-center
+  1040→[log] [techtree] initialized: 375 nodes, 2 roots (serpulo 223, erekir 152); 0 researched
+  1041→[log] [content] item: 22
+  1042→[log] [content] block: 447
+  1043→[log] [content] bullet: 113
+  1044→[log] [content] liquid: 11
+  1045→[log] [content] status: 23
+  1046→[log] [content] unit: 65
+  1047→[log] [content] weather: 6
+  1048→[log] [content] sector: 46
+  1049→[log] [content] planet: 7
+  1050→[log] [17:08:01.937] [boot] maps: 114 default maps
+  1051→[log] [17:08:01.938] [boot] Total time to load: 16042ms
+  1052→[log] [17:08:03.728] [Audio] Audio locked — playback calls dropped until first user gesture
+  1053→[info] %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold
+  1054→[log] [HMR] connected
+  1055→[log] [17:09:46.480] [boot] atlas: 5182 regions, 4 pages
+  1056→[log] [Blocks] registered 447 blocks
+  1057→[log] [applyBlockBehaviors] 180 behaviors attached.
+  1058→[debug] [applyBlockBehaviors] known gaps (28):
+  1059→  - shielded-wall: ShieldWall not ported
+  1060→  - shock-mine: ShockMine not ported
+  1061→  - tank-assembler: UnitAssembler (payload system) not ported
+  1062→  - ship-assembler: UnitAssembler (payload system) not ported
+  1063→  - mech-assembler: UnitAssembler (payload system) not ported
+  1064→  - basic-assembler-module: UnitAssembler (payload system) not ported
+  1065→  - payload-loader: PayloadBlock family not ported
+  1066→  - payload-unloader: PayloadBlock family not ported
+  1067→  - payload-mass-driver: PayloadBlock family not ported
+  1068→  - large-payload-mass-driver: PayloadBlock family not ported
+  1069→  - constructor: Constructor (block payloads) not ported
+  1070→  - large-constructor: Constructor (block payloads) not ported
+  1071→  - unit-cargo-loader: UnitCargoLoader not ported
+  1072→  - unit-cargo-unload-point: UnitCargoUnloadPoint not ported
+  1073→  - canvas: CanvasBlock not ported
+  1074→  - large-canvas: CanvasBlock not ported
+  1075→  - launch-pad: LaunchPad (campaign) not ported
+  1076→  - advanced-launch-pad: LaunchPad (campaign) not ported
+  1077→  - landing-pad: LandingPad (campaign) not ported
+  1078→  - interplanetary-accelerator: Accelerator (campaign) not ported
+  1079→  - incinerator: Incinerator item/liquid burning not ported
+  1080→  - slag-incinerator: ItemIncinerator not ported
+  1081→  - illuminator: LightBlock visual only — default Building is sufficient
+  1082→  - blast-door: AutoDoor auto-open requires the units wave proximity check (manual DoorBuild attached as approximation)
+  1083→  - sublimate: ContinuousLiquidTurret continuous beam bookkeeping simplified (LiquidTurret spray behavior)
+  1084→  - lustre: ContinuousTurret continuous beam bookkeeping simplified (burst behavior)
+  1085→  - parallax: TractorBeamTurret pull force simplified
+  1086→  - regen-projector: RegenProjector continuous heal approximated by MendProjectorBuild behavior
+  1087→[applyBlockBehaviors] additional default-Building blocks (54): build1, build2, build3, build4, build5, build6, build7, build8, build9, build10, build11, build12, build13, build14, build15, build16, oxidation-chamber, electric-heater, slag-heater, phase-heater, heat-redirector, small-heat-redirector, heat-router, heat-reactor, force-projector, radar, build-tower, shockwave-tower, shield-projector, large-shield-projector, plastanium-conveyor, mass-driver, surge-conveyor, surge-router, diode, impact-reactor, flux-reactor, neoplasia-reactor, segment, payload-conveyor, payload-router, reinforced-payload-conveyor, reinforced-payload-router, small-deconstructor, deconstructor, payload-source, payload-void, heat-source, target-dummy, legacy-mech-pad, legacy-unit-factory, legacy-unit-factory-air, legacy-unit-factory-ground, command-center
+  1088→[log] [techtree] initialized: 375 nodes, 2 roots (serpulo 223, erekir 152); 0 researched
+  1089→[log] [content] item: 22
+  1090→[log] [content] block: 447
+  1091→[log] [content] bullet: 113
+  1092→[log] [content] liquid: 11
+  1093→[log] [content] status: 23
+  1094→[log] [content] unit: 65
+  1095→[log] [content] weather: 6
+  1096→[log] [content] sector: 46
+  1097→[log] [content] planet: 7
+  1098→[log] [Fast Refresh] rebuilding
+  1099→[log] [Fast Refresh] done in 460ms
+  1100→[log] [17:09:55.126] [boot] maps: 114 default maps
+  1101→[log] [17:09:55.126] [boot] Total time to load: 13274ms
+  1102→[log] [17:09:56.829] [Audio] Audio locked — playback calls dropped until first user gesture
+  1103→[log] [Fast Refresh] rebuilding
+  1104→[log] [Fast Refresh] done in 485ms
+  1105→[log] [Fast Refresh] rebuilding
+  1106→[info] %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold
+  1107→[log] [HMR] connected
+  1108→[log] [17:10:13.677] [boot] atlas: 5182 regions, 4 pages
+  1109→=== DONE ===
+  1110→

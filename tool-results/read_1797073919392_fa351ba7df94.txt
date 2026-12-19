@@ -1,0 +1,1483 @@
+     1→package mindustry.mod;
+     2→
+     3→import arc.*;
+     4→import arc.assets.*;
+     5→import arc.files.*;
+     6→import arc.func.*;
+     7→import arc.graphics.*;
+     8→import arc.graphics.Texture.*;
+     9→import arc.graphics.g2d.*;
+    10→import arc.graphics.g2d.TextureAtlas.*;
+    11→import arc.scene.ui.*;
+    12→import arc.struct.*;
+    13→import arc.util.*;
+    14→import arc.util.io.*;
+    15→import arc.util.serialization.*;
+    16→import arc.util.serialization.Jval.*;
+    17→import mindustry.core.*;
+    18→import mindustry.ctype.*;
+    19→import mindustry.game.EventType.*;
+    20→import mindustry.gen.*;
+    21→import mindustry.graphics.*;
+    22→import mindustry.graphics.MultiPacker.*;
+    23→import mindustry.mod.ContentParser.*;
+    24→import mindustry.type.*;
+    25→import mindustry.ui.*;
+    26→
+    27→import java.io.*;
+    28→import java.util.*;
+    29→import java.util.concurrent.*;
+    30→
+    31→import static mindustry.Vars.*;
+    32→
+    33→public class Mods implements Loadable{
+    34→    private static final String[] metaFiles = {"mod.json", "mod.hjson", "plugin.json", "plugin.hjson"};
+    35→    //it would be nice to parse semver and have syntax like "<1.0.5" here, but mods clearly don't use semver and it's an inconsistent mess
+    36→    private static final ObjectSet<String> blacklistedMods = ObjectSet.with(
+    37→    "ui-lib", "braindustry", "schema", "scheme-size:1.0.5", "scheme-size:1.0.4", "scheme-size:1.0.3", "scheme-size:1.0.1", "scheme-size:1.0.0", "scheme-size:1.1.0", "scheme-size:1.0.4.1",
+    38→    //new patch API as of build 159 breaks older versions of the patch editor
+    39→    "patch-editor:1.10.1", "patch-editor:1.10.0", "patch-editor:1.9.5", "patch-editor:1.9.4", "patch-editor:1.9.3"
+    40→    );
+    41→
+    42→    private Json json = new Json();
+    43→    private @Nullable Scripts scripts;
+    44→    private ContentParser parser = new ContentParser();
+    45→    private ObjectMap<String, Seq<Fi>> bundles = new ObjectMap<>();
+    46→    private ObjectSet<String> specialFolders = ObjectSet.with("bundles", "sprites", "sprites-override", ".git");
+    47→
+    48→    /** Ordered mods cache. Set to null to invalidate. */
+    49→    private @Nullable Seq<LoadedMod> lastOrderedMods = new Seq<>();
+    50→
+    51→    private ModClassLoader mainLoader = new ModClassLoader(getClass().getClassLoader());
+    52→
+    53→    Seq<LoadedMod> mods = new Seq<>();
+    54→    private Seq<LoadedMod> newImports = new Seq<>();
+    55→    private ObjectMap<Class<?>, ModMeta> metas = new ObjectMap<>();
+    56→    private boolean requiresReload;
+    57→
+    58→    public Mods(){
+    59→        Events.on(ClientLoadEvent.class, e -> Core.app.post(this::checkWarnings));
+    60→    }
+    61→
+    62→    /** @return the main class loader for all mods */
+    63→    public ClassLoader mainLoader(){
+    64→        return mainLoader;
+    65→    }
+    66→
+    67→    /** @return the folder where configuration files for this mod should go. Call this in init(). */
+    68→    public Fi getConfigFolder(Mod mod){
+    69→        ModMeta load = metas.get(mod.getClass());
+    70→        if(load == null) throw new IllegalArgumentException("Mod is not loaded yet (or missing)!");
+    71→        Fi result = modDirectory.child(load.name);
+    72→        result.mkdirs();
+    73→        return result;
+    74→    }
+    75→
+    76→    /** @return a file named 'config.json' in the config folder for the specified mod.
+    77→     * Call this in init(). */
+    78→    public Fi getConfig(Mod mod){
+    79→        return getConfigFolder(mod).child("config.json");
+    80→    }
+    81→
+    82→    /** Returns a list of files per mod subdirectory. */
+    83→    public void listFiles(String directory, Cons2<LoadedMod, Fi> cons){
+    84→        eachEnabled(mod -> {
+    85→            Fi file = mod.root.child(directory);
+    86→            if(file.exists()){
+    87→                for(Fi child : file.list()){
+    88→                    if(!child.isDirectory()){
+    89→                        cons.get(mod, child);
+    90→                    }
+    91→                }
+    92→            }
+    93→        });
+    94→    }
+    95→
+    96→    /** @return the loaded mod found by name, or null if not found. */
+    97→    public @Nullable LoadedMod getMod(String name){
+    98→        return mods.find(m -> m.name.equals(name));
+    99→    }
+   100→
+   101→    /** @return the loaded mod found by class, or null if not found. */
+   102→    public @Nullable LoadedMod getMod(Class<? extends Mod> type){
+   103→        return mods.find(m -> m.main != null && m.main.getClass() == type);
+   104→    }
+   105→
+   106→    /** Imports an external mod file. Folders are not supported here. */
+   107→    public LoadedMod importMod(Fi file) throws IOException{
+   108→        return importMod(file, true);
+   109→    }
+   110→
+   111→    /** Imports an external mod file. Folders are not supported here. */
+   112→    public LoadedMod importMod(Fi file, boolean forceEnable) throws IOException{
+   113→        //for some reason, android likes to add colons to file names, e.g. primary:ExampleJavaMod.jar, which breaks dexing
+   114→        String baseName = file.nameWithoutExtension().replace(':', '_').replace(' ', '_');
+   115→        String finalName = baseName;
+   116→        //find a name to prevent any name conflicts
+   117→        int count = 1;
+   118→        while(modDirectory.child(finalName + ".zip").exists()){
+   119→            finalName = baseName + count++;
+   120→        }
+   121→
+   122→        Fi dest = modDirectory.child(finalName + ".zip");
+   123→
+   124→        try{
+   125→            file.copyTo(dest);
+   126→
+   127→            var loaded = loadMod(dest, true, true);
+   128→            mods.add(loaded);
+   129→            newImports.add(loaded);
+   130→            //invalidate ordered mods cache
+   131→            lastOrderedMods = null;
+   132→            requiresReload = true;
+   133→            //enable the mod on import
+   134→            if(forceEnable) Core.settings.put("mod-" + loaded.name + "-enabled", true);
+   135→            sortMods();
+   136→            //try to load the mod's icon so it displays on import
+   137→            Core.app.post(() -> loadIcon(loaded));
+   138→
+   139→            Events.fire(Trigger.importMod);
+   140→
+   141→            return loaded;
+   142→        }catch(IOException e){
+   143→            dest.delete();
+   144→            throw e;
+   145→        }catch(Throwable t){
+   146→            dest.delete();
+   147→            throw new IOException(t);
+   148→        }
+   149→    }
+   150→
+   151→    /** Repacks all in-game sprites. */
+   152→    @Override
+   153→    public void loadAsync(){
+   154→        if(!mods.contains(LoadedMod::enabled)) return;
+   155→
+   156→        long startTime = Time.millis();
+   157→
+   158→        //TODO this should estimate sprite sizes per page
+   159→        MultiPacker packer = new MultiPacker();
+   160→        var textureResize = new ObjectFloatMap<String>();
+   161→        int[] totalSprites = {0};
+   162→        //all packing tasks to await
+   163→        var tasks = new Seq<Future<Runnable>>();
+   164→
+   165→        eachEnabled(mod -> {
+   166→            Seq<Fi> sprites = mod.root.child("sprites").findAll(f -> f.extension().equals("png"));
+   167→            Seq<Fi> overrides = mod.root.child("sprites-override").findAll(f -> f.extension().equals("png"));
+   168→
+   169→            if(sprites.isEmpty() && overrides.isEmpty()) return;
+   170→
+   171→            packSprites(packer, sprites, mod, true, tasks, textureResize);
+   172→            packSprites(packer, overrides, mod, false, tasks, textureResize);
+   173→
+   174→            if(mod.main != null) mod.main.packSprites(packer);
+   175→
+   176→            Log.debug("Packed @ images for mod '@'.", sprites.size + overrides.size, mod.meta.name);
+   177→            totalSprites[0] += sprites.size + overrides.size;
+   178→        });
+   179→
+   180→        if(tasks.isEmpty()) return;
+   181→
+   182→        for(var result : tasks){
+   183→            try{
+   184→                var packRun = result.get();
+   185→                if(packRun != null){ //can be null for very strange reasons, ignore if that's the case
+   186→                    try{
+   187→                        //actually pack the image
+   188→                        packRun.run();
+   189→                    }catch(Exception e){ //the image can fail to fit in the spritesheet
+   190→                        Log.err("Failed to fit image into the spritesheet, skipping.");
+   191→                        Log.err(e);
+   192→                    }
+   193→                }
+   194→            }catch(Exception e){ //this means loading the image failed, log it and move on
+   195→                Log.err(e);
+   196→            }
+   197→        }
+   198→
+   199→        Log.debug("Total sprites: @", totalSprites[0]);
+   200→
+   201→        TextureFilter filter = Core.settings.getBool("linear", true) ? TextureFilter.linear : TextureFilter.nearest;
+   202→
+   203→        class RegionEntry{
+   204→            String name;
+   205→            PixmapRegion region;
+   206→            int[] splits, pads;
+   207→
+   208→            RegionEntry(String name, PixmapRegion region, int[] splits, int[] pads){
+   209→                this.name = name;
+   210→                this.region = region;
+   211→                this.splits = splits;
+   212→                this.pads = pads;
+   213→            }
+   214→        }
+   215→
+   216→        Seq<RegionEntry>[] entries = new Seq[PageType.all.length];
+   217→        for(int i = 0; i < PageType.all.length; i++){
+   218→            entries[i] = new Seq<>();
+   219→        }
+   220→
+   221→        ObjectMap<Texture, PageType> pageTypes = ObjectMap.of(
+   222→        Core.atlas.find("white").texture, PageType.main,
+   223→        Core.atlas.find("stone1").texture, PageType.environment,
+   224→        Core.atlas.find("whiteui").texture, PageType.ui,
+   225→        Core.atlas.find("rubble-1-0").texture, PageType.rubble
+   226→        );
+   227→
+   228→        for(AtlasRegion region : Core.atlas.getRegions()){
+   229→            PageType type = pageTypes.get(region.texture, PageType.main);
+   230→
+   231→            if(!packer.has(type, region.name)){
+   232→                entries[type.ordinal()].add(new RegionEntry(region.name, Core.atlas.getPixmap(region), region.splits, region.pads));
+   233→            }
+   234→        }
+   235→
+   236→        //sort each page type by size first, for optimal packing
+   237→        for(int i = 0; i < PageType.all.length; i++){
+   238→            var rects = entries[i];
+   239→            var type = PageType.all[i];
+   240→            //TODO is this in reverse order?
+   241→            rects.sort(Structs.comparingInt(o -> -Math.max(o.region.width, o.region.height)));
+   242→
+   243→            for(var entry : rects){
+   244→                packer.add(type, entry.name, entry.region, entry.splits, entry.pads);
+   245→            }
+   246→        }
+   247→
+   248→        Pixmap[] whitePixmap = {null};
+   249→        Texture[] whiteTex = {null};
+   250→
+   251→        waitForMain(() -> {
+   252→            whitePixmap[0] = Pixmaps.blankPixmap();
+   253→            whiteTex[0] = new Texture(whitePixmap[0]);
+   254→            var whiteRegion = new AtlasRegion(whiteTex[0], 0, 0, 1, 1);
+   255→
+   256→            Core.atlas.dispose();
+   257→
+   258→            //dead shadow-atlas for getting regions, but not pixmaps
+   259→            var shadow = Core.atlas;
+   260→            //dummy texture atlas that returns the 'shadow' regions; used for mod loading
+   261→            Core.atlas = new TextureAtlas(){
+   262→
+   263→                {
+   264→                    //needed for the correct operation of the found() method in the TextureRegion
+   265→                    error = shadow.find("error");
+   266→                }
+   267→
+   268→                @Override
+   269→                public AtlasRegion white(){
+   270→                    return whiteRegion;
+   271→                }
+   272→
+   273→                @Override
+   274→                public AtlasRegion find(String name){
+   275→                    var base = packer.getPacked(name);
+   276→
+   277→                    if(base != null){
+   278→                        var reg = new AtlasRegion(shadow.find(name).texture, base.x, base.y, base.width, base.height);
+   279→                        reg.name = name;
+   280→                        reg.pixmapRegion = base;
+   281→                        return reg;
+   282→                    }
+   283→
+   284→                    return shadow.find(name);
+   285→                }
+   286→
+   287→                @Override
+   288→                public boolean isFound(TextureRegion region){
+   289→                    return region != shadow.find("error");
+   290→                }
+   291→
+   292→                @Override
+   293→                public TextureRegion find(String name, TextureRegion def){
+   294→                    return !has(name) ? def : find(name);
+   295→                }
+   296→
+   297→                @Override
+   298→                public boolean has(String s){
+   299→                    return shadow.has(s) || packer.getPacked(s) != null;
+   300→                }
+   301→
+   302→                //return the *actual* pixmap regions, not the disposed ones.
+   303→                @Override
+   304→                public PixmapRegion getPixmap(AtlasRegion region){
+   305→                    PixmapRegion out = packer.getPacked(region.name);
+   306→                    //this should not happen in normal situations
+   307→                    if(out == null) return packer.getPacked("error");
+   308→                    return out;
+   309→                }
+   310→            };
+   311→        });
+   312→
+   313→        //generate new icons
+   314→        for(Seq<Content> arr : content.getContentMap()){
+   315→            arr.each(c -> {
+   316→                if(c instanceof UnlockableContent u && c.minfo.mod != null){
+   317→                    u.load();
+   318→                    u.loadIcon();
+   319→                    if(u.generateIcons && !c.minfo.mod.meta.pregenerated){
+   320→                        u.createIcons(packer);
+   321→                    }
+   322→                }
+   323→            });
+   324→        }
+   325→
+   326→        waitForMain(() -> {
+   327→            whitePixmap[0].dispose();
+   328→            whiteTex[0].dispose();
+   329→
+   330→            //replace old atlas data
+   331→            Core.atlas = packer.flush(filter, new TextureAtlas(){
+   332→
+   333→                @Override
+   334→                public PixmapRegion getPixmap(AtlasRegion region){
+   335→                    var other = super.getPixmap(region);
+   336→                    if(other.pixmap.isDisposed()){
+   337→                        throw new RuntimeException("Calling getPixmap outside of createIcons is not supported!");
+   338→                    }
+   339→
+   340→                    return other;
+   341→                }
+   342→            });
+   343→
+   344→            textureResize.each(e -> Core.atlas.find(e.key).scale = e.value);
+   345→
+   346→            Core.atlas.setErrorRegion("error");
+   347→            Log.debug("Total pages: @", Core.atlas.getTextures().size);
+   348→
+   349→            packer.printStats();
+   350→
+   351→            Events.fire(new AtlasPackEvent(packer));
+   352→
+   353→            packer.dispose();
+   354→
+   355→            Log.debug("Total time to pack and generate sprites: @ms", Time.timeSinceMillis(startTime));
+   356→        });
+   357→    }
+   358→
+   359→    private void loadIcons(){
+   360→        for(LoadedMod mod : mods){
+   361→            loadIcon(mod);
+   362→        }
+   363→    }
+   364→
+   365→    private void loadIcon(LoadedMod mod){
+   366→        //try to load icon for each mod that can have one
+   367→        if(headless) return;
+   368→
+   369→        Fi icon = mod.root.child("icon.png");
+   370→        if(!icon.exists()) icon = mod.root.child("preview.png");
+   371→        if(!icon.exists()) return;
+   372→
+   373→        try{
+   374→            mod.iconTexture = new Texture(icon);
+   375→            mod.iconTexture.setFilter(TextureFilter.linear);
+   376→        }catch(Throwable t){
+   377→            Log.err("Failed to load icon for mod '@'.", mod.name, t);
+   378→        }
+   379→    }
+   380→
+   381→    private void packSprites(MultiPacker packer, Seq<Fi> sprites, LoadedMod mod, boolean prefix, Seq<Future<Runnable>> tasks, ObjectFloatMap<String> textureResize){
+   382→        boolean bleed = Core.settings.getBool("linear", true) && !mod.meta.pregenerated;
+   383→        float textureScale = mod.meta.texturescale;
+   384→
+   385→        for(Fi file : sprites){
+   386→            String
+   387→            baseName = file.nameWithoutExtension(),
+   388→            regionName = baseName.contains(".") ? baseName.substring(0, baseName.indexOf(".")) : baseName;
+   389→
+   390→            if(baseName.isEmpty()) continue; //fixes #11855 in case anyone tries to do it again
+   391→
+   392→            if(!prefix && !Core.atlas.has(regionName)){
+   393→                Log.warn("Sprite '@' in mod '@' attempts to override a non-existent sprite.", regionName, mod.name);
+   394→            }
+   395→
+   396→            //read and bleed pixmaps in parallel
+   397→            tasks.add(mainExecutor.submit(() -> {
+   398→
+   399→                try{
+   400→                    Pixmap pix = new Pixmap(file.readBytes());
+   401→                    //only bleeds when linear filtering is on at startup
+   402→                    if(bleed){
+   403→                        Pixmaps.bleed(pix, 2);
+   404→                    }
+   405→                    //this returns a *runnable* which actually packs the resulting pixmap; this has to be done synchronously outside the method
+   406→                    return () -> {
+   407→                        //don't prefix with mod name if it's already prefixed by a category, e.g. `block-modname-content-full`.
+   408→                        int hyphen = baseName.indexOf('-');
+   409→                        String fullName = ((prefix && !(hyphen != -1 && baseName.substring(hyphen + 1).startsWith(mod.name + "-"))) ? mod.name + "-" : "") + baseName;
+   410→
+   411→                        packer.add(getPage(file), fullName, new PixmapRegion(pix));
+   412→                        if(textureScale != 1.0f){
+   413→                            textureResize.put(fullName, textureScale);
+   414→                        }
+   415→                        pix.dispose();
+   416→                    };
+   417→                }catch(Exception e){
+   418→                    //rethrow exception with details about the cause of failure
+   419→                    throw new Exception("Failed to load image " + file + " for mod " + mod.name, e);
+   420→                }
+   421→            }));
+   422→        }
+   423→    }
+   424→
+   425→    void waitForMain(Runnable run){
+   426→        CountDownLatch latch = new CountDownLatch(1);
+   427→        Core.app.post(() -> {
+   428→            run.run();
+   429→            latch.countDown();
+   430→        });
+   431→        try{
+   432→            latch.await();
+   433→        }catch(InterruptedException e){
+   434→            throw new RuntimeException(e);
+   435→        }
+   436→    }
+   437→
+   438→    @Override
+   439→    public void loadSync(){
+   440→        loadIcons();
+   441→    }
+   442→
+   443→    private PageType getPage(Fi file){
+   444→        String path = file.path();
+   445→        return
+   446→            path.contains("sprites/blocks/environment") || path.contains("sprites-override/blocks/environment") ? PageType.environment :
+   447→            path.contains("sprites/rubble") || path.contains("sprites-override/rubble") ? PageType.rubble :
+   448→            path.contains("sprites/ui") || path.contains("sprites-override/ui") ? PageType.ui :
+   449→            PageType.main;
+   450→    }
+   451→
+   452→    /** Removes a mod file and marks it for requiring a restart. */
+   453→    public void removeMod(LoadedMod mod){
+   454→        boolean deleted = true;
+   455→
+   456→        if(mod.loader != null){
+   457→            if(android){
+   458→                //Try to remove cache for Android 14 security problem
+   459→                Fi cacheDir = new Fi(Core.files.getCachePath()).child("mods");
+   460→                Fi modCacheDir = cacheDir.child(mod.file.nameWithoutExtension());
+   461→                if(modCacheDir.exists()){
+   462→                    deleted = modCacheDir.deleteDirectory();
+   463→                }
+   464→            }else{
+   465→                try{
+   466→                    ClassLoaderCloser.close(mod.loader);
+   467→                }catch(Exception e){
+   468→                    Log.err(e);
+   469→                }
+   470→            }
+   471→        }
+   472→
+   473→        if(mod.root instanceof ZipFi){
+   474→            mod.root.delete();
+   475→        }
+   476→
+   477→        deleted &= mod.file.isDirectory() ? mod.file.deleteDirectory() : mod.file.delete();
+   478→
+   479→        if(!deleted){
+   480→            ui.showErrorMessage("@mod.delete.error");
+   481→            return;
+   482→        }
+   483→        mods.remove(mod);
+   484→        newImports.remove(mod);
+   485→        mod.dispose();
+   486→        if(mod.state != ModState.disabled){
+   487→            requiresReload = true;
+   488→        }
+   489→    }
+   490→
+   491→    public Scripts getScripts(){
+   492→        if(scripts == null) scripts = platform.createScripts();
+   493→        return scripts;
+   494→    }
+   495→
+   496→    /** @return whether the scripting engine has been initialized. */
+   497→    public boolean hasScripts(){
+   498→        return scripts != null;
+   499→    }
+   500→
+   501→    public boolean requiresReload(){
+   502→        return requiresReload;
+   503→    }
+   504→
+   505→    /** @return whether to skip mod loading due to previous initialization failure. */
+   506→    public boolean skipModLoading(){
+   507→        return failedToLaunch && Core.settings.getBool("modcrashdisable", true);
+   508→    }
+   509→
+   510→    /** Loads all mods from the folder, but does not call any methods on them.*/
+   511→    public void load(){
+   512→        var candidates = new Seq<Fi>();
+   513→
+   514→        // Add local mods
+   515→        Seq.with(modDirectory.list())
+   516→        .retainAll(f -> f.extEquals("jar") || f.extEquals("zip") || (f.isDirectory() && Structs.contains(metaFiles, meta -> resolveRoot(f).child(meta).exists())))
+   517→        .each(candidates::add);
+   518→
+   519→        // Add Steam workshop mods
+   520→        platform.getWorkshopContent(LoadedMod.class)
+   521→        .each(candidates::add);
+   522→
+   523→        var mapping = new ObjectMap<String, Fi>();
+   524→        var metas = new Seq<ModMeta>();
+   525→
+   526→        for(Fi file : candidates){
+   527→            ModMeta meta = null;
+   528→
+   529→            try{
+   530→                meta = findMeta(resolveRoot(file.isDirectory() ? file : new ZipFi(file)));
+   531→            }catch(Throwable ignored){
+   532→            }
+   533→
+   534→            if(meta == null || meta.name == null) continue;
+   535→            metas.add(meta);
+   536→            mapping.put(meta.internalName, file);
+   537→        }
+   538→
+   539→        var resolved = resolveDependencies(metas);
+   540→        for(var entry : resolved){
+   541→            var file = mapping.get(entry.key);
+   542→            var steam = platform.getWorkshopContent(LoadedMod.class).contains(file);
+   543→
+   544→            Log.debug("[Mods] Loading mod @", file);
+   545→
+   546→            try{
+   547→                LoadedMod mod = loadMod(file, false, entry.value == ModState.enabled);
+   548→                mod.state = entry.value;
+   549→                mods.add(mod);
+   550→                //invalidate ordered mods cache
+   551→                lastOrderedMods = null;
+   552→                if(steam) mod.addSteamID(file.name());
+   553→            }catch(Throwable e){
+   554→                if(e instanceof ClassNotFoundException && e.getMessage().contains("mindustry.plugin.Plugin")){
+   555→                    Log.warn("Plugin '@' is outdated and needs to be ported to v7! Update its main class to inherit from 'mindustry.mod.Plugin'.", file.name());
+   556→                }else if(steam){
+   557→                    Log.err("Failed to load mod workshop file @. Skipping.", file);
+   558→                    Log.err(e);
+   559→                }else{
+   560→                    Log.err("Failed to load mod file @. Skipping.", file);
+   561→                    Log.err(e);
+   562→                }
+   563→            }
+   564→        }
+   565→
+   566→        // Resolve the state
+   567→        mods.each(this::updateDependencies);
+   568→        for(var mod : mods){
+   569→            // Skip mods where the state has already been resolved
+   570→            if(mod.state != ModState.enabled) continue;
+   571→            if(!mod.isSupported()){
+   572→                mod.state = ModState.unsupported;
+   573→            }else if(!mod.shouldBeEnabled()){
+   574→                mod.state = ModState.disabled;
+   575→            }
+   576→        }
+   577→
+   578→        sortMods();
+   579→        buildFiles();
+   580→    }
+   581→
+   582→    private void sortMods(){
+   583→        //sort mods to make sure servers handle them properly and they appear correctly in the dialog
+   584→        mods.sort(Structs.comps(Structs.comparingInt(m -> m.state.ordinal()), Structs.comparing(m -> m.name)));
+   585→    }
+   586→
+   587→    private void updateDependencies(LoadedMod mod){
+   588→        mod.dependencies.clear();
+   589→        mod.missingDependencies.clear();
+   590→        mod.missingSoftDependencies.clear();
+   591→        mod.dependencies = mod.meta.dependencies.map(this::locateMod);
+   592→        mod.softDependencies = mod.meta.softDependencies.map(this::locateMod);
+   593→
+   594→        for(int i = 0; i < mod.dependencies.size; i++){
+   595→            if(mod.dependencies.get(i) == null){
+   596→                mod.missingDependencies.add(mod.meta.dependencies.get(i));
+   597→            }
+   598→        }
+   599→        for(int i = 0; i < mod.softDependencies.size; i++){
+   600→            if(mod.softDependencies.get(i) == null){
+   601→                mod.missingSoftDependencies.add(mod.meta.softDependencies.get(i));
+   602→            }
+   603→        }
+   604→    }
+   605→
+   606→    /** @return mods ordered in the correct way needed for dependencies. */
+   607→    public Seq<LoadedMod> orderedMods(){
+   608→        //update cache if it's "dirty"/empty
+   609→        if(lastOrderedMods == null){
+   610→            //only enabled mods participate; this state is resolved in load()
+   611→            Seq<LoadedMod> enabled = mods.select(LoadedMod::enabled);
+   612→
+   613→            var mapping = enabled.asMap(m -> m.meta.internalName);
+   614→            lastOrderedMods = resolveDependencies(enabled.map(m -> m.meta)).orderedKeys().map(mapping::get);
+   615→        }
+   616→        return lastOrderedMods;
+   617→    }
+   618→
+   619→    public LoadedMod locateMod(String name){
+   620→        return mods.find(mod -> mod.enabled() && mod.name.equals(name));
+   621→    }
+   622→
+   623→    private void buildFiles(){
+   624→        for(LoadedMod mod : orderedMods()){
+   625→            boolean zipFolder = !mod.file.isDirectory() && mod.root.parent() != null;
+   626→            String parentName = zipFolder ? mod.root.name() : null;
+   627→            for(Fi file : mod.root.list()){
+   628→                //ignore special folders like bundles or sprites
+   629→                if(file.isDirectory() && !specialFolders.contains(file.name())){
+   630→                    file.walk(f -> tree.addFile(mod.file.isDirectory() ? f.path().substring(1 + mod.file.path().length()) :
+   631→                        zipFolder ? f.path().substring(parentName.length() + 1) : f.path(), f));
+   632→                }
+   633→            }
+   634→
+   635→            //load up bundles.
+   636→            Fi folder = mod.root.child("bundles");
+   637→            if(folder.exists()){
+   638→                for(Fi file : folder.list()){
+   639→                    if(file.name().startsWith("bundle") && file.extension().equals("properties")){
+   640→                        String name = file.nameWithoutExtension();
+   641→                        bundles.get(name, Seq::new).add(file);
+   642→                    }
+   643→                }
+   644→            }
+   645→        }
+   646→        Events.fire(new FileTreeInitEvent());
+   647→
+   648→        //add new keys to each bundle
+   649→        I18NBundle bundle = Core.bundle;
+   650→        while(bundle != null){
+   651→            String str = bundle.getLocale().toString();
+   652→            String locale = "bundle" + (str.isEmpty() ? "" : "_" + str);
+   653→            for(Fi file : bundles.get(locale, Seq::new)){
+   654→                try{
+   655→                    PropertiesUtils.load(bundle.getProperties(), file.reader());
+   656→                }catch(Throwable e){
+   657→                    Log.err("Error loading bundle: " + file + "/" + locale, e);
+   658→                }
+   659→            }
+   660→            bundle = bundle.getParent();
+   661→        }
+   662→    }
+   663→
+   664→    /** Check all warnings related to content and show relevant dialogs. Client only. */
+   665→    //TODO move to another class, Mods.java should not handle UI
+   666→    private void checkWarnings(){
+   667→        //show 'scripts have errored' info
+   668→        if(scripts != null && scripts.hasErrored()){
+   669→           ui.showErrorMessage("@mod.scripts.disable");
+   670→        }
+   671→
+   672→        //show list of errored content
+   673→        if(mods.contains(LoadedMod::hasContentErrors)){
+   674→            ui.loadfrag.hide();
+   675→            new Dialog(""){{
+   676→                setFillParent(true);
+   677→                cont.margin(15);
+   678→                cont.add("@error.title");
+   679→                cont.row();
+   680→                cont.image().width(300f).pad(2).colspan(2).height(4f).color(Color.scarlet);
+   681→                cont.row();
+   682→                cont.add("@mod.errors").wrap().growX().center().labelAlign(Align.center);
+   683→                cont.row();
+   684→                cont.pane(p -> {
+   685→                    mods.each(m -> m.enabled() && m.hasContentErrors(), m -> {
+   686→                        p.add(m.name).color(Pal.accent).left();
+   687→                        p.row();
+   688→                        p.image().fillX().pad(4).color(Pal.accent);
+   689→                        p.row();
+   690→                        p.table(d -> {
+   691→                            d.left().marginLeft(15f);
+   692→                            for(Content c : m.erroredContent){
+   693→                                d.add(c.minfo.sourceFile.nameWithoutExtension()).left().padRight(10);
+   694→                                d.button("@details", Icon.downOpen, Styles.cleart, () -> {
+   695→                                    new Dialog(""){{
+   696→                                        setFillParent(true);
+   697→                                        cont.pane(e -> e.add(c.minfo.error).wrap().grow().labelAlign(Align.center, Align.left)).grow();
+   698→                                        cont.row();
+   699→                                        cont.button("@ok", Icon.left, this::hide).size(240f, 60f);
+   700→                                    }}.show();
+   701→                                }).size(190f, 50f).left().marginLeft(6);
+   702→                                d.row();
+   703→                            }
+   704→                        }).left();
+   705→                        p.row();
+   706→                    });
+   707→                });
+   708→
+   709→                cont.row();
+   710→                cont.button("@ok", this::hide).size(300, 50);
+   711→            }}.show();
+   712→        }
+   713→
+   714→        //show list of missing dependencies
+   715→        Seq<LoadedMod> toCheck = mods.select(mod -> mod.shouldBeEnabled() && mod.hasUnmetDependencies());
+   716→        if(!toCheck.isEmpty()){
+   717→            ui.loadfrag.hide();
+   718→            checkDependencies(toCheck, false);
+   719→        }
+   720→    }
+   721→
+   722→    /** Assume mods in toCheck are missing dependencies. */
+   723→    //TODO move to another class, Mods.java should not handle UI
+   724→    private void checkDependencies(Seq<LoadedMod> toCheck, boolean soft){
+   725→        new Dialog(""){{
+   726→            setFillParent(true);
+   727→            cont.margin(15);
+   728→            int span = soft ? 3 : 2;
+   729→            cont.add("@mod.dependencies.error").colspan(span);
+   730→            cont.row();
+   731→            cont.image().width(300f).colspan(span).pad(2).height(4f).color(Color.scarlet);
+   732→            cont.row();
+   733→            cont.pane(p -> {
+   734→                toCheck.each(mod -> {
+   735→                    p.add(Core.bundle.get("mods.name") + " [accent]" + mod.meta.displayName).wrap().growX().left().labelAlign(Align.left);
+   736→                    p.row();
+   737→                    p.table(d -> {
+   738→                        mod.missingDependencies.each(dep -> {
+   739→                            d.add("[lightgray] > []" + dep).wrap().growX().left().labelAlign(Align.left);
+   740→                            d.row();
+   741→                        });
+   742→                        if(soft){
+   743→                            mod.missingSoftDependencies.each(dep -> {
+   744→                                d.add("[lightgray] > []" + dep + " [lightgray]" + Core.bundle.get("mod.dependencies.soft")).wrap().growX().left().labelAlign(Align.left);
+   745→                                d.row();
+   746→                            });
+   747→                        }
+   748→                    }).growX().padBottom(8f).padLeft(8f);
+   749→                    p.row();
+   750→                });
+   751→            }).fillX().colspan(span);
+   752→
+   753→            cont.row();
+   754→
+   755→            cont.button("@cancel", Icon.cancel, this::hide).size(160, 50);
+   756→            cont.button(soft ? "@mod.dependencies.downloadreq" : "@mod.dependencies.download", Icon.download, () -> {
+   757→                hide();
+   758→                Seq<String> toImport = new Seq<>();
+   759→                toCheck.each(mod -> mod.missingDependencies.each(toImport::addUnique));
+   760→                downloadDependencies(toImport);
+   761→            }).size(160, 50);
+   762→            if(soft){
+   763→                if(Core.graphics.isPortrait()){
+   764→                    cont.row();
+   765→                }
+   766→                cont.button("@mod.dependencies.downloadall", Icon.download, () -> {
+   767→                    hide();
+   768→                    Seq<String> toImport = new Seq<>();
+   769→                    toCheck.each(mod -> mod.missingDependencies.each(toImport::addUnique));
+   770→                    toCheck.each(mod -> mod.missingSoftDependencies.each(toImport::addUnique));
+   771→                    downloadDependencies(toImport);
+   772→                }).size(160, 50);
+   773→            }
+   774→        }}.show();
+   775→    }
+   776→
+   777→    private void downloadDependencies(Seq<String> toImport){
+   778→        ui.mods.browser.downloadDependencies(toImport, results -> requiresReload |= results.any());
+   779→    }
+   780→
+   781→    public void reload(){
+   782→        newImports.each(this::updateDependencies);
+   783→        newImports.removeAll(m -> m.missingDependencies.isEmpty() && m.softDependencies.isEmpty());
+   784→
+   785→        if(newImports.any()){
+   786→            checkDependencies(newImports, newImports.contains(m -> m.softDependencies.any()));
+   787→        }else{
+   788→            ui.showInfoOnHidden("@mods.reloadexit", () -> {
+   789→                Log.info("Exiting to reload mods.");
+   790→                Core.app.exit();
+   791→            });
+   792→        }
+   793→    }
+   794→
+   795→    public boolean hasContentErrors(){
+   796→        return mods.contains(LoadedMod::hasContentErrors) || (scripts != null && scripts.hasErrored());
+   797→    }
+   798→
+   799→    /** This must be run on the main thread! */
+   800→    public void loadScripts(){
+   801→        if(skipModCode) return;
+   802→
+   803→        try{
+   804→            eachEnabled(mod -> {
+   805→                if(mod.root.child("scripts").exists()){
+   806→                    content.setCurrentMod(mod);
+   807→                    //if there's only one script file, use it (for backwards compatibility); if there isn't, use "main.js"
+   808→                    Seq<Fi> allScripts = mod.root.child("scripts").findAll(f -> f.extEquals("js"));
+   809→                    Fi main = allScripts.size == 1 ? allScripts.first() : mod.root.child("scripts").child("main.js");
+   810→                    if(main.exists() && !main.isDirectory()){
+   811→                        try{
+   812→                            if(scripts == null){
+   813→                                scripts = platform.createScripts();
+   814→                            }
+   815→                            scripts.run(mod, main);
+   816→                        }catch(Throwable e){
+   817→                            Core.app.post(() -> {
+   818→                                Log.err("Error loading main script @ for mod @.", main.name(), mod.meta.name);
+   819→                                Log.err(e);
+   820→                            });
+   821→                        }
+   822→                    }else{
+   823→                        Core.app.post(() -> Log.err("No main.js found for mod @.", mod.meta.name));
+   824→                    }
+   825→                }
+   826→            });
+   827→        }finally{
+   828→            content.setCurrentMod(null);
+   829→        }
+   830→    }
+   831→
+   832→    /** Creates all the content found in mod files. */
+   833→    public void loadContent(){
+   834→
+   835→        //load class mod content first
+   836→        for(LoadedMod mod : orderedMods()){
+   837→            //hidden mods can't load content
+   838→            if(mod.main != null && !mod.meta.hidden){
+   839→                content.setCurrentMod(mod);
+   840→                mod.main.loadContent();
+   841→            }
+   842→        }
+   843→
+   844→        content.setCurrentMod(null);
+   845→
+   846→        class LoadRun implements Comparable<LoadRun>{
+   847→            final ContentType type;
+   848→            final Fi file;
+   849→            final LoadedMod mod;
+   850→
+   851→            public LoadRun(ContentType type, Fi file, LoadedMod mod){
+   852→                this.type = type;
+   853→                this.file = file;
+   854→                this.mod = mod;
+   855→            }
+   856→
+   857→            @Override
+   858→            public int compareTo(LoadRun l){
+   859→                int mod = this.mod.name.compareTo(l.mod.name);
+   860→                if(mod != 0) return mod;
+   861→                return this.file.name().compareTo(l.file.name());
+   862→            }
+   863→        }
+   864→
+   865→        Seq<LoadRun> runs = new Seq<>();
+   866→
+   867→        for(LoadedMod mod : orderedMods()){
+   868→            Seq<LoadRun> unorderedContent = new Seq<>();
+   869→            ObjectMap<String, LoadRun> orderedContent = new ObjectMap<>();
+   870→            String[] contentOrder = mod.meta.contentOrder;
+   871→            ObjectSet<String> orderSet = contentOrder == null ? null : ObjectSet.with(contentOrder);
+   872→
+   873→            if(mod.root.child("content").exists()){
+   874→                Fi contentRoot = mod.root.child("content");
+   875→                for(ContentType type : ContentType.all){
+   876→                    String lower = type.name().toLowerCase(Locale.ROOT);
+   877→                    Fi folder = contentRoot.child(lower + (lower.endsWith("s") ? "" : "s"));
+   878→                    if(folder.exists()){
+   879→                        for(Fi file : folder.findAll(f -> f.extension().equals("json") || f.extension().equals("hjson"))){
+   880→
+   881→                            //if this is part of the ordered content, put it aside to be dealt with later
+   882→                            if(orderSet != null && orderSet.contains(file.nameWithoutExtension())){
+   883→                                orderedContent.put(file.nameWithoutExtension(), new LoadRun(type, file, mod));
+   884→                            }else{
+   885→                                unorderedContent.add(new LoadRun(type, file, mod));
+   886→                            }
+   887→                        }
+   888→                    }
+   889→                }
+   890→            }
+   891→
+   892→            //ordered content will be loaded first, if it exists
+   893→            if(contentOrder != null){
+   894→                for(String contentName : contentOrder){
+   895→                    LoadRun run = orderedContent.get(contentName);
+   896→                    if(run != null){
+   897→                        runs.add(run);
+   898→                    }else{
+   899→                        Log.warn("Cannot find content defined in contentOrder: @", contentName);
+   900→                    }
+   901→                }
+   902→            }
+   903→
+   904→            //unordered content is sorted alphabetically per mod
+   905→            runs.addAll(unorderedContent.sort());
+   906→        }
+   907→
+   908→        for(LoadRun l : runs){
+   909→            Content current = content.getLastAdded();
+   910→            try{
+   911→                //this binds the content but does not load it entirely
+   912→                Content loaded = parser.parse(l.mod, l.file.nameWithoutExtension(), l.file.readString("UTF-8"), l.file, l.type);
+   913→                Log.debug("[@] Loaded '@'.", l.mod.meta.name, (loaded instanceof UnlockableContent u ? u.localizedName : loaded));
+   914→            }catch(Throwable e){
+   915→                if(current != content.getLastAdded() && content.getLastAdded() != null){
+   916→                    parser.markError(content.getLastAdded(), l.mod, l.file, e);
+   917→                }else{
+   918→                    ErrorContent error = new ErrorContent();
+   919→                    parser.markError(error, l.mod, l.file, e);
+   920→                }
+   921→            }
+   922→        }
+   923→
+   924→        //this finishes parsing content fields
+   925→        parser.finishParsing();
+   926→
+   927→        Events.fire(new ModContentLoadEvent());
+   928→    }
+   929→
+   930→    public void handleContentError(Content content, Throwable error){
+   931→        parser.markError(content, error);
+   932→    }
+   933→
+   934→    /** Adds a listener for parsed JSON objects. */
+   935→    public void addParseListener(ParseListener hook){
+   936→        parser.listeners.add(hook);
+   937→    }
+   938→
+   939→    /** @return a list of mods and versions, in the format name:version. */
+   940→    public Seq<String> getModStrings(){
+   941→        return mods.select(l -> !l.meta.hidden && l.enabled()).map(l -> l.name + ":" + l.meta.version);
+   942→    }
+   943→
+   944→    /** Makes a mod enabled or disabled. shifts it.*/
+   945→    public void setEnabled(LoadedMod mod, boolean enabled){
+   946→        if(mod.enabled() != enabled){
+   947→            Core.settings.put("mod-" + mod.name + "-enabled", enabled);
+   948→            requiresReload = true;
+   949→            mod.state = enabled ? ModState.enabled : ModState.disabled;
+   950→            mods.each(this::updateDependencies);
+   951→            sortMods();
+   952→        }
+   953→    }
+   954→
+   955→    /** @return the mods that the client is missing.
+   956→     * The inputted array is changed to contain the extra mods that the client has but the server doesn't.*/
+   957→    public Seq<String> getIncompatibility(Seq<String> out){
+   958→        Seq<String> mods = getModStrings();
+   959→        Seq<String> result = mods.copy();
+   960→        for(String mod : mods){
+   961→            if(out.remove(mod)){
+   962→                result.remove(mod);
+   963→            }
+   964→        }
+   965→        return result;
+   966→    }
+   967→
+   968→    //TODO: deprecate?
+   969→    public Seq<LoadedMod> list(){
+   970→        return mods;
+   971→    }
+   972→
+   973→    /** All mods, including disabled ones. */
+   974→    public Seq<LoadedMod> getMods(){
+   975→        return mods;
+   976→    }
+   977→
+   978→    /** Iterates through each mod with a main class. */
+   979→    public void eachClass(Cons<Mod> cons){
+   980→        orderedMods().each(p -> p.main != null, p -> contextRun(p, () -> cons.get(p.main)));
+   981→    }
+   982→
+   983→    /** Iterates through each enabled mod. */
+   984→    public void eachEnabled(Cons<LoadedMod> cons){
+   985→        orderedMods().each(LoadedMod::enabled, cons);
+   986→    }
+   987→
+   988→    public void contextRun(LoadedMod mod, Runnable run){
+   989→        try{
+   990→            run.run();
+   991→        }catch(Throwable t){
+   992→            throw new RuntimeException("Error loading mod " + mod.meta.name, t);
+   993→        }
+   994→    }
+   995→
+   996→    /** Tries to find the config file of a mod/plugin. */
+   997→    public @Nullable ModMeta findMeta(Fi file){
+   998→        Fi metaFile = null;
+   999→        for(String name : metaFiles){
+  1000→            if((metaFile = file.child(name)).exists()){
+  1001→                break;
+  1002→            }
+  1003→        }
+  1004→
+  1005→        if(!metaFile.exists()){
+  1006→            return null;
+  1007→        }
+  1008→
+  1009→        ModMeta meta = json.fromJson(ModMeta.class, Jval.read(metaFile.readString()).toString(Jformat.plain));
+  1010→        meta.cleanup();
+  1011→        return meta;
+  1012→    }
+  1013→
+  1014→    /** Resolves the loading order of a list mods/plugins using their internal names. */
+  1015→    public OrderedMap<String, ModState> resolveDependencies(Seq<ModMeta> metas){
+  1016→        var context = new ModResolutionContext();
+  1017→
+  1018→        for(var meta : metas){
+  1019→            Seq<ModDependency> dependencies = new Seq<>();
+  1020→            for(var dependency : meta.dependencies){
+  1021→                dependencies.add(new ModDependency(dependency, true));
+  1022→            }
+  1023→            for(var dependency : meta.softDependencies){
+  1024→                dependencies.add(new ModDependency(dependency, false));
+  1025→            }
+  1026→            context.dependencies.put(meta.internalName, dependencies);
+  1027→        }
+  1028→
+  1029→        for(var key : context.dependencies.keys()){
+  1030→            if(context.ordered.contains(key)){
+  1031→                continue;
+  1032→            }
+  1033→            resolve(key, context);
+  1034→            context.visited.clear();
+  1035→        }
+  1036→
+  1037→        var result = new OrderedMap<String, ModState>();
+  1038→        for(var name : context.ordered){
+  1039→            result.put(name, ModState.enabled);
+  1040→        }
+  1041→        result.putAll(context.invalid);
+  1042→        return result;
+  1043→    }
+  1044→
+  1045→    private boolean resolve(String element, ModResolutionContext context){
+  1046→        context.visited.add(element);
+  1047→        for(final var dependency : context.dependencies.get(element)){
+  1048→            // Circular dependencies ?
+  1049→            if(context.visited.contains(dependency.name) && !context.ordered.contains(dependency.name)){
+  1050→                context.invalid.put(dependency.name, ModState.circularDependencies);
+  1051→                return false;
+  1052→                // If dependency present, resolve it, or if it's not required, ignore it
+  1053→            }else if(context.dependencies.containsKey(dependency.name)){
+  1054→                if(((!context.ordered.contains(dependency.name) && !resolve(dependency.name, context)) || !Core.settings.getBool("mod-" + dependency.name + "-enabled", true)) && dependency.required){
+  1055→                    context.invalid.put(element, ModState.incompleteDependencies);
+  1056→                    return false;
+  1057→                }
+  1058→                // The dependency is missing, but if not required, skip
+  1059→            }else if(dependency.required){
+  1060→                context.invalid.put(element, ModState.missingDependencies);
+  1061→                return false;
+  1062→            }
+  1063→        }
+  1064→        if(!context.ordered.contains(element)){
+  1065→            context.ordered.add(element);
+  1066→        }
+  1067→        return true;
+  1068→    }
+  1069→
+  1070→    private Fi resolveRoot(Fi fi){
+  1071→        if(OS.isMac && (!(fi instanceof ZipFi))) fi.child(".DS_Store").delete();
+  1072→        Fi[] files = fi.list();
+  1073→        return files.length == 1 && files[0].isDirectory() ? files[0] : fi;
+  1074→    }
+  1075→
+  1076→    /** Loads a mod file+meta, but does not add it to the list.
+  1077→     * Note that directories can be loaded as mods. */
+  1078→    private LoadedMod loadMod(Fi sourceFile, boolean overwrite, boolean initialize) throws Exception{
+  1079→
+  1080→        ZipFi rootZip = null;
+  1081→
+  1082→        try{
+  1083→            Fi zip = resolveRoot(sourceFile.isDirectory() ? sourceFile : (rootZip = new ZipFi(sourceFile)));
+  1084→
+  1085→            ModMeta meta = findMeta(zip);
+  1086→
+  1087→            if(meta == null){
+  1088→                Log.warn("Mod @ doesn't have a '[mod/plugin].[h]json' file, skipping.", zip);
+  1089→                throw new ModLoadException("Invalid file: No mod.json found.");
+  1090→            }
+  1091→
+  1092→            String camelized = meta.name.replace(" ", "");
+  1093→            String mainClass = meta.main == null ? camelized.toLowerCase(Locale.ROOT) + "." + camelized + "Mod" : meta.main;
+  1094→            String baseName = meta.name.toLowerCase(Locale.ROOT).replace(" ", "-");
+  1095→
+  1096→            var other = mods.find(m -> m.name.equals(baseName));
+  1097→
+  1098→            if(other != null){
+  1099→                //steam mods can't really be deleted, they need to be unsubscribed
+  1100→                if(overwrite && !other.hasSteamID()){
+  1101→
+  1102→                    //close the classloader for jar mods
+  1103→                    if(!android){
+  1104→                        ClassLoaderCloser.close(other.loader);
+  1105→                    }else if(other.loader != null){
+  1106→                        //Try to remove cache for Android 14 security problem
+  1107→                        Fi cacheDir = new Fi(Core.files.getCachePath()).child("mods");
+  1108→                        Fi modCacheDir = cacheDir.child(other.file.nameWithoutExtension());
+  1109→                        modCacheDir.deleteDirectory();
+  1110→                    }
+  1111→
+  1112→                    //close zip file
+  1113→                    if(other.root instanceof ZipFi){
+  1114→                        other.root.delete();
+  1115→                    }
+  1116→                    //delete the old mod directory
+  1117→                    if(other.file.isDirectory()){
+  1118→                        other.file.deleteDirectory();
+  1119→                    }else{
+  1120→                        other.file.delete();
+  1121→                    }
+  1122→                    //unload
+  1123→                    mods.remove(other);
+  1124→                }else{
+  1125→                    throw new ModLoadException("A mod with the name '" + baseName + "' is already imported.");
+  1126→                }
+  1127→            }
+  1128→
+  1129→            ClassLoader loader = null;
+  1130→            Mod mainMod;
+  1131→            Fi mainFile = zip;
+  1132→
+  1133→            if(android){
+  1134→                mainFile = mainFile.child("classes.dex");
+  1135→            }else{
+  1136→                String[] path = (mainClass.replace('.', '/') + ".class").split("/");
+  1137→                for(String str : path){
+  1138→                    if(!str.isEmpty()){
+  1139→                        mainFile = mainFile.child(str);
+  1140→                    }
+  1141→                }
+  1142→            }
+  1143→
+  1144→            //make sure the main class exists before loading it; if it doesn't just don't put it there
+  1145→            //if the mod is explicitly marked as java, try loading it anyway
+  1146→            if(
+  1147→                (mainFile.exists() || meta.java) &&
+  1148→                !skipModLoading() &&
+  1149→                Core.settings.getBool("mod-" + baseName + "-enabled", true) &&
+  1150→                Version.isAtLeast(meta.minGameVersion) &&
+  1151→                (meta.getMinMajor() >= minJavaModGameVersion || headless || meta.legacyCompatible) &&
+  1152→                !meta.isBlacklisted() &&
+  1153→                !skipModCode &&
+  1154→                initialize
+  1155→            ){
+  1156→                if(ios){
+  1157→                    throw new ModLoadException("Java class mods are not supported on iOS.");
+  1158→                }
+  1159→
+  1160→                loader = platform.loadJar(sourceFile, mainLoader);
+  1161→                mainLoader.addChild(loader);
+  1162→                Class<?> main = Class.forName(mainClass, true, loader);
+  1163→
+  1164→                //detect mods that incorrectly package mindustry in the jar
+  1165→                if((main.getSuperclass().getName().equals("mindustry.mod.Plugin") || main.getSuperclass().getName().equals("mindustry.mod.Mod")) &&
+  1166→                    main.getSuperclass().getClassLoader() != Mod.class.getClassLoader()){
+  1167→                    throw new ModLoadException(
+  1168→                        "This mod/plugin has loaded Mindustry dependencies from its own class loader. " +
+  1169→                        "You are incorrectly including Mindustry dependencies in the mod JAR - " +
+  1170→                        "make sure Mindustry is declared as `compileOnly` in Gradle, and that the JAR is created with `runtimeClasspath`!"
+  1171→                    );
+  1172→                }
+  1173→
+  1174→                metas.put(main, meta);
+  1175→                mainMod = (Mod)main.getDeclaredConstructor().newInstance();
+  1176→            }else{
+  1177→                mainMod = null;
+  1178→            }
+  1179→
+  1180→            //all plugins are hidden implicitly
+  1181→            if(mainMod instanceof Plugin){
+  1182→                meta.hidden = true;
+  1183→            }
+  1184→
+  1185→            //disallow putting a description after the version
+  1186→            if(meta.version != null){
+  1187→                int line = meta.version.indexOf('\n');
+  1188→                if(line != -1){
+  1189→                    meta.version = meta.version.substring(0, line);
+  1190→                }
+  1191→            }
+  1192→
+  1193→            //skip mod loading if it failed
+  1194→            if(skipModLoading()){
+  1195→                Core.settings.put("mod-" + baseName + "-enabled", false);
+  1196→            }
+  1197→
+  1198→            if(!headless && Core.settings.getBool("mod-" + baseName + "-enabled", true)){
+  1199→                Log.info("Loading mod: @", meta.name);
+  1200→            }
+  1201→
+  1202→            return new LoadedMod(sourceFile, zip, mainMod, loader, meta);
+  1203→        }catch(Exception e){
+  1204→            //delete root zip file so it can be closed on windows
+  1205→            if(rootZip != null) rootZip.delete();
+  1206→            throw e;
+  1207→        }
+  1208→    }
+  1209→
+  1210→    /** Represents a mod's state. May be a jar file, folder or zip. */
+  1211→    public static class LoadedMod implements Publishable, Disposable{
+  1212→        /** The location of this mod's zip file/folder on the disk. */
+  1213→        public final Fi file;
+  1214→        /** The root zip file; points to the contents of this mod. In the case of folders, this is the same as the mod's file. */
+  1215→        public final Fi root;
+  1216→        /** The mod's main class; may be null. */
+  1217→        public final @Nullable Mod main;
+  1218→        /** Internal mod name. Used for textures. */
+  1219→        public final String name;
+  1220→        /** This mod's metadata. */
+  1221→        public final ModMeta meta;
+  1222→        /** This mod's dependencies as already-loaded mods. */
+  1223→        public Seq<LoadedMod> dependencies = new Seq<>();
+  1224→        /** This mod's soft dependencies as already-loaded mods. */
+  1225→        public Seq<LoadedMod> softDependencies = new Seq<>();
+  1226→        /** All missing required dependencies of this mod as strings. */
+  1227→        public Seq<String> missingDependencies = new Seq<>();
+  1228→        /** All missing soft dependencies of this mod as strings. */
+  1229→        public Seq<String> missingSoftDependencies = new Seq<>();
+  1230→        /** Content with initialization code. */
+  1231→        public ObjectSet<Content> erroredContent = new ObjectSet<>();
+  1232→        /** Current state of this mod. */
+  1233→        public ModState state = ModState.enabled;
+  1234→        /** Icon texture. Should be disposed. */
+  1235→        public @Nullable Texture iconTexture;
+  1236→        /** Class loader for JAR mods. Null if the mod isn't loaded or this isn't a jar mod. */
+  1237→        public @Nullable ClassLoader loader;
+  1238→
+  1239→        public LoadedMod(Fi file, Fi root, Mod main, ClassLoader loader, ModMeta meta){
+  1240→            this.root = root;
+  1241→            this.file = file;
+  1242→            this.loader = loader;
+  1243→            this.main = main;
+  1244→            this.meta = meta;
+  1245→            this.name = meta.name.toLowerCase(Locale.ROOT).replace(" ", "-");
+  1246→        }
+  1247→
+  1248→        /** @return whether this is a java class mod. */
+  1249→        public boolean isJava(){
+  1250→            return meta.java || main != null || meta.main != null;
+  1251→        }
+  1252→
+  1253→        @Nullable
+  1254→        public String getRepo(){
+  1255→            return Core.settings.getString("mod-" + name + "-repo", meta.repo);
+  1256→        }
+  1257→
+  1258→        public void setRepo(String repo){
+  1259→            Core.settings.put("mod-" + name + "-repo", repo);
+  1260→        }
+  1261→
+  1262→        public boolean enabled(){
+  1263→            return state == ModState.enabled || state == ModState.contentErrors;
+  1264→        }
+  1265→
+  1266→        public boolean shouldBeEnabled(){
+  1267→            return Core.settings.getBool("mod-" + name + "-enabled", true);
+  1268→        }
+  1269→
+  1270→        public boolean hasUnmetDependencies(){
+  1271→            return !missingDependencies.isEmpty();
+  1272→        }
+  1273→
+  1274→        public boolean hasContentErrors(){
+  1275→            return !erroredContent.isEmpty();
+  1276→        }
+  1277→
+  1278→        /** @return whether this mod is supported by the game version */
+  1279→        public boolean isSupported(){
+  1280→            //no unsupported mods on servers
+  1281→            if(headless) return true;
+  1282→
+  1283→            if(isOutdated() || isBlacklisted()) return false;
+  1284→
+  1285→            return Version.isAtLeast(meta.minGameVersion);
+  1286→        }
+  1287→
+  1288→        /** Some mods are known to cause issues with the game; this detects and returns whether a mod is manually blacklisted. */
+  1289→        public boolean isBlacklisted(){
+  1290→            return meta.isBlacklisted();
+  1291→        }
+  1292→
+  1293→        /** @return whether this mod is outdated, i.e. not compatible with v8. */
+  1294→        public boolean isOutdated(){
+  1295→            return getMinMajor() < (isJava() ? minJavaModGameVersion : minModGameVersion) && !meta.legacyCompatible;
+  1296→        }
+  1297→
+  1298→        public int getMinMajor(){
+  1299→            return meta.getMinMajor();
+  1300→        }
+  1301→
+  1302→        @Override
+  1303→        public void dispose(){
+  1304→            if(iconTexture != null){
+  1305→                iconTexture.dispose();
+  1306→                iconTexture = null;
+  1307→            }
+  1308→        }
+  1309→
+  1310→        @Override
+  1311→        public String getSteamID(){
+  1312→            return Core.settings.getString(name + "-steamid", null);
+  1313→        }
+  1314→
+  1315→        @Override
+  1316→        public void addSteamID(String id){
+  1317→            Core.settings.put(name + "-steamid", id);
+  1318→        }
+  1319→
+  1320→        @Override
+  1321→        public void removeSteamID(){
+  1322→            Core.settings.remove(name + "-steamid");
+  1323→        }
+  1324→
+  1325→        @Override
+  1326→        public String steamTitle(){
+  1327→            return meta.name;
+  1328→        }
+  1329→
+  1330→        @Override
+  1331→        public String steamDescription(){
+  1332→            return meta.description;
+  1333→        }
+  1334→
+  1335→        @Override
+  1336→        public String steamTag(){
+  1337→            return "mod";
+  1338→        }
+  1339→
+  1340→        @Override
+  1341→        public Fi createSteamFolder(String id){
+  1342→            return file;
+  1343→        }
+  1344→
+  1345→        @Override
+  1346→        public Fi createSteamPreview(String id){
+  1347→            return file.child("preview.png");
+  1348→        }
+  1349→
+  1350→        @Override
+  1351→        public boolean prePublish(){
+  1352→            if(!file.isDirectory()){
+  1353→                ui.showErrorMessage("@mod.folder.missing");
+  1354→                return false;
+  1355→            }
+  1356→
+  1357→            if(!file.child("preview.png").exists()){
+  1358→                ui.showErrorMessage("@mod.preview.missing");
+  1359→                return false;
+  1360→            }
+  1361→
+  1362→            return true;
+  1363→        }
+  1364→
+  1365→        @Override
+  1366→        public String toString(){
+  1367→            return "LoadedMod{" +
+  1368→            "file=" + file +
+  1369→            ", root=" + root +
+  1370→            ", name='" + name + '\'' +
+  1371→            '}';
+  1372→        }
+  1373→    }
+  1374→
+  1375→    /** Mod metadata information.*/
+  1376→    public static class ModMeta{
+  1377→        /** Name as defined in mod.json. Stripped of colors, but may contain spaces. */
+  1378→        public String name;
+  1379→        /** Name without spaces in all lower case. */
+  1380→        public String internalName;
+  1381→        /** Minimum game version that this mod requires, e.g. "140.1" */
+  1382→        public String minGameVersion = "0";
+  1383→        public @Nullable String displayName, author, description, subtitle, version, main, repo;
+  1384→        public Seq<String> dependencies = Seq.with();
+  1385→        public Seq<String> softDependencies = Seq.with();
+  1386→        /** Hidden mods are only server-side or client-side, and do not support adding new content. */
+  1387→        public boolean hidden;
+  1388→        /** If true, this mod should be loaded as a Java class mod. This is technically optional, but highly recommended. */
+  1389→        public boolean java;
+  1390→        /** If true, this script mod is compatible with iOS. Only set this to true if you don't use extend()/JavaAdapter. */
+  1391→        public boolean iosCompatible;
+  1392→        /** To rescale textures with a different size. Represents the size in pixels of the sprite of a 1x1 block. */
+  1393→        public float texturescale = 1.0f;
+  1394→        /** If true, bleeding is skipped and no content icons are generated. */
+  1395→        public boolean pregenerated;
+  1396→        /** If set, load the mod content in this order by content names. */
+  1397→        public String[] contentOrder;
+  1398→        /** Mod from an older major version that is compatible with the latest one as well. */
+  1399→        public boolean legacyCompatible;
+  1400→
+  1401→        /** Some mods are known to cause issues with the game; this detects and returns whether a mod is manually blacklisted. */
+  1402→        public boolean isBlacklisted(){
+  1403→            return blacklistedMods.contains(name) || blacklistedMods.contains(name + ":" + version);
+  1404→        }
+  1405→
+  1406→        public String shortDescription(){
+  1407→            return Strings.truncate(subtitle == null ? (description == null || description.length() > maxModSubtitleLength ? "" : description) : subtitle, maxModSubtitleLength, "...");
+  1408→        }
+  1409→
+  1410→        //removes all colors
+  1411→        public void cleanup(){
+  1412→            if(name != null) name = Strings.stripColors(name);
+  1413→            if(displayName != null) displayName = Strings.stripColors(displayName);
+  1414→            if(displayName == null) displayName = name;
+  1415→            if(version == null) version = "0";
+  1416→            if(author != null) author = Strings.stripColors(author);
+  1417→            if(description != null) description = Strings.stripColors(description);
+  1418→            if(subtitle != null) subtitle = Strings.stripColors(subtitle).replace("\n", "");
+  1419→            if(name != null) internalName = name.toLowerCase(Locale.ROOT).replace(" ", "-");
+  1420→        }
+  1421→
+  1422→        public int getMinMajor(){
+  1423→            String ver = minGameVersion == null ? "0" : minGameVersion;
+  1424→            int dot = ver.indexOf(".");
+  1425→            return dot != -1 ? Strings.parseInt(ver.substring(0, dot), 0) : Strings.parseInt(ver, 0);
+  1426→        }
+  1427→
+  1428→        @Override
+  1429→        public String toString(){
+  1430→            return "ModMeta{" +
+  1431→            "name='" + name + '\'' +
+  1432→            ", minGameVersion='" + minGameVersion + '\'' +
+  1433→            ", displayName='" + displayName + '\'' +
+  1434→            ", author='" + author + '\'' +
+  1435→            ", description='" + description + '\'' +
+  1436→            ", subtitle='" + subtitle + '\'' +
+  1437→            ", version='" + version + '\'' +
+  1438→            ", main='" + main + '\'' +
+  1439→            ", repo='" + repo + '\'' +
+  1440→            ", dependencies=" + dependencies +
+  1441→            ", softDependencies=" + softDependencies +
+  1442→            ", hidden=" + hidden +
+  1443→            ", java=" + java +
+  1444→            ", texturescale=" + texturescale +
+  1445→            ", pregenerated=" + pregenerated +
+  1446→            '}';
+  1447→        }
+  1448→    }
+  1449→
+  1450→    public static class ModLoadException extends RuntimeException{
+  1451→        public ModLoadException(String message){
+  1452→            super(message);
+  1453→        }
+  1454→    }
+  1455→
+  1456→    public enum ModState{
+  1457→        enabled,
+  1458→        contentErrors,
+  1459→        missingDependencies,
+  1460→        incompleteDependencies,
+  1461→        circularDependencies,
+  1462→        unsupported,
+  1463→        disabled,
+  1464→    }
+  1465→
+  1466→    public static class ModResolutionContext{
+  1467→        public final ObjectMap<String, Seq<ModDependency>> dependencies = new ObjectMap<>();
+  1468→        public final ObjectSet<String> visited = new ObjectSet<>();
+  1469→        public final OrderedSet<String> ordered = new OrderedSet<>();
+  1470→        public final ObjectMap<String, ModState> invalid = new OrderedMap<>();
+  1471→    }
+  1472→
+  1473→    public static final class ModDependency{
+  1474→        public final String name;
+  1475→        public final boolean required;
+  1476→
+  1477→        public ModDependency(String name, boolean required){
+  1478→            this.name = name;
+  1479→            this.required = required;
+  1480→        }
+  1481→    }
+  1482→}
+  1483→

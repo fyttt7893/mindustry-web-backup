@@ -1,0 +1,878 @@
+     1→     1→package mindustryX.features.ui;
+     2→     2→
+     3→     3→import arc.*;
+     4→     4→import arc.func.*;
+     5→     5→import arc.graphics.g2d.*;
+     6→     6→import arc.math.*;
+     7→     7→import arc.math.geom.*;
+     8→     8→import arc.scene.*;
+     9→     9→import arc.scene.actions.*;
+    10→    10→import arc.scene.style.*;
+    11→    11→import arc.scene.ui.*;
+    12→    12→import arc.scene.ui.layout.*;
+    13→    13→import arc.struct.*;
+    14→    14→import arc.util.*;
+    15→    15→import mindustry.content.*;
+    16→    16→import mindustry.core.*;
+    17→    17→import mindustry.entities.units.*;
+    18→    18→import mindustry.game.EventType.*;
+    19→    19→import mindustry.game.*;
+    20→    20→import mindustry.gen.*;
+    21→    21→import mindustry.graphics.*;
+    22→    22→import mindustry.input.*;
+    23→    23→import mindustry.mod.Mods.*;
+    24→    24→import mindustry.type.*;
+    25→    25→import mindustry.ui.*;
+    26→    26→import mindustry.ui.dialogs.*;
+    27→    27→import mindustry.world.*;
+    28→    28→import mindustry.world.blocks.payloads.*;
+    29→    29→import mindustry.world.meta.*;
+    30→    30→import mindustryX.*;
+    31→    31→import mindustryX.features.*;
+    32→    32→import mindustryX.features.func.*;
+    33→    33→import mindustryX.features.ui.comp.*;
+    34→    34→
+    35→    35→import static mindustry.Vars.*;
+    36→    36→import static mindustryX.features.UIExt.i;
+    37→    37→
+    38→    38→public class UnitFactoryDialog extends BaseDialog{
+    39→    39→    public static final int maxCount = 50;
+    40→    40→
+    41→    41→    UnitStack selected = UnitStack.vanillaStack;
+    42→    42→
+    43→    43→    private int unitCount = 1;
+    44→    44→    private float unitRandDst = 4;
+    45→    45→    /** 仅作为部分数据的载体 */
+    46→    46→    private Unit spawnUnit = UnitTypes.emanate.create(Team.sharded);
+    47→    47→    /** 载荷独立存储 */
+    48→    48→    private final Seq<Payload> unitPayloads = new Seq<>();
+    49→    49→
+    50→    50→    private boolean lookingLocation;
+    51→    51→    private Table selection, infoTable, posTable, countTable, itemTable, propertiesTable, teamTable, effectTable, payloadTable;
+    52→    52→
+    53→    53→    public UnitFactoryDialog(){
+    54→    54→        super(i("单位工厂"));
+    55→    55→        //Lazy build
+    56→    56→        shown(() -> {
+    57→    57→            if(cont.hasChildren()) return;
+    58→    58→            setup();
+    59→    59→        });
+    60→    60→    }
+    61→    61→
+    62→    62→    private void setup(){
+    63→    63→        addCloseButton();
+    64→    64→        getCell(cont).setElement(new ScrollPane(cont));
+    65→    65→        cont.top();
+    66→    66→
+    67→    67→        selection = new Table();
+    68→    68→        infoTable = new Table();
+    69→    69→        posTable = new Table();
+    70→    70→        countTable = new Table();
+    71→    71→        itemTable = new Table();
+    72→    72→        propertiesTable = new Table();
+    73→    73→        teamTable = new Table();
+    74→    74→        effectTable = new Table();
+    75→    75→        payloadTable = new Table();
+    76→    76→
+    77→    77→        setupCountTable();
+    78→    78→        setupPosTable();
+    79→    79→        rebuildTables();
+    80→    80→
+    81→    81→        buttons.button(i("重置"), Icon.refresh, () -> runSafely(() -> {
+    82→    82→            resetUnit(spawnUnit);
+    83→    83→            rebuildTables();
+    84→    84→        }));
+    85→    85→        buttons.button(i("[orange]生成！"), Icon.modeAttack, () -> runSafely(this::spawn));
+    86→    86→
+    87→    87→        rebuild();
+    88→    88→
+    89→    89→        resized(this::rebuild);
+    90→    90→
+    91→    91→        Events.run(Trigger.draw, () -> {
+    92→    92→            if(!lookingLocation){
+    93→    93→                return;
+    94→    94→            }
+    95→    95→
+    96→    96→            Draw.z(Layer.overlayUI);
+    97→    97→            Draw.color(spawnUnit.team.color);
+    98→    98→            Lines.circle(spawnUnit.x, spawnUnit.y, 10);
+    99→    99→            Draw.rect(spawnUnit.type.uiIcon, spawnUnit.x, spawnUnit.y, 10, 10, Time.time % 360);
+   100→   100→            Draw.reset();
+   101→   101→
+   102→   102→            Vec2 mouse = Core.input.mouseWorld();
+   103→   103→            Tile tile = world.tileWorld(mouse.x, mouse.y);
+   104→   104→            if(tile != null){
+   105→   105→                Drawf.dashRect(Pal.accent, tile.drawx() - tilesize / 2f, tile.drawy() - tilesize / 2f, tilesize, tilesize);
+   106→   106→
+   107→   107→                Vec2 tilePos = Tmp.v1.set(tile.x, tile.y);
+   108→   108→                Vec2 textPos = Tmp.v2.set(tile).sub(0, tilesize);
+   109→   109→                FuncX.drawText(textPos, "" + tilePos, 1f, Pal.accent, Align.top, Fonts.outline);
+   110→   110→                Draw.reset();
+   111→   111→            }
+   112→   112→        });
+   113→   113→    }
+   114→   114→
+   115→   115→    private void spawn(){
+   116→   116→        for(int n = 0; n < unitCount; n++){
+   117→   117→            Unit unit = cloneUnit(spawnUnit);
+   118→   118→
+   119→   119→            Vec2 pos = Tmp.v1.set(unit);
+   120→   120→            Vec2 offset = Tmp.v2.rnd(Mathf.random(unitRandDst * tilesize));
+   121→   121→            unit.set(pos.add(offset));
+   122→   122→
+   123→   123→            unit.add();
+   124→   124→        }
+   125→   125→    }
+   126→   126→
+   127→   127→    private void runSafely(Runnable runnable){
+   128→   128→        try{
+   129→   129→            runnable.run();
+   130→   130→        }catch(Throwable t){
+   131→   131→            Log.err(t);
+   132→   132→            ui.showException(t);
+   133→   133→        }
+   134→   134→    }
+   135→   135→
+   136→   136→    private void rebuild(){
+   137→   137→        float rightWidth = Math.min(Core.scene.getWidth() * (Core.scene.getWidth() > 700 ? 0.6f : 0.9f) / Scl.scl(), 700);
+   138→   138→
+   139→   139→        Table rightTable = new Table();
+   140→   140→        rightTable.top();
+   141→   141→        rightTable.defaults().growX();
+   142→   142→
+   143→   143→        rightTable.add(infoTable).row();
+   144→   144→        rightTable.add().height(8f).row();
+   145→   145→        rightTable.table(Tex.pane, settings -> {
+   146→   146→            settings.left().defaults().fillX().padTop(8f);
+   147→   147→            settings.add(posTable).padTop(0f).row();
+   148→   148→            settings.add(countTable).row();
+   149→   149→            settings.table(randDstTable -> {
+   150→   150→                randDstTable.left();
+   151→   151→                randDstTable.add(i("生成范围："));
+   152→   152→                randDstTable.field(Strings.autoFixed(unitRandDst, 3), text -> unitRandDst = Float.parseFloat(text)).valid(Strings::canParsePositiveFloat).tooltip(i("在目标点附近的这个范围内随机生成")).maxTextLength(6).padLeft(4f);
+   153→   153→                randDstTable.add(i("格"));
+   154→   154→            }).row();
+   155→   155→            settings.add(itemTable).row();
+   156→   156→            settings.add(propertiesTable).row();
+   157→   157→            settings.add(teamTable).row();
+   158→   158→        }).row();
+   159→   159→        rightTable.add().height(8f).row();
+   160→   160→        rightTable.add(effectTable).row();
+   161→   161→        rightTable.add().height(8f).row();
+   162→   162→        rightTable.add(payloadTable).row();
+   163→   163→
+   164→   164→
+   165→   165→        Table main = cont;
+   166→   166→        main.clearChildren();
+   167→   167→        if(Core.graphics.isPortrait()){
+   168→   168→            main.add(selection).growX().row();
+   169→   169→            main.add(rightTable).padTop(8f).growX().row();
+   170→   170→        }else{
+   171→   171→            main.add(selection).width(rightWidth * 0.6f).growY();
+   172→   172→            main.add(rightTable).padLeft(8f).width(rightWidth).growY().row();
+   173→   173→        }
+   174→   174→
+   175→   175→        Core.app.post(this::rebuildUnitSelection);
+   176→   176→    }
+   177→   177→
+   178→   178→    private void rebuildTables(){
+   179→   179→        rebuildInfoTable(spawnUnit, infoTable);
+   180→   180→        rebuildPropertiesTable(spawnUnit, propertiesTable);
+   181→   181→        rebuildItemTable(spawnUnit, itemTable);
+   182→   182→        rebuildTeamTable(spawnUnit, teamTable);
+   183→   183→        rebuildEffectsTable(spawnUnit, effectTable);
+   184→   184→        runSafely(() -> rebuildPayloadTable(spawnUnit, payloadTable));
+   185→   185→    }
+   186→   186→
+   187→   187→    private void setSpawnUnitType(UnitType unitType){
+   188→   188→        spawnUnit.type = unitType;
+   189→   189→        spawnUnit = cloneUnit(spawnUnit);
+   190→   190→        spawnUnit.health = unitType.health;
+   191→   191→        spawnUnit.elevation = Mathf.num(unitType.flying);
+   192→   192→
+   193→   193→        if(spawnUnit instanceof PayloadUnit payloadUnit){
+   194→   194→            payloadUnit.payloads = unitPayloads;
+   195→   195→        }
+   196→   196→
+   197→   197→        rebuildTables();
+   198→   198→    }
+   199→   199→
+   200→   200→    private void rebuildUnitSelection(){
+   201→   201→        selection.top();
+   202→   202→        selection.clearChildren();
+   203→   203→
+   204→   204→        Table unitSelectTable = new Table(Tex.whiteui);
+   205→   205→        unitSelectTable.top().setColor(Pal.darkerGray);
+   206→   206→
+   207→   207→        selection.table(Tex.whiteui, stackSelectTable -> {
+   208→   208→            stackSelectTable.left();
+   209→   209→
+   210→   210→            final int[] i = {0};
+   211→   211→            float width = selection.getWidth();
+   212→   212→            int rows = Math.max(1, (int)(width / (184f + 8f) / Scl.scl()));
+   213→   213→            UnitStack.getUnitStacks().each(stack -> {
+   214→   214→                stackSelectTable.button(b -> {
+   215→   215→                    TextureRegion region = stack.icon();
+   216→   216→                    Drawable icon = region == null ? Tex.nomap : new TextureRegionDrawable(region);
+   217→   217→
+   218→   218→                    b.image(icon).scaling(Scaling.fit).size(48f).pad(8f);
+   219→   219→
+   220→   220→                    b.add(stack.name()).width(128f);
+   221→   221→                }, Styles.clearTogglei, () -> {
+   222→   222→                    selected = stack;
+   223→   223→                    rebuildSelectTable(selected, unitSelectTable);
+   224→   224→                }).height(64f).pad(8f).checked(b -> selected == stack);
+   225→   225→
+   226→   226→                if(++i[0] % rows == 0){
+   227→   227→                    stackSelectTable.row();
+   228→   228→                }
+   229→   229→            });
+   230→   230→        }).color(Pal.gray).fillX().row();
+   231→   231→
+   232→   232→        selection.add(unitSelectTable).padLeft(8).padRight(8).grow().row();
+   233→   233→        Core.app.post(() -> rebuildSelectTable(selected, unitSelectTable));
+   234→   234→    }
+   235→   235→
+   236→   236→    private void rebuildSelectTable(UnitStack stack, Table table){
+   237→   237→        final int[] i = {0};
+   238→   238→        float width = selection.getWidth();
+   239→   239→        int rows = Math.max(1, (int)((width - 4f * 2) / (64f + 4f) / Scl.scl()) - 1);
+   240→   240→
+   241→   241→        table.clearChildren();
+   242→   242→
+   243→   243→        stack.units.each(unit -> {
+   244→   244→            if(unit.internal) return;
+   245→   245→            table.button(new TextureRegionDrawable(unit.uiIcon), Styles.clearTogglei, 32f, () -> runSafely(() -> setSpawnUnitType(unit))).margin(3).size(64f).pad(4f).tooltip(unit.localizedName).checked(b -> spawnUnit.type == unit);
+   246→   246→
+   247→   247→            if(++i[0] % rows == 0){
+   248→   248→                table.row();
+   249→   249→            }
+   250→   250→        });
+   251→   251→    }
+   252→   252→
+   253→   253→    private void setupPosTable(){
+   254→   254→        posTable.add(i("生成位置:"));
+   255→   255→
+   256→   256→        posTable.label(() -> {
+   257→   257→            int tileX = World.toTile(spawnUnit.x);
+   258→   258→            int tileY = World.toTile(spawnUnit.y);
+   259→   259→            return "" + Tmp.v1.set(tileX, tileY);
+   260→   260→        }).left().expandX().padLeft(4);
+   261→   261→
+   262→   262→        posTable.defaults().size(48);
+   263→   263→        posTable.button(Icon.pickSmall, Styles.clearNonei, () -> {
+   264→   264→            lookingLocation = true;
+   265→   265→            hide();
+   266→   266→
+   267→   267→            UIExt.hitter((cx, cy) -> {
+   268→   268→                Vec2 v = Core.camera.unproject(cx, cy);
+   269→   269→                spawnUnit.set(v);
+   270→   270→
+   271→   271→                // 给个时间反应一下
+   272→   272→                Timer.schedule(() -> {
+   273→   273→                    show();
+   274→   274→                    lookingLocation = false;
+   275→   275→                }, 0.5f);
+   276→   276→                return true;
+   277→   277→            });
+   278→   278→
+   279→   279→            UIExt.announce(i("[green]点击屏幕采集坐标"), 2f);
+   280→   280→        });
+   281→   281→
+   282→   282→        posTable.button(Icon.eyeSmall, Styles.clearNonei, () -> {
+   283→   283→            lookingLocation = true;
+   284→   284→            hide();
+   285→   285→
+   286→   286→            Core.camera.position.set(spawnUnit);
+   287→   287→            if(control.input instanceof DesktopInput input){
+   288→   288→                input.panning = true;
+   289→   289→            }
+   290→   290→
+   291→   291→            UIExt.hitter((cx, cy) -> {
+   292→   292→                show();
+   293→   293→
+   294→   294→                lookingLocation = false;
+   295→   295→                return true;
+   296→   296→            });
+   297→   297→
+   298→   298→            UIExt.announce(i("[green]点击屏幕返回"), 2f);
+   299→   299→        }).padLeft(4);
+   300→   300→
+   301→   301→        posTable.button(new TextureRegionDrawable(UnitTypes.gamma.uiIcon), Styles.clearNonei, 24, () -> spawnUnit.set(player)).padLeft(4);
+   302→   302→    }
+   303→   303→
+   304→   304→    private void setupCountTable(){
+   305→   305→        countTable.add(i("生成数量:"));
+   306→   306→        countTable.field("", text -> unitCount = Math.min(maxCount, Strings.parseInt(text)))
+   307→   307→        .update(it -> it.setText("" + unitCount)).left().expandX().width(80).valid(Strings::canParseInt);
+   308→   308→
+   309→   309→        countTable.button(b -> b.add("MAX"), Styles.clearNonei, () -> unitCount = maxCount).size(48f).padLeft(4);
+   310→   310→        countTable.slider(1, maxCount, 1, 1, n -> unitCount = (int)n)
+   311→   311→        .update(it -> it.setValue(unitCount)).width(128).padLeft(4).get();
+   312→   312→    }
+   313→   313→
+   314→   314→    private void rebuildInfoTable(Unit unit, Table infoTable){
+   315→   315→        infoTable.clearChildren();
+   316→   316→
+   317→   317→        infoTable.table(Tex.pane, imageTable -> imageTable.image(unit.type.uiIcon).size(112).scaling(Scaling.fit)).top();
+   318→   318→
+   319→   319→        infoTable.table(null, rightTable -> {
+   320→   320→            rightTable.table(Tex.pane, labelTable -> {
+   321→   321→                String name = unit.type.name;
+   322→   322→                String localizedName = unit.type.localizedName;
+   323→   323→                boolean hasLocalized = !name.equals(localizedName);
+   324→   324→                String text = localizedName +
+   325→   325→                (hasLocalized ? "(" + name + ")" : "") +
+   326→   326→                "[" + unit.type.id + "]";
+   327→   327→
+   328→   328→                Label label = labelTable.add(text).labelAlign(Align.left).left().expandX().get();
+   329→   329→
+   330→   330→                labelTable.table(null, buttons -> {
+   331→   331→                    buttons.button(Icon.copySmall, Styles.clearNonei, 16, () -> {
+   332→   332→                        Core.app.setClipboardText("" + label.getText());
+   333→   333→
+   334→   334→                        ui.announce(VarsX.bundle.copiedSuccessfully(String.valueOf(label.getText())), 3);
+   335→   335→                    }).size(28);
+   336→   336→
+   337→   337→                    buttons.button("i", () -> ui.content.show(unit.type)).size(28).padLeft(4);
+   338→   338→                }).right();
+   339→   339→            }).growX().row();
+   340→   340→
+   341→   341→            rightTable.pane(Styles.noBarPane, describeTable -> {
+   342→   342→                describeTable.background(Tex.pane);
+   343→   343→
+   344→   344→                describeTable.label(() -> unit.type.description).labelAlign(Align.left).grow().wrap();
+   345→   345→            }).grow().maxHeight(80).padTop(4).scrollX(false);
+   346→   346→        }).grow().padLeft(4);
+   347→   347→    }
+   348→   348→
+   349→   349→    private void rebuildPropertiesTable(Unit unit, Table propertiesTable){
+   350→   350→        propertiesTable.clearChildren();
+   351→   351→        propertiesTable.defaults().expandX().left();
+   352→   352→
+   353→   353→        propertiesTable.table(t -> t.check(i("飞行模式"), unit.elevation > 0, a -> unit.elevation = a ? 1 : 0).padBottom(5f).padRight(10f).tooltip(i("[orange]生成的单位会飞起来"), true)
+   354→   354→        .checked(b -> unit.elevation > 0));
+   355→   355→
+   356→   356→        propertiesTable.row();
+   357→   357→
+   358→   358→        propertiesTable.table(healthTable -> {
+   359→   359→            healthTable.add(i("[red]血量："));
+   360→   360→            healthTable.field(Strings.autoFixed(unit.health, 1), text -> unit.health = Float.parseFloat(text)).valid(Strings::canParsePositiveFloat).padLeft(4f);
+   361→   361→        });
+   362→   362→
+   363→   363→        propertiesTable.table(shieldTable -> {
+   364→   364→            shieldTable.add(i("[yellow]护盾："));
+   365→   365→            shieldTable.field(Strings.autoFixed(unit.shield, 1), text -> unit.shield = Float.parseFloat(text)).valid(Strings::canParsePositiveFloat).padLeft(4f);
+   366→   366→        });
+   367→   367→
+   368→   368→        propertiesTable.row();
+   369→   369→
+   370→   370→        propertiesTable.table(rotTable -> {
+   371→   371→            rotTable.add(i("朝向"));
+   372→   372→            rotTable.field(Strings.autoFixed(spawnUnit.rotation, 1), text -> spawnUnit.rotation = Float.parseFloat(text)).valid(Strings::canParseFloat).padLeft(4f);
+   373→   373→            rotTable.add("°");
+   374→   374→        });
+   375→   375→    }
+   376→   376→
+   377→   377→    private void rebuildItemTable(Unit unit, Table itemTable){
+   378→   378→        itemTable.clearChildren();
+   379→   379→
+   380→   380→        int itemCapacity = unit.itemCapacity();
+   381→   381→        if(itemCapacity == 0) return;
+   382→   382→
+   383→   383→        itemTable.add(i("携带物品:"));
+   384→   384→        itemTable.button(b -> b.image(() -> unit.hasItem() ? unit.item().uiIcon : Icon.noneSmall.getRegion()).size(48f).scaling(Scaling.fit).padLeft(8f), Styles.clearNonei, () -> {
+   385→   385→            ContentSelectDialog.once(content.items(), unit.item(), item -> {
+   386→   386→                unit.stack.item = item;
+   387→   387→                if(unit.stack.amount == 0) unit.stack.amount = 1;
+   388→   388→            });
+   389→   389→        }).size(48f).padLeft(8f);
+   390→   390→
+   391→   391→        itemTable.field("" + unit.stack.amount, text -> unit.stack.amount = Mathf.clamp(Strings.parseInt(text), 0, itemCapacity))
+   392→   392→        .update((it) -> it.setText("" + unit.stack.amount)).valid(Strings::canParsePositiveInt).padLeft(8f).expandX().left().width(80);
+   393→   393→        itemTable.button(b -> b.add("MAX"), Styles.clearNonei, () -> unit.stack.amount = unit.itemCapacity()).size(48f).padLeft(4);
+   394→   394→        itemTable.button(Icon.none, Styles.clearNonei, unit::clearItem).size(48f).padLeft(4);
+   395→   395→
+   396→   396→        itemTable.slider(0, itemCapacity, 1, unit.stack.amount, n -> unit.stack.amount = (int)n)
+   397→   397→        .update((s) -> s.setValue(unit.stack.amount)).width(128f).padLeft(4);
+   398→   398→    }
+   399→   399→
+   400→   400→    private void rebuildTeamTable(Unit unit, Table teamTable){
+   401→   401→        teamTable.clearChildren();
+   402→   402→
+   403→   403→        teamTable.add(i("生成队伍:"));
+   404→   404→        teamTable.label(() -> {
+   405→   405→            Team team = unit.team;
+   406→   406→            return "[#" + team.color + "]" + team.localized();
+   407→   407→        }).minWidth(88f).padLeft(8f);
+   408→   408→
+   409→   409→        Image image = teamTable.image().color(unit.team.color).size(48).left().expandX().get();
+   410→   410→        Cons<Team> changeTeam = team -> {
+   411→   411→            unit.team = team;
+   412→   412→            image.addAction(Actions.color(team.color, 0.25f));
+   413→   413→        };
+   414→   414→
+   415→   415→        for(Team team : Team.baseTeams){
+   416→   416→            teamTable.button(b -> b.image().grow().color(team.color), Styles.clearNonei, () -> changeTeam.get(team)).size(36).pad(8);
+   417→   417→        }
+   418→   418→
+   419→   419→        teamTable.add(i("队伍ID:")).padLeft(4);
+   420→   420→        teamTable.field("" + unit.team.id, text -> {
+   421→   421→            int id = Mathf.clamp(Strings.parseInt(text), 0, Team.all.length - 1);
+   422→   422→            changeTeam.get(Team.all[id]);
+   423→   423→        }).update(it -> it.setText("" + unit.team.id)).width(72).valid(Strings::canParseInt).get();
+   424→   424→    }
+   425→   425→
+   426→   426→    private void rebuildEffectsTable(Unit unit, Table effectTable){
+   427→   427→        effectTable.clearChildren();
+   428→   428→
+   429→   429→        Seq<StatusEntry> unitStatus = unit.statuses();
+   430→   430→        Table settingTable = new Table(Tex.whiteui), effectInfo = new Table(Styles.grayPanel);
+   431→   431→        settingTable.setColor(Pal.gray);
+   432→   432→
+   433→   433→        Runnable rebuildInfo = () -> {
+   434→   434→            float[] status = {1f, 1f, 1f, 1f, 1f, 1f, -1f};
+   435→   435→
+   436→   436→            for(StatusEntry entry : unitStatus){
+   437→   437→                if(entry.effect.dynamic){
+   438→   438→                    status[0] *= entry.damageMultiplier;
+   439→   439→                    status[1] *= entry.healthMultiplier;
+   440→   440→                    status[2] *= entry.speedMultiplier;
+   441→   441→                    status[3] *= entry.reloadMultiplier;
+   442→   442→                    status[4] *= entry.buildSpeedMultiplier;
+   443→   443→                    status[5] *= entry.dragMultiplier;
+   444→   444→                    status[6] = entry.armorOverride;
+   445→   445→                }else{
+   446→   446→                    status[0] *= entry.effect.damageMultiplier;
+   447→   447→                    status[1] *= entry.effect.healthMultiplier;
+   448→   448→                    status[2] *= entry.effect.speedMultiplier;
+   449→   449→                    status[3] *= entry.effect.reloadMultiplier;
+   450→   450→                    status[4] *= entry.effect.buildSpeedMultiplier;
+   451→   451→                    status[5] *= entry.effect.dragMultiplier;
+   452→   452→                }
+   453→   453→            }
+   454→   454→
+   455→   455→            effectInfo.clearChildren();
+   456→   456→            effectInfo.defaults().pad(4f);
+   457→   457→
+   458→   458→            effectInfo.add(i("[red]伤害"));
+   459→   459→            effectInfo.add(FormatDefault.format(status[0])).expandX().right();
+   460→   460→
+   461→   461→            effectInfo.add(i("[acid]血量")).padLeft(12f);
+   462→   462→            effectInfo.add(FormatDefault.format(status[1])).expandX().right();
+   463→   463→            effectInfo.row();
+   464→   464→
+   465→   465→            effectInfo.add(i("[cyan]移速"));
+   466→   466→            effectInfo.add(FormatDefault.format(status[2])).expandX().right();
+   467→   467→
+   468→   468→            effectInfo.add(i("[violet]攻速")).padLeft(12f);
+   469→   469→            effectInfo.add(FormatDefault.format(status[3])).expandX().right();
+   470→   470→            effectInfo.row();
+   471→   471→
+   472→   472→            effectInfo.add(i("[accent]建速"));
+   473→   473→            effectInfo.add(FormatDefault.format(status[4])).expandX().right();
+   474→   474→
+   475→   475→            effectInfo.add(i("[purple]阻力")).padLeft(12f);
+   476→   476→            effectInfo.add(FormatDefault.format(status[5])).expandX().right();
+   477→   477→            effectInfo.row();
+   478→   478→
+   479→   479→            if(status[6] >= 0){
+   480→   480→                effectInfo.add(i("[teal]装甲"));
+   481→   481→                effectInfo.add(FormatDefault.format(status[6])).expandX().right();
+   482→   482→            }
+   483→   483→        };
+   484→   484→
+   485→   485→        effectTable.table(Tex.whiteui, leftTable -> {
+   486→   486→            leftTable.top();
+   487→   487→            leftTable.setColor(Pal.gray);
+   488→   488→            leftTable.defaults().fillY();
+   489→   489→
+   490→   490→            leftTable.table(topTable -> {
+   491→   491→                topTable.top();
+   492→   492→
+   493→   493→                topTable.table(statusTable -> {
+   494→   494→                    statusTable.image(StatusEffects.burning.uiIcon).size(64).scaling(Scaling.fit).expandX().left();
+   495→   495→
+   496→   496→                    statusTable.button(Icon.refresh, Styles.cleari, 48f, () -> {
+   497→   497→                        unitStatus.clear();
+   498→   498→                        rebuildInfo.run();
+   499→   499→                        rebuildEffectSettingTable(unitStatus, settingTable, rebuildInfo);
+   500→   500→                    }).size(64f).pad(8f);
+   501→   501→                }).growX();
+   502→   502→
+   503→   503→                topTable.row();
+   504→   504→
+   505→   505→                topTable.add(effectInfo).fill().pad(8f);
+   506→   506→            });
+   507→   507→
+   508→   508→            leftTable.row();
+   509→   509→
+   510→   510→            leftTable.table(selection -> {
+   511→   511→                int i = 0;
+   512→   512→                for(StatusEffect effect : content.statusEffects()){
+   513→   513→                    Cell<ImageButton> cell = selection.button(new TextureRegionDrawable(effect.uiIcon), Styles.cleari, 32f, () -> {
+   514→   514→                        float time = unitStatus.isEmpty() ? 600f * 60 : unitStatus.peek().time;
+   515→   515→                        unitStatus.add(new StatusEntry().set(effect, time));
+   516→   516→
+   517→   517→                        rebuildInfo.run();
+   518→   518→                        rebuildEffectSettingTable(unitStatus, settingTable, rebuildInfo);
+   519→   519→                    }).size(48f).pad(4f).tooltip(effect.localizedName);
+   520→   520→
+   521→   521→                    if(effect.dynamic){
+   522→   522→                        cell.disabled(b -> unit.statuses().contains(e -> e.effect == effect));
+   523→   523→                    }
+   524→   524→
+   525→   525→                    if(++i % 4 == 0){
+   526→   526→                        selection.row();
+   527→   527→                    }
+   528→   528→                }
+   529→   529→            }).pad(8f).fill().right();
+   530→   530→        }).growY();
+   531→   531→
+   532→   532→        effectTable.add(settingTable).grow();
+   533→   533→
+   534→   534→        rebuildInfo.run();
+   535→   535→        rebuildEffectSettingTable(unitStatus, settingTable, rebuildInfo);
+   536→   536→    }
+   537→   537→
+   538→   538→    private void rebuildEffectSettingTable(Seq<StatusEntry> unitStatus, Table table, Runnable onChanged){
+   539→   539→        table.clearChildren();
+   540→   540→        table.top().background(Tex.whiteui).setColor(Pal.darkerGray);
+   541→   541→        table.defaults().growX();
+   542→   542→
+   543→   543→        unitStatus.each(entry -> {
+   544→   544→            StatusEffect effect = entry.effect;
+   545→   545→
+   546→   546→            table.table(Tex.whiteui, t -> {
+   547→   547→                t.setColor(Pal.lightishGray);
+   548→   548→
+   549→   549→                t.image(effect.uiIcon).pad(4f).size(40).scaling(Scaling.fit);
+   550→   550→                t.add(effect.localizedName).ellipsis(true).width(64f).padLeft(6);
+   551→   551→
+   552→   552→                if(entry.effect.permanent){
+   553→   553→                    t.add(i("<永久状态>")).expandX();
+   554→   554→                }else if(entry.effect.reactive){
+   555→   555→                    t.add(i("<瞬间状态>")).expandX();
+   556→   556→                }else{
+   557→   557→                    t.table(bottom -> {
+   558→   558→                        bottom.field("", text -> entry.time = Strings.parseFloat(text) * 60f)
+   559→   559→                        .valid(text -> Strings.canParsePositiveFloat(text.replace("∞", "Infinity")))
+   560→   560→                        .update(it -> {
+   561→   561→                            if(!it.hasKeyboard()){
+   562→   562→                                it.setText(Float.isInfinite(entry.time) ? "∞" : "" + entry.time / 60f);
+   563→   563→                            }
+   564→   564→                        })
+   565→   565→                        .width(100f);
+   566→   566→
+   567→   567→                        bottom.add(i("秒"));
+   568→   568→                        bottom.button(b -> b.add("∞"), Styles.clearNonei, () -> entry.time = Float.POSITIVE_INFINITY)
+   569→   569→                        .size(32f).padLeft(8).expandX().right();
+   570→   570→                    }).padTop(8f).expandX().left();
+   571→   571→                }
+   572→   572→
+   573→   573→                t.button(Icon.copySmall, Styles.clearNonei, 32, () -> {
+   574→   574→                    unitStatus.add(cloneStatus(entry));
+   575→   575→
+   576→   576→                    onChanged.run();
+   577→   577→                    rebuildEffectSettingTable(unitStatus, table, onChanged);
+   578→   578→                }).size(32).disabled(effect.dynamic);
+   579→   579→
+   580→   580→                t.button(Icon.cancelSmall, Styles.clearNonei, 32, () -> {
+   581→   581→                    unitStatus.remove(entry, true);
+   582→   582→
+   583→   583→                    onChanged.run();
+   584→   584→                    rebuildEffectSettingTable(unitStatus, table, onChanged);
+   585→   585→                }).size(32);
+   586→   586→            }).padLeft(8f).padRight(8f).padTop(12f);
+   587→   587→
+   588→   588→            table.row();
+   589→   589→
+   590→   590→            if(effect.dynamic) table.add(new Card(Pal.darkestGray, Card.grayOuterDark, t -> {
+   591→   591→                t.defaults().pad(4f).padLeft(8f).left();
+   592→   592→
+   593→   593→                t.add(i("[red]伤害")).style(Styles.outlineLabel);
+   594→   594→                t.field("" + entry.damageMultiplier, text -> entry.damageMultiplier = Strings.parseFloat(text)).valid(Strings::canParsePositiveFloat).width(88f);
+   595→   595→
+   596→   596→                t.add().expandX();
+   597→   597→
+   598→   598→                t.add(i("[acid]血量")).style(Styles.outlineLabel);
+   599→   599→                t.field("" + entry.healthMultiplier, text -> entry.healthMultiplier = Strings.parseFloat(text)).valid(Strings::canParsePositiveFloat).width(88f);
+   600→   600→                t.add().expandX().row();
+   601→   601→
+   602→   602→                t.add(i("[cyan]移速")).style(Styles.outlineLabel);
+   603→   603→                t.field("" + entry.speedMultiplier, text -> entry.speedMultiplier = Strings.parseFloat(text)).valid(Strings::canParsePositiveFloat).width(88f);
+   604→   604→
+   605→   605→                t.add().expandX();
+   606→   606→
+   607→   607→                t.add(i("[violet]攻速")).style(Styles.outlineLabel);
+   608→   608→                t.field("" + entry.reloadMultiplier, text -> entry.reloadMultiplier = Strings.parseFloat(text)).valid(Strings::canParsePositiveFloat).width(88f);
+   609→   609→                t.add().expandX().row();
+   610→   610→
+   611→   611→                t.add(i("[accent]建速")).style(Styles.outlineLabel);
+   612→   612→                t.field("" + entry.buildSpeedMultiplier, text -> entry.buildSpeedMultiplier = Strings.parseFloat(text)).valid(Strings::canParsePositiveFloat).width(88f);
+   613→   613→
+   614→   614→                t.add().expandX();
+   615→   615→
+   616→   616→                t.add(i("[purple]阻力")).style(Styles.outlineLabel);
+   617→   617→                t.field("" + entry.dragMultiplier, text -> entry.dragMultiplier = Strings.parseFloat(text)).valid(Strings::canParsePositiveFloat).width(88f);
+   618→   618→                t.add().expandX().row();
+   619→   619→
+   620→   620→                t.add(i("[teal]装甲")).style(Styles.outlineLabel);
+   621→   621→                t.field("" + entry.armorOverride, text -> entry.armorOverride = Strings.parseFloat(text)).valid(Strings::canParseFloat).width(88f);
+   622→   622→
+   623→   623→                for(Element child : t.getChildren()){
+   624→   624→                    if(child instanceof TextField field){
+   625→   625→                        field.changed(onChanged);
+   626→   626→                    }
+   627→   627→                }
+   628→   628→            })).padLeft(8f).padRight(8f).fillX();
+   629→   629→
+   630→   630→            table.row();
+   631→   631→        });
+   632→   632→    }
+   633→   633→
+   634→   634→    private void rebuildPayloadTable(Unit unit, Table payloadTable){
+   635→   635→        payloadTable.clearChildren();
+   636→   636→
+   637→   637→        if(!(unit instanceof PayloadUnit payloadUnit)) return;
+   638→   638→        Seq<Payload> payloads = payloadUnit.payloads;
+   639→   639→
+   640→   640→        Table settingTable = new Table(Tex.whiteui);
+   641→   641→        settingTable.setColor(Pal.gray);
+   642→   642→
+   643→   643→        payloadTable.table(Tex.whiteui, table -> {
+   644→   644→            table.top();
+   645→   645→            table.setColor(Pal.gray);
+   646→   646→
+   647→   647→            table.image(Blocks.payloadLoader.uiIcon).size(64).scaling(Scaling.fit).expandX().left();
+   648→   648→
+   649→   649→            table.button(Icon.refresh, Styles.cleari, 48f, () -> runSafely(() -> {
+   650→   650→                payloads.clear();
+   651→   651→                rebuildPayloadSettingTable(payloads, settingTable);
+   652→   652→            })).size(64f).pad(8f);
+   653→   653→
+   654→   654→            table.row();
+   655→   655→
+   656→   656→            table.table(Styles.grayPanel, buttons -> {
+   657→   657→                buttons.defaults().height(48f).pad(4f).growX();
+   658→   658→
+   659→   659→                buttons.button(i("装载建筑"), new TextureRegionDrawable(Blocks.siliconSmelter.uiIcon), Styles.flatt, 32,
+   660→   660→                () -> ContentSelectDialog.once(content.blocks().select(block -> !block.isFloor() && block.buildVisibility != BuildVisibility.hidden),
+   661→   661→                null,
+   662→   662→                block -> runSafely(() -> {
+   663→   663→                    BuildPayload payload = new BuildPayload(block, payloadUnit.team);
+   664→   664→                    payloads.add(payload);
+   665→   665→                    rebuildPayloadSettingTable(payloads, settingTable);
+   666→   666→                }))).row();
+   667→   667→
+   668→   668→                buttons.button(i("装载单位"), new TextureRegionDrawable(UnitTypes.alpha.uiIcon), Styles.flatt, 32f,
+   669→   669→                () -> ContentSelectDialog.once(content.units().select(u -> !u.internal), null, unitType -> runSafely(() -> {
+   670→   670→                    UnitPayload payload = new UnitPayload(unitType.create(payloadUnit.team));
+   671→   671→                    payloads.add(payload);
+   672→   672→                    rebuildPayloadSettingTable(payloads, settingTable);
+   673→   673→                }))).row();
+   674→   674→
+   675→   675→                buttons.button(i("装载自己"), Icon.add, Styles.flatt, () -> runSafely(() -> {
+   676→   676→                    payloads.add(new UnitPayload(cloneUnit(payloadUnit)));
+   677→   677→                    rebuildPayloadSettingTable(payloads, settingTable);
+   678→   678→                })).row();
+   679→   679→            }).pad(8f).colspan(2).fill();
+   680→   680→        }).fillY();
+   681→   681→
+   682→   682→        payloadTable.pane(Styles.noBarPane, settingTable).grow();
+   683→   683→
+   684→   684→        runSafely(() -> rebuildPayloadSettingTable(payloads, settingTable));
+   685→   685→    }
+   686→   686→
+   687→   687→    private void rebuildPayloadSettingTable(Seq<Payload> payloads, Table table){
+   688→   688→        table.clearChildren();
+   689→   689→        table.top().background(Tex.whiteui).setColor(Pal.darkerGray);
+   690→   690→        table.defaults().pad(8).growX().uniformX();
+   691→   691→
+   692→   692→        int i = 0;
+   693→   693→        for(Payload payload : payloads){
+   694→   694→            table.table(Tex.whiteui, t -> {
+   695→   695→                t.setColor(Pal.lightishGray);
+   696→   696→
+   697→   697→                t.image(payload.content().uiIcon).pad(4f).size(48f).scaling(Scaling.fit);
+   698→   698→                t.add(payload.content().localizedName).ellipsis(true).width(64f).padLeft(6).expandX().left();
+   699→   699→
+   700→   700→                t.defaults().size(32).pad(4f);
+   701→   701→
+   702→   702→                if(payload instanceof UnitPayload unitPayload){
+   703→   703→                    t.button(Icon.editSmall, Styles.clearNonei, 24f, () -> runSafely(() -> simpleFactory(unitPayload.unit)));
+   704→   704→                }
+   705→   705→
+   706→   706→                t.button(Icon.copySmall, Styles.clearNonei, 24f, () -> runSafely(() -> {
+   707→   707→                    Payload copied = clonePayload(payload);
+   708→   708→                    payloads.add(copied);
+   709→   709→
+   710→   710→                    rebuildPayloadSettingTable(payloads, table);
+   711→   711→                }));
+   712→   712→
+   713→   713→                t.button(Icon.cancelSmall, Styles.clearNonei, 24f, () -> runSafely(() -> {
+   714→   714→                    payloads.remove(payload, true);
+   715→   715→
+   716→   716→                    rebuildPayloadSettingTable(payloads, table);
+   717→   717→                }));
+   718→   718→            });
+   719→   719→
+   720→   720→            if(++i % 2 == 0){
+   721→   721→                table.row();
+   722→   722→            }
+   723→   723→        }
+   724→   724→
+   725→   725→        if(i == 1){
+   726→   726→            // 占位
+   727→   727→            table.add();
+   728→   728→        }
+   729→   729→    }
+   730→   730→
+   731→   731→    private void simpleFactory(Unit unit){
+   732→   732→        BaseDialog dialog = new BaseDialog(i("单位工厂"));
+   733→   733→
+   734→   734→        Table main = new Table();
+   735→   735→
+   736→   736→        float width = Math.min(Core.scene.getWidth() * (Core.scene.getWidth() > 700 ? 0.6f : 0.9f) / Scl.scl(), 700);
+   737→   737→        dialog.cont.pane(Styles.noBarPane, main).width(width).growY();
+   738→   738→
+   739→   739→        main.top();
+   740→   740→        main.defaults().growX();
+   741→   741→
+   742→   742→        main.table(infoTable -> rebuildInfoTable(unit, infoTable)).row();
+   743→   743→
+   744→   744→        main.defaults().padTop(12f);
+   745→   745→
+   746→   746→        main.table(itemTable -> rebuildItemTable(unit, itemTable)).row();
+   747→   747→        main.table(propertiesTable -> rebuildPropertiesTable(unit, propertiesTable)).row();
+   748→   748→
+   749→   749→        main.table(teamTable -> rebuildTeamTable(unit, teamTable)).row();
+   750→   750→
+   751→   751→        main.table(bottomTable -> {
+   752→   752→            bottomTable.left();
+   753→   753→            bottomTable.defaults().grow().uniformY();
+   754→   754→
+   755→   755→            bottomTable.table(effectTable -> rebuildEffectsTable(unit, effectTable)).fillX().row();
+   756→   756→
+   757→   757→            bottomTable.defaults().padTop(16f);
+   758→   758→            bottomTable.table(payloadTable -> runSafely(() -> rebuildPayloadTable(unit, payloadTable))).fillX();
+   759→   759→        }).padTop(8f).growY();
+   760→   760→
+   761→   761→        dialog.addCloseButton();
+   762→   762→        dialog.buttons.button(i("重置"), Icon.refresh, () -> runSafely(() -> {
+   763→   763→            resetUnit(unit);
+   764→   764→            rebuildTables();
+   765→   765→        }));
+   766→   766→
+   767→   767→        dialog.show();
+   768→   768→    }
+   769→   769→
+   770→   770→    private static Unit cloneUnit(Unit unit){
+   771→   771→        Unit cloned = unit.type.create(unit.team);
+   772→   772→        cloned.health = unit.health;
+   773→   773→        cloned.shield = unit.shield;
+   774→   774→        cloned.stack.set(unit.stack.item, unit.stack.amount);
+   775→   775→        cloned.elevation = unit.elevation;
+   776→   776→        cloned.rotation = unit.rotation;
+   777→   777→        cloned.set(unit);
+   778→   778→
+   779→   779→        if(unit instanceof Payloadc payloadUnit && cloned instanceof Payloadc clonedPayloadUnit){
+   780→   780→            for(Payload payload : payloadUnit.payloads()){
+   781→   781→                Payload copied = clonePayload(payload);
+   782→   782→                clonedPayloadUnit.addPayload(copied);
+   783→   783→            }
+   784→   784→        }
+   785→   785→
+   786→   786→        Seq<StatusEntry> statusEntries = cloned.statuses();
+   787→   787→        statusEntries.set(unit.statuses());
+   788→   788→        statusEntries.replace(UnitFactoryDialog::cloneStatus);
+   789→   789→        return cloned;
+   790→   790→    }
+   791→   791→
+   792→   792→    private static void resetUnit(Unit unit){
+   793→   793→        unit.setType(unit.type);
+   794→   794→        unit.elevation = Mathf.num(unit.type.flying);
+   795→   795→        unit.statuses().clear();
+   796→   796→        if(unit instanceof Payloadc pay){
+   797→   797→            pay.payloads().clear();
+   798→   798→        }
+   799→   799→    }
+   800→   800→
+   801→   801→    private static StatusEntry cloneStatus(StatusEntry entry){
+   802→   802→        StatusEntry cloned = new StatusEntry().set(entry.effect, entry.time);
+   803→   803→
+   804→   804→        if(entry.effect.dynamic){
+   805→   805→            cloned.damageMultiplier = entry.damageMultiplier;
+   806→   806→            cloned.healthMultiplier = entry.healthMultiplier;
+   807→   807→            cloned.speedMultiplier = entry.speedMultiplier;
+   808→   808→            cloned.reloadMultiplier = entry.reloadMultiplier;
+   809→   809→            cloned.buildSpeedMultiplier = entry.buildSpeedMultiplier;
+   810→   810→            cloned.dragMultiplier = entry.dragMultiplier;
+   811→   811→            cloned.armorOverride = entry.armorOverride;
+   812→   812→        }
+   813→   813→
+   814→   814→        return cloned;
+   815→   815→    }
+   816→   816→
+   817→   817→    private static Payload clonePayload(Payload payload){
+   818→   818→        if(payload instanceof BuildPayload buildPayload){
+   819→   819→            Building build = buildPayload.build;
+   820→   820→            return new BuildPayload(build.block, build.team);
+   821→   821→        }
+   822→   822→        if(payload instanceof UnitPayload unitPayload){
+   823→   823→            Unit unit = cloneUnit(unitPayload.unit);
+   824→   824→            return new UnitPayload(unit);
+   825→   825→        }
+   826→   826→        throw new IllegalArgumentException("Unknown payload type: " + payload);
+   827→   827→    }
+   828→   828→
+   829→   829→    private static class UnitStack{
+   830→   830→        private static Seq<UnitStack> classedUnits;
+   831→   831→        public static UnitStack vanillaStack = new UnitStack(null);
+   832→   832→
+   833→   833→        public @Nullable LoadedMod mod;
+   834→   834→        public Seq<UnitType> units = new Seq<>();
+   835→   835→
+   836→   836→        public UnitStack(@Nullable LoadedMod mod){
+   837→   837→            this.mod = mod;
+   838→   838→        }
+   839→   839→
+   840→   840→        public String name(){
+   841→   841→            return mod == null ? Core.bundle.get("vanilla", i("原版")) : mod.meta.displayName;
+   842→   842→        }
+   843→   843→
+   844→   844→        public TextureRegion icon(){
+   845→   845→            return mod == null ? Blocks.duo.uiIcon :
+   846→   846→            mod.iconTexture != null ? new TextureRegion(mod.iconTexture) : null;
+   847→   847→        }
+   848→   848→
+   849→   849→        private static Seq<UnitStack> getUnitStacks(){
+   850→   850→            if(classedUnits == null){
+   851→   851→                initClassedUnits();
+   852→   852→            }
+   853→   853→            return classedUnits;
+   854→   854→        }
+   855→   855→
+   856→   856→        private static void initClassedUnits(){
+   857→   857→            classedUnits = new Seq<>();
+   858→   858→            classedUnits.add(vanillaStack);
+   859→   859→            content.units().each(unit -> {
+   860→   860→                if(unit.internal) return;
+   861→   861→                if(unit.isVanilla()){
+   862→   862→                    vanillaStack.units.add(unit);
+   863→   863→                }else{
+   864→   864→                    LoadedMod mod = unit.minfo.mod;
+   865→   865→                    UnitStack stack = classedUnits.find(s -> s.mod == mod);
+   866→   866→
+   867→   867→                    if(stack == null){
+   868→   868→                        stack = new UnitStack(mod);
+   869→   869→                        classedUnits.add(stack);
+   870→   870→                    }
+   871→   871→
+   872→   872→                    stack.units.add(unit);
+   873→   873→                }
+   874→   874→            });
+   875→   875→        }
+   876→   876→    }
+   877→   877→}
+   878→   878→

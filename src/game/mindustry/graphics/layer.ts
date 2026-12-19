@@ -153,6 +153,24 @@ export const Layer = {
 
 export type LayerName = keyof typeof Layer;
 
+/**
+ * mindustry.graphics.BuildingCacheLayer (BuildingCacheLayer.java L3-22) —
+ * the replay z of drawCached buildings' SpriteCaches:
+ *   under  = Layer.block - 0.5 = 29.5  (conduits, ducts — Conduit.java L57,
+ *                                       Duct.java L54-55)
+ *   normal = Layer.block        = 30   (junctions, duct-routers — Block.java
+ *                                       L239 default)
+ * Java BlockRenderer.drawBlocks (BlockRenderer.java L674-706) replays each
+ * cache layer via `Draw.draw(BuildingCacheLayer.layers[layer], ...)` in the
+ * single z-sorted batch, so `under` content always sorts below every z=30
+ * block sprite. W21-A1: the port's under pre-pass (blockrenderer.
+ * queueBuildingUnderPass) queues drawCached() at this z.
+ */
+export const BuildingCacheLayer = {
+  under: Layer.block - 0.5,
+  normal: Layer.block,
+} as const;
+
 // ---------------------------------------------------------------------------
 // z-sorted draw queue (Draw.sort replacement — see module header)
 // ---------------------------------------------------------------------------
@@ -180,9 +198,42 @@ export function flushZ(): void {
   zEntries.sort((a, b) => a.z - b.z || a.seq - b.seq);
   // iterate by index: runnables may queue more draws (executed next flush, like Java)
   for (let i = 0; i < zEntries.length; i++) {
-    zEntries[i].fn();
+    try {
+      zEntries[i].fn();
+    } catch (e) {
+      // W15-P2 (W15-F1 Remaining #1): a throwing queued draw must not wedge
+      // the queue — the clear below stays unconditional either way.
+      console.error('flushZ', e);
+    }
   }
   zEntries.length = 0;
+}
+
+/**
+ * Run (and remove) queued runnables with z < upTo, ordered by (z, insertion),
+ * keeping the rest queued for a later flushZ/flushZUpTo — the layer.ts
+ * analogue of blockrenderer's flushStaticZ boundary flush (W10-F8c's
+ * "boundary flushes" TODO; W14-FOG2 G3 uses it at Layer.fogOfWar so the
+ * queued build beams (122)/shields (125)/weather (130) draw UNDER the fog and
+ * the launch sprite (160) stays above it).
+ */
+export function flushZUpTo(upTo: number): void {
+  if (zEntries.length === 0) return;
+  zEntries.sort((a, b) => a.z - b.z || a.seq - b.seq);
+  let run = 0;
+  // iterate by index: runnables may queue more draws (executed next flush, like Java)
+  while (run < zEntries.length && zEntries[run]!.z < upTo) {
+    try {
+      zEntries[run]!.fn();
+    } catch (e) {
+      // W15-P2 (W15-F1 Remaining #1): log + continue so the splice below
+      // still removes the entry (a throw would re-run it every frame).
+      console.error('flushZ', e);
+    }
+    run++;
+  }
+  if (run === 0) return;
+  zEntries.splice(0, run);
 }
 
 /** Drop all queued runnables without running them (world unload). */

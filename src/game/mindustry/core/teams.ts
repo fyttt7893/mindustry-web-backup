@@ -14,7 +14,13 @@
  */
 import { Color } from '@/game/arc/graphics/color';
 import { Rand } from '@/game/arc/util/math';
+import { Time } from '@/game/arc/util/time';
 import { Core } from '@/game/core';
+import { content, ContentType } from './content';
+// Groups is runtime-import-safe here: entities/groups.ts intentionally has NO
+// runtime imports (its Unit/Bullet deps are type-only), so this edge cannot
+// create an import cycle (teams.ts ← state.ts loads first regardless).
+import { Groups } from '@/game/mindustry/entities/groups';
 import type { BuildingRef, PlayerRef, UnitRef } from './events';
 import type { GameState, TeamRule } from './state';
 
@@ -285,8 +291,23 @@ export class TeamData {
   public cores: BuildingRef[] = [];
   /** Last known live core of this team. */
   public lastCore: BuildingRef | null = null;
-  /** Current unit cap. Do not modify externally. */
-  public unitCap = 0;
+  /** Current unit cap. Do not modify externally.
+   *
+   * Java (v159.7) accumulates this field in BlockIndexer.addIndex (L614):
+   * `data.unitCap += tile.block().unitCapModifier;` and subtracts it in
+   * removeIndex (L216). Cores are the only vanilla blocks with a non-zero
+   * unitCapModifier (CoreBlock ctor 10; content: shard 8 / foundation 16 /
+   * nucleus 24 / bastion|citadel|acropolis 15), so the port derives it from
+   * the live core list — identical values, and immune to the port's
+   * world-load team-list rebuild (world.ts clears cores but not this).
+   */
+  public get unitCap(): number {
+    let cap = 0;
+    for (const core of this.cores) {
+      cap += (core.block?.unitCapModifier ?? 0) as number;
+    }
+    return cap;
+  }
   /** Total unit count. */
   public unitCount = 0;
   /** Counts for each type of unit. Do not access directly. */
@@ -355,6 +376,45 @@ export class TeamData {
 
   public countType(type: { id: number }): number {
     return this.typeCounts === null || this.typeCounts.length <= type.id ? 0 : this.typeCounts[type.id];
+  }
+
+  // -- clustered unit counts (v160.8 Teams.java; W20R-R7 handover) ----------
+
+  /** Java: private IntIntMap clusteredCounts (v160.8 Teams.java L282). */
+  private readonly clusteredCounts = new Map<number, number>();
+  /** Java: private float lastClusterUpdateTimer = -100f (v160.8 Teams.java L283). */
+  private lastClusterUpdateTimer = -100;
+  /** Java: private static final float clusterChunkSize = 70f (v160.8 Teams.java L272). */
+  private static readonly ClusterChunkSize = 70;
+
+  /**
+   * Java Teams.TeamData.getClustered (v160.8 Teams.java L477-490): the
+   * approximate number of clustered GROUND units at a position — refreshed
+   * from this team's live units list at most every 10 ticks ("clusters are
+   * for artillery, which can't hit flying units" — flying units never
+   * count). Consumed by UnitSorts.grouped (turret target preference,
+   * v160.8 UnitSorts.java L19/L27-29) via turrets.ts findBestUnit.
+   */
+  public getClustered(x: number, y: number): number {
+    // update based on ticks passed (no increment) — Java L479-488
+    if (Time.time > this.lastClusterUpdateTimer + 10) {
+      this.lastClusterUpdateTimer = Time.time;
+      this.clusteredCounts.clear();
+      for (const u of this.units) {
+        // clusters are for artillery, which can't hit flying units
+        if (!u.isFlying()) {
+          const key = TeamData.clusterKey(u.x ?? 0, u.y ?? 0);
+          this.clusteredCounts.set(key, (this.clusteredCounts.get(key) ?? 0) + 1);
+        }
+      }
+    }
+    return this.clusteredCounts.get(TeamData.clusterKey(x, y)) ?? 0;
+  }
+
+  /** Java Teams.TeamData.clusterKey (v160.8 Teams.java L492-494). */
+  private static clusterKey(x: number, y: number): number {
+    return ((Math.floor(x / TeamData.ClusterChunkSize) & 0xfff) << 12)
+      | (Math.floor(y / TeamData.ClusterChunkSize) & 0xfff);
   }
 
   public active(): boolean {
@@ -500,11 +560,21 @@ export class Teams {
   }
 
   /**
-   * Recomputes unit/building presence per team. The Java version also walks
-   * Groups.unit / Groups.player to rebuild unit caches, boss lists and quad
-   * trees — those entity groups are ported in a later wave and extend this.
+   * Recomputes unit/building presence per team (Java Teams.updateTeamStats,
+   * L181-250): clears the per-team caches, then REBUILDS them from the live
+   * entity group — units list, unitsByType, unitCount/typeCounts (recursive
+   * count(), carried payloads included), the wave-team boss list and the
+   * present list. The Groups.player pass (Java L238-240) lives in
+   * game/waves.ts updateTeamPlayerStats (teams.ts cannot import Vars —
+   * vars.ts imports this module) and is called by logic right after this.
+   *
+   * W20R-F1 (R8 D1): the Groups.unit recount loop below was previously
+   * missing, so unitCount/typeCounts stayed at 0 after the clear phase →
+   * unit factory caps (countType, units.ts canCreate), UnitCountObjective
+   * and the HUD unit bar all read 0.
    */
   public updateTeamStats(): void {
+    const st = state();
     this.present.length = 0;
     this.bosses.length = 0;
 
@@ -529,13 +599,63 @@ export class Teams {
       }
     }
 
-    // (Groups.unit / Groups.player iteration: entities wave)
+    // Java Teams.java L214-236 — the full per-frame recount ("TODO this is
+    // slow and dumb").
+    for (const unit of Groups.unit.all) {
+      if (unit.type == null) continue; // Java L215
+      const data = this.get(unit.team);
+      // Java L217: data.tree().insert(unit) — the per-team unit quadtree;
+      // the port's spatial index is Groups.unit's per-team buckets instead.
+      data.units.push(unit); // Java L218
+      data.presentFlag = true; // Java L219
 
+      // Java L221-223: bosses are listed for the WAVE team only (W20R-F1 D4
+      // — a boss status on a player unit no longer pollutes state.boss()).
+      if (unit.team === st.rules.waveTeam && unit.isBoss()) {
+        this.bosses.push(unit);
+      }
+
+      // Java L225-231: (re)size to content.units().size + lazy per-type list.
+      if (data.unitsByType === null || data.unitsByType.length <= unit.type.id) {
+        data.unitsByType = new Array<UnitRef[] | null>(content.byType(ContentType.unit).length).fill(null);
+      }
+      if (data.unitsByType[unit.type.id] === null) {
+        data.unitsByType[unit.type.id] = [];
+      }
+      data.unitsByType[unit.type.id]!.push(unit); // Java L233
+
+      this.countUnit(unit); // Java L235 → count() L168-179
+    }
+
+    // Java L238-240 (Groups.player pass): waves.ts updateTeamPlayerStats,
+    // invoked by logic.update immediately after this method.
+
+    // update presence of each team (Java L243-249).
     for (const t of Team.all) {
       if (t === undefined) continue;
       const data = this.get(t);
       if (data.presentFlag || data.active()) {
         this.present.push(data);
+      }
+    }
+  }
+
+  /**
+   * Java Teams.java L168-179 — count(unit): +1 for the unit, then
+   * recursively +1 for every unit it carries as payload (Payloadc.payloads
+   * → UnitPayload.unit). Port units cannot carry payloads yet (Payloadc is a
+   * later wave); the duck-typed read keeps this exact once they can.
+   */
+  private countUnit(unit: UnitRef): void {
+    this.get(unit.team).updateCount(unit.type, 1);
+
+    const payloads = (unit as { payloads?: unknown[] | null }).payloads;
+    if (payloads != null) {
+      for (let i = 0; i < payloads.length; i++) {
+        const payload = payloads[i] as { unit?: UnitRef | null } | null;
+        if (payload != null && payload.unit != null) {
+          this.countUnit(payload.unit);
+        }
       }
     }
   }

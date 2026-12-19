@@ -34,8 +34,8 @@
  *  - UnitPayload.draw: unitrenderer's single-unit draw is private (renderer
  *    wave), so the elevation=0 body subset (outline+body+cell) is drawn here
  *    (Java: unit.type.draw(unit) — UnitPayload.java L156-159).
- *  - Puddles.deposit (PayloadDeconstructor L149-152 liquid dump) — puddles are
- *    another wave's system; skipped.
+ *  - Puddles.deposit for the PayloadDeconstructor liquid dump (L149-152) — ported
+ *    (W11-F1); the stale "puddles not ported" skip was removed.
  *  - UnitUnloadEvent / Units.notifyUnitSpawn / NetServer.syncBuilding — no
  *    event/net hooks yet; skipped.
  *  - UnitType.getTotalRequirements()/getBuildTime() (content/units.ts is
@@ -59,31 +59,35 @@ import { Team } from '@/game/mindustry/core/teams';
 import { Vars } from '@/game/mindustry/core/vars';
 import { world } from '../world';
 import { Geometry, emptyTile } from '../tile';
-import type { Tile } from '../tile';
+import type { Tile, FloorBlock } from '../tile';
 import { Building } from '../building';
 import type { Block } from '../block';
-import { ConsumeItems } from '../block';
+import { ConsumeItems, ConsumePower } from '../block';
 import { ItemStack } from '../../type/types';
-import type { Item } from '../../type/types';
-import { Layer } from '@/game/mindustry/graphics/layer';
+import type { Item, Liquid } from '../../type/types';
+import { Layer, drawZ } from '@/game/mindustry/graphics/layer';
+import { queueZDraw } from '@/game/mindustry/graphics/blockrenderer'; // W21-B1: payload z-order (Layer.blockOver queue)
+import { Drawf as GfxDrawf } from '@/game/mindustry/graphics/drawf'; // W17-A10: canonical Drawf.construct (alias: legacy Drawf stub imported below)
 import { Groups } from '../../entities/groups';
 import { Unit } from '../../entities/unit';
 import type { UnitType } from '../../content/units';
 import { UnitTypes } from '../../content/units';
 import { CoreBlockDef } from '../../content/blocks-def';
 import { Fx, Drawf, Pal } from '../../entities/effects';
+import { Puddles } from '../../entities/puddles';
 import { unitClassId } from '../../io/entityio';
 import { LAccess, LAccessE, ContentLike } from '../../logic/logic';
 import {
-  BehaviorBuild,
   angleTo,
   canDraw,
   findRegion,
   moveTowardAngle,
   playSound,
+  runEffect,
   st,
   trnsx,
   trnsy,
+  BehaviorBuild,
 } from './behavior-bridge';
 
 const tilesize = Vars.tilesize;
@@ -153,8 +157,8 @@ function exp5Out(a: number): number {
   return 1 - (Math.pow(2, -5 * a) - min) * scale;
 }
 
-/** mindustry iconSmall (Vars.java: 4f * Scl.scl(1f)) — desktop Scl=1. */
-const ICON_SMALL = 4;
+/** mindustry iconSmall — Vars.java L139: `iconSmall = 8*3f` = 24 (no Scl on desktop). */
+const ICON_SMALL = 24;
 
 // ===========================================================================
 // stat interfaces (populated by content/blocks-def.ts payload carriers)
@@ -313,17 +317,45 @@ function unitRequirements(typeName: string): { reqs: ItemStack[] | null; prev: s
       }
     }
   }
-  // find a factory plan producing this unit (L1358-1366)
+  // find a factory plan producing this unit (L1358-1366). Structural guard:
+  // UnitAssembler blocks also carry `plans`, but with PayloadStack entries
+  // ({unit|block, amount}) — those belong to the assembler branch below.
   for (const b of content.byType(ContentType.block) as Block[]) {
     const factory = b as UnitFactoryLike;
     if (factory.plans === undefined) continue;
     for (const plan of factory.plans) {
-      if (plan.unit === typeName) {
+      if (plan.unit === typeName
+        && plan.requirements.every((s) => (s as unknown as { item?: unknown }).item != null)) {
         return { reqs: plan.requirements, prev: null };
       }
     }
   }
-  // (Java also checks UnitAssembler plans — assemblers not ported)
+  // find an assembler plan producing this unit (UnitType.java L1368-1387,
+  // W20-A6): PayloadStacks are expanded — block payloads contribute their
+  // build requirements × amount, unit payloads contribute that unit's TOTAL
+  // requirements × amount (ItemSeq.add sums duplicates; prevReturn is NOT
+  // set for assemblers — the unit expansion happens inline).
+  for (const b of content.byType(ContentType.block) as Block[]) {
+    const assembler = b as unknown as {
+      plans?: { unit: string; requirements: { unit?: string; block?: string; amount: number }[] }[];
+    };
+    if (assembler.plans === undefined) continue;
+    const plan = assembler.plans.find((p) => p.unit === typeName);
+    if (plan == null) continue;
+    const seq = new Map<Item, number>();
+    const addAll = (stacks: ItemStack[], times: number): void => {
+      for (const s of stacks) seq.set(s.item, (seq.get(s.item) ?? 0) + s.amount * times);
+    };
+    for (const stack of plan.requirements) {
+      if (stack.block !== undefined) {
+        const block = content.getByName<Block>(ContentType.block, stack.block);
+        if (block != null) addAll(block.requirements, stack.amount);
+      } else if (stack.unit !== undefined) {
+        addAll(unitTotalRequirements(stack.unit), stack.amount);
+      }
+    }
+    return { reqs: [...seq.entries()].map(([item, amount]) => new ItemStack(item, amount)), prev: null };
+  }
   return { reqs: null, prev: null };
 }
 
@@ -462,11 +494,18 @@ export class UnitPayload implements Payload {
       return false;
     }
 
-    // check if unit can be dumped here — solid tiles block ground units
+    // check if unit can be dumped here — Java L115-123 uses the unit's
+    // solidity() predicate: naval hulls get waterSolid (blocked by LAND too),
+    // other grounded units get solid. WaterMoveComp.java L63-67 +
+    // EntityCollisions.java L138-146.
     if (this.unit.isGrounded() && !this.unit.type.hovering) {
       const tx = Math.floor((this.unit.x + trnsx(this.unit.rotation, 1)) / tilesize);
       const ty = Math.floor((this.unit.y + trnsy(this.unit.rotation, 1)) / tilesize);
-      if (world.solid(tx, ty)) return false;
+      const tile = world.tile(tx, ty);
+      const solidHere = this.unit.type.naval
+        ? tile === null || tile.solid() || !((tile.floor as FloorBlock).isLiquid ?? false)
+        : world.solid(tx, ty);
+      if (solidHere) return false;
     }
 
     // cannot dump when there's a lot of overlap going on (L126-128)
@@ -529,19 +568,27 @@ export class UnitPayload implements Payload {
 
     // draw warning (L163-177)
     if (this.overlayTime > 0) {
-      const z = Draw.z();
-      Draw.z(Layer.groundUnit + 1);
-      const region = this.overlayRegion === null ? 'warning' : this.overlayRegion;
-      Draw.color(Color.scarlet);
-      Draw.alpha(0.8 * exp5Out(this.overlayTime));
-
-      const size = 8;
-      Draw.rect(region, unit.x, unit.y, size, size);
-
-      Draw.reset();
+      // Java L164-176: the warning icon draws at Draw.z(Layer.groundUnit + 1)
+      // = 61 — ABOVE all ground units (60) in the sorted batch. W21-B1:
+      // queued via queueZDraw; the renderer flushes z<80 after the ground
+      // unit pass, the exact Java position. (If this payload is itself being
+      // drawn from a queued Layer.blockOver callback, the nested entry simply
+      // waits for the next flush — flushStaticZ mutates the queue before
+      // running callbacks, so nested entries are never re-run.)
+      const regionName = this.overlayRegion === null ? 'warning' : this.overlayRegion;
+      const wx = unit.x, wy = unit.y;
+      const alpha = 0.8 * exp5Out(this.overlayTime);
+      queueZDraw(Layer.groundUnit + 1, () => {
+        const region = findRegion(regionName);
+        if (region !== null) {
+          Draw.color(Color.scarlet);
+          Draw.alpha(alpha);
+          Draw.rect(region, wx, wy, 8, 8);
+          Draw.reset();
+        }
+      });
 
       this.overlayTime = Math.max(this.overlayTime - Time.delta / OVERLAY_DURATION, 0);
-      Draw.z(z);
     }
   }
 
@@ -559,8 +606,9 @@ export class UnitPayload implements Payload {
   }
 }
 
-/** Units.canCreate — Units.java L115-117 (+ getCap L119-125). */
-function canCreateUnit(team: Team, type: UnitType): boolean {
+/** Units.canCreate — Units.java L115-117 (+ getCap L119-125). Exported for
+ * world/blocks/units.ts (UnitAssembler/UnitCargoLoader, W20-A6). */
+export function canCreateUnit(team: Team, type: UnitType): boolean {
   if (!type.useUnitCap) return true;
   if (state.rules.isBannedUnit(type.name)) return false;
   const wave = team === state.rules.waveTeam && !state.rules.pvp;
@@ -717,8 +765,11 @@ export class BuildPayload implements Payload {
 // region resolution — PayloadBlock.load / findFactoryRegion (L34-49)
 // ===========================================================================
 
-/** PayloadBlock.findFactoryRegion — name+suf → factory{suf}-{size}{regionSuffix}. */
-function findFactoryRegion(block: Block, suf: string): TextureRegion | null {
+/** PayloadBlock.findFactoryRegion — name+suf → factory{suf}-{size}{regionSuffix}.
+ * Exported for world/blocks/units.ts (UnitFactory/Reconstructor draw — they
+ * share this exact fallback chain, Java UnitFactory/Reconstructor inherit
+ * PayloadBlock.load). */
+export function findFactoryRegion(block: Block, suf: string): TextureRegion | null {
   const atlas = Core.atlas;
   if (atlas === null) return null;
   const suffix = st<PayloadBlockStats>(block).regionSuffix ?? '';
@@ -848,7 +899,9 @@ export function pushOutput(payload: Payload, progress: number): void {
       if (u.isGrounded() && u.type.allowLegStep === legStep && dst < rs) {
         const len = Math.min(rs - dst, 1);
         const vl = Math.sqrt(dx * dx + dy * dy);
-        const nx = vl > 0.0001 ? (dx / vl) * len : len, ny = vl > 0.0001 ? (dy / vl) * len : 0;
+        // arc Vec2.setLength on a zero vector is a no-op (Vec2.java L304-306:
+        // oldLen2 == 0 → return this) — so a perfectly-centered unit gets NO push.
+        const nx = vl > 0.0001 ? (dx / vl) * len : 0, ny = vl > 0.0001 ? (dy / vl) * len : 0;
         u.vel.x += nx * scl;
         u.vel.y += ny * scl;
       }
@@ -1042,13 +1095,34 @@ export class PayloadBlockBuild extends BehaviorBuild implements PayloadAcceptor 
     return isZeroMargin(this.payVector, 0.01);
   }
 
-  /** Java drawPayload (L246-253). */
-  drawPayload(): void {
-    if (this.payload !== null) {
+  /** Java drawPayload (L246-253).
+   *
+   * W21-B1 z-order: Java draws the payload at `Draw.z(Layer.blockOver)`
+   * inside the ONE globally z-sorted batch (PayloadBlock.java L246-253), so
+   * the sprite sorts ABOVE every z=30 block sprite regardless of tile
+   * order — mandatory here, because a payload sliding between two
+   * PayloadConveyors spans both 3×3 blocks and an oversize unit payload
+   * (clipSize = size*tilesize*2.1, PayloadConveyor.java L72-73) overhangs
+   * the host block. This port's batch is pass-ordered, so the draw is
+   * QUEUED at Layer.blockOver (blockrenderer queueZDraw; the renderer
+   * flushes z<Layer.groundUnit after the whole block pass — the exact Java
+   * sorted position). `scl` reproduces PayloadSource.draw's Draw.scl(scl)
+   * (PayloadSource.java L162-163) inside the deferred callback, where the
+   * caller's Draw.reset() can no longer reach it. */
+  drawPayload(scl = 1): void {
+    const payload = this.payload;
+    if (payload !== null) {
       this.updatePayload();
 
-      Draw.z(Layer.blockOver);
-      this.payload.draw();
+      queueZDraw(Layer.blockOver, () => {
+        if (scl !== 1) {
+          // Java PayloadSource.draw L162: Draw.scl(scl) → xscl/yscl
+          Draw.xscl = scl;
+          Draw.yscl = scl;
+        }
+        payload.draw();
+        if (scl !== 1) Draw.reset(); // Java L163 Draw.reset()
+      });
     }
   }
 
@@ -1300,10 +1374,15 @@ export class PayloadConveyorBuild extends BehaviorBuild implements PayloadAccept
       }
     }
 
-    Draw.z(Layer.blockOver);
-
-    if (this.item !== null) {
-      this.item.draw();
+    // Java L248-252: Draw.z(Layer.blockOver) + item.draw() — queued for the
+    // z-sorted position (W21-B1; the sliding payload spans two 3×3 blocks —
+    // see PayloadBlockBuild.drawPayload). Equal-z (35) entries keep queue
+    // submission order = Java's tile-order stable sort.
+    const item = this.item;
+    if (item !== null) {
+      queueZDraw(Layer.blockOver, () => {
+        item.draw();
+      });
     }
   }
 
@@ -1551,7 +1630,9 @@ export class PayloadRouterBuild extends PayloadConveyorBuild {
   handlePayload(source: Building | null, payload: Payload): void {
     super.handlePayload(source, payload);
     if (this.controlTime < 0) { // don't overwrite logic recDir
-      this.recDir = source === null ? this.rotation : this.relativeTo(source);
+      // Java: PayloadRouter.java L131 — source.relativeTo(this) = direction the payload
+      // TRAVELED (source → this), i.e. forward; this.relativeTo(source) points BACK at the source.
+      this.recDir = source === null ? this.rotation : source.relativeTo(this);
     }
     this.checkMatch();
     this.pickNext();
@@ -1617,10 +1698,13 @@ export class PayloadRouterBuild extends PayloadConveyorBuild {
       Draw.rect(overRegion, this.x, this.y);
     }
 
-    Draw.z(Layer.blockOver);
-
-    if (this.item !== null) {
-      this.item.draw();
+    // Java L174-178: Draw.z(Layer.blockOver) + item.draw() — queued (W21-B1,
+    // same as PayloadConveyorBuild.draw).
+    const item = this.item;
+    if (item !== null) {
+      queueZDraw(Layer.blockOver, () => {
+        item.draw();
+      });
     }
   }
 
@@ -1705,11 +1789,12 @@ export class PayloadSourceBuild extends PayloadBlockBuild {
     const top = findFactoryRegion(this.block, '-top');
     if (top !== null) Draw.rect(top, this.x, this.y);
 
-    // Draw.scl(scl) — arc Draw.scl(float) sets xscl/yscl (Draw.java L107-114)
-    Draw.xscl = this.scl;
-    Draw.yscl = this.scl;
-    this.drawPayload();
-    Draw.reset();
+    // Draw.scl(scl) — arc Draw.scl(float) sets xscl/yscl (Draw.java L107-114).
+    // W21-B1: the scale now rides inside the queued payload callback
+    // (drawPayload(scl)) — the caller-side Draw.reset() ran before the
+    // deferred draw executes.
+    this.drawPayload(this.scl);
+    Draw.reset(); // Java L163
   }
 
   /** Java config (L122-124). */
@@ -1838,35 +1923,80 @@ export class PayloadDeconstructorBuild extends PayloadBlockBuild {
       }
     }
 
+    // Java L68-70: Draw.z(Layer.blockOver) + drawPayload() — the payload
+    // itself now queues at Layer.blockOver inside drawPayload (W21-B1).
     Draw.z(Layer.blockOver);
     this.drawPayload();
     if (this.deconstructing !== null) {
       this.deconstructing.set(this.x + this.payVector.x, this.y + this.payVector.y, this.payRotation);
 
-      Draw.z(Layer.blockOver);
-      this.deconstructing.drawShadow(1 - this.progressv);
+      const deconstructing = this.deconstructing;
+      const progressSnapshot = this.progressv;
+      const payRotationSnapshot = this.payRotation;
+      // Java L72-75: Draw.z(Layer.blockOver) + deconstructing.drawShadow(1f -
+      // progress) — queued (W21-B1): the shadow blob (size*1.85 for block
+      // payloads) overhangs the host block, so it must sort above every
+      // z=30 block like Java's sorted batch, not draw inline in tile order.
+      queueZDraw(Layer.blockOver, () => {
+        deconstructing.drawShadow(1 - progressSnapshot);
+      });
 
-      // Java Drawf.construct with the build-block shader — approximated with a
-      // remove-tinted icon + scan line (Drawf.java L564-576 shader core).
-      Draw.z(Layer.blockOver);
-      const icon = findRegion(this.deconstructing.icon());
-      if (icon !== null) {
-        Draw.color(Color.white, 0.4 + 0.3 * (1 - this.progressv));
-        const rotation = this.deconstructing instanceof BuildPayload ? 0 : this.payRotation - 90;
-        Draw.rect(icon, this.x, this.y, rotation);
+      // Java L77-85: Draw.draw(Layer.blockOver, () -> {
+      //   Drawf.construct(x, y, deconstructing.icon(), Pal.remove,
+      //     deconstructing instanceof BuildPayload ? 0f : payRotation - 90f,
+      //     1f - progress, 1f - progress, time);
+      //   Draw.color(Pal.remove); Draw.alpha(1f);
+      //   Lines.lineAngleCenter(x + sin(time, 20, tilesize/2*block.size - 3f),
+      //     y, 90f, block.size*tilesize - 6f);
+      //   Draw.reset(); })
+      // — the (x, y, region, color, ...) constructXY form (Drawf.java
+      // L564-576: NO scan line of its own; the Pal.remove line is drawn here,
+      // PayloadDeconstructor.java L79-82).
+      const time = this.time;
+      const x = this.x, y = this.y, size = this.block.size;
+      const isBuild = this.deconstructing instanceof BuildPayload;
+      // Java L77-85: Draw.draw(Layer.blockOver, ...) — the port previously
+      // used layer.ts drawZ, which only flushes at the flyingUnit(115)
+      // boundary (over bullets); queueZDraw flushes at Layer.groundUnit
+      // (60) = the exact Java sorted position of 35 (W21-B1).
+      queueZDraw(Layer.blockOver, () => {
+        const icon = findRegion(deconstructing.icon());
+        if (icon !== null) {
+          GfxDrawf.constructXY(x, y, icon, Pal.remove,
+            isBuild ? 0 : payRotationSnapshot - 90,
+            1 - progressSnapshot, 1 - progressSnapshot, time);
+        }
 
         Draw.color(Pal.remove);
         Draw.alpha(1);
         Lines.stroke(1);
         Lines.lineAngleCenter(
-          this.x + Mathf.sin(this.time, 20, tilesize / 2 * this.block.size - 3),
-          this.y, 90, this.block.size * tilesize - 6);
+          x + Mathf.sin(time, 20, tilesize / 2 * size - 3),
+          y, 90, size * tilesize - 6);
         Draw.reset();
+      });
+
+      // Java L87-88: Draw.rect(topRegion) — still at z=blockOver (the
+      // Draw.z above is never reset back to Layer.block in Java!) — queued
+      // at the same 35 so it stays above the payload/construct sprites.
+      const topRegion = findFactoryRegion(this.block, '-top');
+      if (topRegion !== null) {
+        queueZDraw(Layer.blockOver, () => {
+          Draw.rect(topRegion, x, y);
+        });
       }
+      return;
     }
 
+    // Java L87-88 (no deconstruction): top at Layer.blockOver too — the
+    // whole method runs after Draw.z(Layer.blockOver) with no reset.
     const top = findFactoryRegion(this.block, '-top');
-    if (top !== null) Draw.rect(top, this.x, this.y);
+    if (top !== null) {
+      const x = this.x, y = this.y;
+      queueZDraw(Layer.blockOver, () => {
+        Draw.rect(top, x, y);
+      });
+    }
   }
 
   /** Java acceptUnitPayload (L92-95). */
@@ -1929,7 +2059,16 @@ export class PayloadDeconstructorBuild extends PayloadBlockBuild {
         const shift = this.edelta() * this.deconstructSpeed / this.deconstructing.buildTime();
         const realShift = Math.min(shift, 1 - this.progressv);
 
-        // if began deconstruction... (BuildPayload liquid dump — Puddles not ported)
+        // if began deconstruction... dump the payload's stored liquid on the
+        // floor (does not respect block configuration for dumping liquids)
+        // — Java PayloadDeconstructor.java L146-153.
+        if (this.progressv === 0 && shift > 0 && this.deconstructing instanceof BuildPayload) {
+          const build = this.deconstructing.build;
+          if (build.liquids !== null && build.liquids.currentAmount() > 0) {
+            const perCell = build.liquids.currentAmount() / (this.block.size * this.block.size) * 2;
+            this.tile!.getLinkedTiles((other) => Puddles.deposit(other, build.liquids!.current(), perCell));
+          }
+        }
 
         this.progressv += shift;
         this.time += this.edelta();
@@ -2103,4 +2242,732 @@ export function payloadRouterConfig(build: Building, value: unknown): void {
 /** Java configClear — PayloadRouter.java L38. */
 export function payloadRouterConfigClear(build: Building): void {
   (build as PayloadRouterBuild).sorted = null;
+}
+
+// ===========================================================================
+// W20-A6 — the payload economy back half
+// ===========================================================================
+
+/** Java Block flag default used by PayloadLoader family (PayloadLoader.java
+ *  ctor L46: canOverdrive = false; set by blocks-def already). */
+
+/** PayloadLoader timer id — Java `final int timerLoad = timers++` per block
+ *  class (PayloadLoader.java L20); the port shares the behavior-bridge timer
+ *  space (dump..idle = 0-6), so this block-local id is 7. */
+export const payloadTimerLoad = 7;
+
+/** ConsumePowerDynamic — mindustry/world/consumers/ConsumePowerDynamic.java
+ *  (whole class): a power consumer whose per-tick request is a function of
+ *  the building. Used by PayloadLoader.init (L77-84) for the dynamic
+ *  base + battery-charging power draw. */
+export class ConsumePowerDynamic extends ConsumePower {
+  constructor(
+    /** Displayed usage (Java displayedPowerUsage; stat-only). */
+    public displayedPowerUsage: number,
+    private readonly usageFn: (build: Building) => number,
+  ) {
+    super(0, 0, false);
+  }
+
+  override requestedPower(entity: Building): number {
+    return this.usageFn(entity);
+  }
+}
+
+// ===========================================================================
+// PayloadSeq — mindustry/type/PayloadSeq.java (whole class)
+// ===========================================================================
+
+/** PayloadSeq.java L10-113 — an ObjectIntMap of UnlockableContent → count
+ *  with a running total. The UnitAssembler's stored payload inventory.
+ *  Keys are stored structurally (ContentLike) so the class satisfies
+ *  building.ts's PayloadSeqLike sense surface. */
+export class PayloadSeq {
+  private payloads = new Map<ContentLike, number>();
+  private totalCount = 0;
+
+  /** Java isEmpty (L14-16). */
+  isEmpty(): boolean { return this.totalCount === 0; }
+
+  /** Java any (L18-20). */
+  any(): boolean { return this.totalCount > 0; }
+
+  /** Java total() (L22-24) — PayloadSeqLike.total. */
+  total(): number { return this.totalCount; }
+
+  /** Java add(UnlockableContent, int) (L30-34). */
+  add(block: ContentLike | null, amount: number): void {
+    if (block == null) return;
+    this.payloads.set(block, (this.payloads.get(block) ?? 0) + amount);
+    this.totalCount += amount;
+  }
+
+  /** Java remove(UnlockableContent) / remove(content, amount) (L36-42). */
+  remove(block: ContentLike | null, amount = 1): void {
+    this.add(block, -amount);
+  }
+
+  /** Java clear (L61-64). */
+  clear(): void {
+    this.payloads.clear();
+    this.totalCount = 0;
+  }
+
+  /** Java get (L66-68) — PayloadSeqLike.get(ContentLike). */
+  get(block: ContentLike | null): number {
+    return block == null ? 0 : this.payloads.get(block) ?? 0;
+  }
+
+  /** Java contains(UnlockableContent, int) (L74-76). */
+  contains(block: ContentLike | null, amount: number): boolean {
+    return this.get(block) >= amount;
+  }
+
+  /** Java contains(UnlockableContent) (L78-80). */
+  contains1(block: ContentLike | null): boolean {
+    return this.get(block) >= 1;
+  }
+
+  /** Java write (L86-95) — size is NEGATED (new-format marker). */
+  write(write: Writes): void {
+    write.s(-this.payloads.size);
+    for (const [key, value] of this.payloads) {
+      write.b(key.contentType);
+      write.s(key.id);
+      write.i(value);
+    }
+  }
+
+  /** Java read (L97-113) — old (positive) format is block-only. */
+  read(read: Reads): void {
+    this.totalCount = 0;
+    this.payloads.clear();
+    const amount = read.s();
+    if (amount >= 0) {
+      // old format, block only - can safely ignore, really
+      for (let i = 0; i < amount; i++) {
+        this.add(content.get<Block>(ContentType.block, read.s()), read.i());
+      }
+    } else {
+      // new format
+      for (let i = 0; i < -amount; i++) {
+        // Java read.ub() (arc Reads.readUnsignedByte) — the port's Reads
+        // (arc/util/io.ts L108) only has the signed b(); & 0xff recovers
+        // the unsigned byte value.
+        this.add(content.get<UnlockableContent>(ContentTypeAll[read.b() & 0xff], read.s()), read.i());
+      }
+    }
+  }
+}
+
+// ===========================================================================
+// BlockProducerBuild — BlockProducer.java L77-183 (BlockProducerBuild)
+// ===========================================================================
+
+/** BlockProducer stats shape (blocks-def.ts BlockProducerBlock). */
+export interface BlockProducerStats extends PayloadBlockStats {
+  buildSpeed?: number;
+  minBlockSize?: number;
+  maxBlockSize?: number;
+}
+
+/**
+ * Generic building that produces other buildings as BuildPayloads
+ * (BlockProducer.java L77+). The port drops the Java generic
+ * (payload: Payload | null on the base).
+ */
+export abstract class BlockProducerBuild extends PayloadBlockBuild {
+  progressv = 0;
+  time = 0;
+  heat = 0;
+
+  /** Java recipe() (L80) — the block being produced, null when idle. */
+  abstract recipe(): Block | null;
+
+  get buildSpeed(): number {
+    return st<BlockProducerStats>(this.block).buildSpeed ?? 0.4;
+  }
+
+  /** Java acceptItem (L83-85). */
+  acceptItem(_source: Building, item: Item): boolean {
+    return this.items!.get(item) < this.getMaximumAccepted(item);
+  }
+
+  /** Java getMaximumAccepted (L88-94). */
+  getMaximumAccepted(item: Item): number {
+    const recipe = this.recipe();
+    if (recipe === null) return 0;
+    for (const stack of recipe.requirements) {
+      if (stack.item === item) return stack.amount * 2;
+    }
+    return 0;
+  }
+
+  /** Java acceptPayload (L97-99) — producers never take payloads in. */
+  acceptPayload(_source: Building | null, _payload: Payload): boolean {
+    return false;
+  }
+
+  /** Java shouldConsume (L102-104). */
+  shouldConsume(): boolean {
+    return super.shouldConsume() && this.recipe() !== null;
+  }
+
+  /** Java updateTile (L107-128). */
+  updateTile(): void {
+    super.updateTile();
+    const recipe = this.recipe();
+    const produce = recipe !== null && this.efficiency > 0 && this.payload === null;
+
+    if (produce) {
+      this.progressv += this.buildSpeed * this.edelta();
+
+      if (this.progressv >= recipe!.buildTime) {
+        this.consume();
+        this.payload = new BuildPayload(recipe!, this.team);
+        // Java: payload.block().placeEffect.at(x, y, payload.size()/tilesize)
+        // (this.payload is typed Payload on the base — narrow to BuildPayload,
+        // whose block() carries the Block stats).
+        const produced = this.payload as BuildPayload;
+        runEffect(produced.block().placeEffect, this.x, this.y, produced.size() / tilesize);
+        this.payVector.zero();
+        this.progressv %= 1;
+      }
+    }
+
+    this.heat = Mathf.lerpDelta(this.heat, produce ? 1 : 0, 0.15);
+    this.time += this.heat * this.delta();
+
+    this.moveOutPayload();
+  }
+
+  /** Java draw (L131-164). */
+  draw(): void {
+    if (!canDraw()) return;
+    const region = findRegion(this.block.region);
+    if (region !== null) Draw.rect(region, this.x, this.y);
+    const out = findFactoryRegion(this.block, '-out');
+    if (out !== null) Draw.rect(out, this.x, this.y, this.rotdeg());
+
+    const recipe = this.recipe();
+    if (recipe !== null) {
+      Drawf.shadow(this.x, this.y, recipe.size * tilesize * 2, this.progressv / recipe.buildTime);
+      // Java L138-151: Shaders.blockbuild pass over recipe.getGeneratedIcons()
+      // — the port draws the combined fullIcon once through the same
+      // CPU-evaluated build-shader core (documented deviation, see header).
+      const preview = findRegion(recipe.icon());
+      if (preview !== null) {
+        const rotation = recipe.rotate ? this.rotdeg() : 0;
+        const progress = this.progressv / recipe.buildTime;
+        const time = this.time;
+        const x = this.x, y = this.y;
+        // Java L138: Draw.draw(Layer.blockBuilding, ...) — queued via
+        // queueZDraw so it flushes at Layer.groundUnit (60), the exact Java
+        // sorted position of 40 (W21-B1; the old layer.ts drawZ only
+        // flushed at the flyingUnit/115 boundary, over bullets).
+        queueZDraw(Layer.blockBuilding, () => {
+          GfxDrawf.constructXY(x, y, preview, rotation, progress, 1, time);
+        });
+      }
+      // Java L152-158: accent scan line at Layer.blockBuilding + 1 (41).
+      {
+        const x = this.x, y = this.y;
+        const heat = this.heat;
+        const time = this.time;
+        const size = recipe.size;
+        queueZDraw(Layer.blockBuilding + 1, () => {
+          Draw.color(Pal.accent, heat);
+          Lines.stroke(1);
+          Lines.lineAngleCenter(
+            x + Mathf.sin(time, 10, Vars.tilesize / 2 * size + 1),
+            y, 90, size * Vars.tilesize + 1);
+          Draw.reset();
+        });
+      }
+    }
+
+    this.drawPayload();
+
+    // Java L162-163: Draw.z(Layer.blockBuilding + 1.1f) + topRegion — queued
+    // at 41.1 (W21-B1), above the payload (35) and the construct (40/41).
+    const top = findFactoryRegion(this.block, '-top');
+    if (top !== null) {
+      const x = this.x, y = this.y;
+      queueZDraw(Layer.blockBuilding + 1.1, () => {
+        Draw.rect(top, x, y);
+      });
+    }
+  }
+
+  /** Java sense (L167-170). */
+  sense(sensor: LAccessE): number {
+    if (sensor === LAccess.progress) return this.progressv;
+    return super.sense(sensor);
+  }
+
+  /** Java write (L173-176). */
+  write(write: Writes): void {
+    super.write(write);
+    write.f(this.progressv);
+  }
+
+  /** Java read (L179-182). */
+  read(read: Reads, revision: number): void {
+    super.read(read, revision);
+    this.progressv = read.f();
+  }
+}
+
+// ===========================================================================
+// ConstructorBuild — Constructor.java L58-100 (ConstructorBuild)
+// ===========================================================================
+
+/** Constructor stats shape (blocks-def.ts ConstructorBlockDef). */
+export interface ConstructorStats extends BlockProducerStats {
+  /** block content-name filter ([] = all matching produceable blocks). */
+  filter?: string[];
+}
+
+/** Java Constructor.canProduce (Constructor.java L54-56). */
+export function constructorCanProduce(b: Block, self: Block): boolean {
+  const stats = st<ConstructorStats>(self);
+  const minBlockSize = stats.minBlockSize ?? 1;
+  const maxBlockSize = stats.maxBlockSize ?? 2;
+  const filter = stats.filter ?? [];
+  return b.isVisible()
+    && b.size >= minBlockSize && b.size <= maxBlockSize
+    && !(b instanceof CoreBlockDef)
+    && !state.rules.isBannedBlock(b.name)
+    && b.environmentBuildable()
+    && (filter.length === 0 || filter.includes(b.name));
+}
+
+/** Java ConstructorBuild (Constructor.java L58-100). */
+export class ConstructorBuild extends BlockProducerBuild {
+  /** Java field recipe (@Nullable Block). */
+  recipev: Block | null = null;
+
+  /** Java recipe() (L62-64). */
+  recipe(): Block | null {
+    return this.recipev;
+  }
+
+  /** Java config() (L72-74). */
+  config(): unknown {
+    return this.recipev;
+  }
+
+  /** Java drawSelect (L77-87) — BuildingComp.drawItemSelection shape
+   *  (the icon at the block's top-left corner, dark-gray shadow + main pass;
+   *  the 24f icon size is ICON_SMALL — see PayloadRouterBuild.drawSelect). */
+  drawSelect(): void {
+    if (this.recipev !== null) {
+      const dx = this.x - this.block.size * tilesize / 2, dy = this.y + this.block.size * tilesize / 2;
+      const region = findRegion(this.recipev.icon());
+      if (region !== null && region.height > 0) {
+        const h = ICON_SMALL / 4, s = h * (region.width / region.height);
+        Draw.mixcol(Color.darkGray, 1);
+        Draw.rect(region, dx, dy - 1, s, h);
+        Draw.reset();
+        Draw.rect(region, dx, dy, s, h);
+      }
+    }
+  }
+
+  /** Java write (L90-93). */
+  write(write: Writes): void {
+    super.write(write);
+    write.s(this.recipev === null ? -1 : this.recipev.id);
+  }
+
+  /** Java read (L96-99). */
+  read(read: Reads, revision: number): void {
+    super.read(read, revision);
+    this.recipev = content.get<Block>(ContentType.block, read.s()) ?? null;
+  }
+}
+
+/** Java Constructor config(Block) (Constructor.java L32-37):
+ *  `if(tile.recipe != block) tile.progress = 0f; if(canProduce(block)) tile.recipe = block;` */
+export function constructorConfig(build: Building, value: unknown): void {
+  const b = build as ConstructorBuild;
+  const block = value as Block | null;
+  if (b.recipev !== block) b.progressv = 0;
+  if (block != null && constructorCanProduce(block, b.block)) {
+    b.recipev = block;
+  }
+}
+
+/** Java Constructor configClear (Constructor.java L31/L38). */
+export function constructorConfigClear(build: Building): void {
+  (build as ConstructorBuild).recipev = null;
+}
+
+// ===========================================================================
+// PayloadLoaderBuild — PayloadLoader.java L86-261 (PayloadLoaderBuild)
+// ===========================================================================
+
+/** PayloadLoader stats shape (blocks-def.ts PayloadLoaderBlock). */
+export interface PayloadLoaderStats extends PayloadBlockStats {
+  loadPowerDynamic?: boolean;
+}
+
+/** Java PayloadLoader defaults (PayloadLoader.java L22-27). */
+interface PayloadLoaderConstants {
+  loadTime: number;
+  itemsLoaded: number;
+  liquidsLoaded: number;
+  maxBlockSize: number;
+  maxPowerConsumption: number;
+}
+const LOADER_DEFAULTS: PayloadLoaderConstants = {
+  loadTime: 2,
+  itemsLoaded: 8,
+  liquidsLoaded: 40,
+  maxBlockSize: 3,
+  maxPowerConsumption: 40,
+};
+
+/** Java PayloadLoaderBuild (PayloadLoader.java L86-261). */
+export class PayloadLoaderBuild extends PayloadBlockBuild {
+  /** Java field exporting (L87). */
+  exporting = false;
+
+  get loadTime(): number { return LOADER_DEFAULTS.loadTime; }
+  get itemsLoaded(): number { return LOADER_DEFAULTS.itemsLoaded; }
+  get liquidsLoaded(): number { return LOADER_DEFAULTS.liquidsLoaded; }
+  get maxBlockSize(): number { return LOADER_DEFAULTS.maxBlockSize; }
+  get maxPowerConsumption(): number { return LOADER_DEFAULTS.maxPowerConsumption; }
+
+  /** The dynamic power consumer's base draw (PayloadLoader.init L78-83;
+   *  wired by applyPayloadEconomy — the static consumePower usage). */
+  basePowerUse = 0;
+
+  /** Java acceptPayload (L90-101). */
+  acceptPayload(_source: Building | null, payload: Payload): boolean {
+    if (!(super.acceptPayload(_source, payload) && payload.fits(this.maxBlockSize)
+      && payload instanceof BuildPayload)) {
+      return false;
+    }
+    const build = payload.build;
+    const block = payload.block();
+    return (
+      // item container
+      (block.hasItems && block.unloadable && block.itemCapacity >= 10 && block.size <= this.maxBlockSize)
+      // liquid container
+      || (block.hasLiquids && block.liquidCapacity >= 10)
+      // battery
+      || (build.block!.consPower !== null && build.block!.consPower.buffered)
+    );
+  }
+
+  /** Java handlePayload (L104-107). */
+  handlePayload(source: Building | null, payload: Payload): void {
+    super.handlePayload(source, payload);
+    this.exporting = false;
+  }
+
+  /** Java acceptItem (L110-112). */
+  acceptItem(source: Building, item: Item): boolean {
+    return this.items!.total < this.block.itemCapacity && !(source instanceof PayloadUnloaderBuild);
+  }
+
+  /** Java acceptLiquid (L115-117). */
+  acceptLiquid(source: Building, liquid: Liquid): boolean {
+    return (this.liquids!.current() === liquid || this.liquids!.currentAmount() < 0.2)
+      && !(source instanceof PayloadUnloaderBuild);
+  }
+
+  /** Java draw (L120-145). */
+  draw(): void {
+    if (!canDraw()) return;
+    const region = findRegion(this.block.region);
+    if (region !== null) Draw.rect(region, this.x, this.y);
+
+    // draw input
+    const inRegion = findFactoryRegion(this.block, '-in');
+    let fallback = true;
+    if (inRegion !== null) {
+      for (let i = 0; i < 4; i++) {
+        if (this.blends(i) && i !== this.rotation) {
+          Draw.rect(inRegion, this.x, this.y, (i * 90) - 180);
+          fallback = false;
+        }
+      }
+      if (fallback) Draw.rect(inRegion, this.x, this.y, this.rotation * 90);
+    }
+
+    const out = findFactoryRegion(this.block, '-out');
+    if (out !== null) Draw.rect(out, this.x, this.y, this.rotdeg());
+
+    // drawn below payload so 3x3 blocks don't look even weirder
+    const top = findFactoryRegion(this.block, '-top');
+    if (top !== null) Draw.rect(top, this.x, this.y);
+
+    // Java L136-138: Draw.z(Layer.blockOver) + drawPayload() — the payload
+    // queues itself at 35 inside drawPayload (W21-B1).
+    Draw.z(Layer.blockOver);
+    this.drawPayload();
+
+    // Java L139-143: overRegion at Layer.blockOver + 0.1 (35.1) — queued as
+    // a sibling so it stays ABOVE the (deferred) payload sprite, like Java's
+    // sorted batch (z 35.1 > 35).
+    const over = findRegion(`${this.block.name}-over`);
+    if (over !== null) {
+      const x = this.x, y = this.y;
+      queueZDraw(Layer.blockOver + 0.1, () => {
+        Draw.rect(over, x, y);
+      });
+    }
+  }
+
+  /** Java updateTile (L148-217). */
+  updateTile(): void {
+    super.updateTile();
+    if (this.shouldExport()) {
+      this.moveOutPayload();
+    } else if (this.moveInPayload() && this.payload instanceof BuildPayload) {
+      const payload = this.payload;
+
+      // load up items
+      if (payload.block().hasItems && this.items!.any()) {
+        let acceptedAny = true;
+        if (this.efficiency > 0.01 && this.timer(payloadTimerLoad, this.loadTime / this.efficiency)) {
+          acceptedAny = false;
+          // load up items a set amount of times
+          for (let j = 0; j < this.itemsLoaded && this.items!.any(); j++) {
+            for (const item of content.byType(ContentType.item) as Item[]) {
+              if (this.items!.get(item) > 0) {
+                if (payload.build.acceptItem(payload.build, item)) {
+                  payload.build.handleItem(payload.build, item);
+                  this.items!.remove(item, 1);
+                  acceptedAny = true;
+                  break;
+                } else if (payload.block().separateItemCapacity || payload.block().consumesItem(item)) {
+                  this.exporting = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+        if (!acceptedAny) {
+          this.exporting = true;
+        }
+      }
+
+      // load up liquids
+      if (payload.block().hasLiquids && this.liquids!.currentAmount() >= 0.001) {
+        const liq = this.liquids!.current();
+        const total = this.liquids!.currentAmount();
+        const flow = Math.min(
+          Math.min(this.liquidsLoaded * this.edelta(), payload.block().liquidCapacity - payload.build.liquids!.get(liq)),
+          total,
+        );
+        if (payload.build.acceptLiquid(payload.build, liq)) {
+          payload.build.liquids!.add(liq, flow);
+          this.liquids!.remove(liq, flow);
+        } else {
+          this.exporting = true;
+        }
+      }
+
+      // load up power
+      if (this.hasBattery()) {
+        // base power input that in raw units
+        const powerInput = this.power!.status * (this.basePowerUse + this.maxPowerConsumption);
+        // how much is actually usable
+        const availableInput = Math.max(powerInput - this.basePowerUse, 0);
+
+        // charge the battery
+        const cap = payload.block().consPower!.capacity;
+        payload.build.power!.status += availableInput / cap * this.edelta();
+
+        // export if full
+        if (payload.build.power!.status >= 1) {
+          this.exporting = true;
+          payload.build.power!.status = Mathf.clamp(payload.build.power!.status);
+        }
+      }
+    }
+  }
+
+  /** Java fraction (L219-225). */
+  fraction(): number {
+    const payload = this.payload;
+    if (payload === null) return 0;
+    if (!(payload instanceof BuildPayload)) return 0;
+    if (payload.build.items !== null && payload.block().hasItems) {
+      return payload.build.items.total / payload.block().itemCapacity;
+    }
+    if (payload.build.liquids !== null && payload.block().hasLiquids) {
+      return payload.build.liquids.currentAmount() / payload.block().liquidCapacity;
+    }
+    if (this.hasBattery()) return payload.build.power!.status;
+    return 0;
+  }
+
+  /** Java shouldExport (L227-233). */
+  shouldExport(): boolean {
+    const payload = this.payload;
+    if (payload === null || !(payload instanceof BuildPayload)) return false;
+    const block = payload.block();
+    return (
+      this.exporting
+      || (block.hasLiquids && this.liquids!.currentAmount() >= 0.1
+        && payload.build.liquids!.currentAmount() >= block.liquidCapacity - 0.001)
+      || (block.hasItems && this.items!.any() && block.separateItemCapacity
+        && (content.byType(ContentType.item) as Item[]).some(
+          (i) => payload.build.items!.get(i) >= block.itemCapacity && this.items!.get(i) > 0))
+      || (this.hasBattery() && payload.build.power!.status >= 0.999999999)
+    );
+  }
+
+  /** Java hasBattery (L235-237). */
+  hasBattery(): boolean {
+    const payload = this.payload;
+    if (!(payload instanceof BuildPayload)) return false;
+    const cons = payload.block().consPower;
+    return cons !== null && cons.buffered;
+  }
+
+  /** Java shouldConsume (L240-242). */
+  shouldConsume(): boolean {
+    return this.payload !== null;
+  }
+
+  /** Java version (L245-247). */
+  version(): number {
+    return 1;
+  }
+
+  /** Java write (L250-253). */
+  write(write: Writes): void {
+    super.write(write);
+    write.bool(this.exporting);
+  }
+
+  /** Java read (L256-261). */
+  read(read: Reads, revision: number): void {
+    super.read(read, revision);
+    if (revision >= 1) {
+      this.exporting = read.bool();
+    }
+  }
+}
+
+// ===========================================================================
+// PayloadUnloaderBuild — PayloadUnloader.java L32-123 (PayloadUnloaderBuild)
+// ===========================================================================
+
+/** Java PayloadUnloader fields (PayloadUnloader.java L9-11). */
+const UNLOADER_DEFAULTS = {
+  offloadSpeed: 4,
+  /** per frame */
+  maxPowerUnload: 80,
+};
+
+/** Java PayloadUnloaderBuild (PayloadUnloader.java L32-123). */
+export class PayloadUnloaderBuild extends PayloadLoaderBuild {
+  /** Java field lastOutputPower (L33). */
+  lastOutputPower = 0;
+
+  get offloadSpeed(): number { return UNLOADER_DEFAULTS.offloadSpeed; }
+  get maxPowerUnload(): number { return UNLOADER_DEFAULTS.maxPowerUnload; }
+
+  /** Java acceptItem (L36-38). */
+  acceptItem(_source: Building, _item: Item): boolean {
+    return false;
+  }
+
+  /** Java acceptLiquid (L41-43). */
+  acceptLiquid(_source: Building, _liquid: Liquid): boolean {
+    return false;
+  }
+
+  /** Java getPowerProduction (L46-48). */
+  getPowerProduction(): number {
+    return this.lastOutputPower;
+  }
+
+  /** Java updateTile (L51-109). */
+  updateTile(): void {
+    if (this.payload !== null) {
+      this.payload.update(null, this);
+    }
+    this.lastOutputPower = 0;
+
+    if (this.shouldExport()) {
+      // one-use, disposable block
+      if (this.payload instanceof BuildPayload && this.payload.block().instantDeconstruct) {
+        runEffect(this.payload.block().breakEffect, this.x, this.y, this.payload.block().size);
+        this.payload = null;
+      } else {
+        this.moveOutPayload();
+      }
+    } else if (this.moveInPayload() && this.payload instanceof BuildPayload) {
+      const payload = this.payload;
+
+      // unload items
+      if (payload.block().hasItems && !this.full()) {
+        if (this.efficiency > 0.01 && this.timer(payloadTimerLoad, this.loadTime / this.efficiency)) {
+          // load up items a set amount of times
+          for (let j = 0; j < this.itemsLoaded && !this.full(); j++) {
+            for (const item of content.byType(ContentType.item) as Item[]) {
+              if (payload.build.items!.get(item) > 0) {
+                payload.build.items!.remove(item, 1);
+                this.items!.add(item, 1);
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      // unload liquids
+      if (payload.block().hasLiquids && payload.build.liquids!.currentAmount() >= 0.01
+        && (this.liquids!.current() === payload.build.liquids!.current()
+          || this.liquids!.currentAmount() <= 0.2)) {
+        const liq = payload.build.liquids!.current();
+        const remaining = this.block.liquidCapacity - this.liquids!.currentAmount();
+        const flow = Math.min(
+          Math.min(this.liquidsLoaded * this.edelta(), remaining),
+          payload.build.liquids!.currentAmount(),
+        );
+
+        this.liquids!.add(liq, flow);
+        payload.build.liquids!.remove(liq, flow);
+      }
+
+      if (this.hasBattery()) {
+        const cap = payload.block().consPower!.capacity;
+        const total = payload.build.power!.status * cap;
+        const unloaded = Math.min(this.maxPowerUnload * this.edelta(), total);
+        this.lastOutputPower = unloaded;
+        payload.build.power!.status -= unloaded / cap;
+      }
+    }
+
+    this.dumpLiquid(this.liquids!.current());
+    for (let i = 0; i < this.offloadSpeed; i++) {
+      this.dumpAccumulate();
+    }
+  }
+
+  /** Java full (L111-113). */
+  full(): boolean {
+    return this.items!.total >= this.block.itemCapacity;
+  }
+
+  /** Java shouldExport (L116-122). */
+  shouldExport(): boolean {
+    const payload = this.payload;
+    if (payload === null || !(payload instanceof BuildPayload)) return false;
+    const block = payload.block();
+    return (
+      (!block.hasItems || payload.build.items!.empty())
+      && (!block.hasLiquids || payload.build.liquids!.currentAmount() <= 0.011)
+      && (!this.hasBattery() || payload.build.power!.status <= 0.0000001)
+    );
+  }
 }

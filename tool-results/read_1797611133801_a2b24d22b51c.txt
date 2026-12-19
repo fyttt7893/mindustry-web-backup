@@ -1,0 +1,834 @@
+     1→package mindustry.ui.dialogs;
+     2→
+     3→import arc.*;
+     4→import arc.freetype.FreeTypeFontGenerator.*;
+     5→import arc.graphics.*;
+     6→import arc.input.*;
+     7→import arc.math.*;
+     8→import arc.scene.*;
+     9→import arc.scene.ui.*;
+    10→import arc.scene.ui.TextButton.*;
+    11→import arc.scene.ui.layout.*;
+    12→import arc.struct.*;
+    13→import arc.util.Timer;
+    14→import arc.util.*;
+    15→import arc.util.Timer.*;
+    16→import arc.util.serialization.*;
+    17→import mindustry.*;
+    18→import mindustry.core.*;
+    19→import mindustry.game.EventType.*;
+    20→import mindustry.gen.*;
+    21→import mindustry.graphics.*;
+    22→import mindustry.io.versions.*;
+    23→import mindustry.net.*;
+    24→import mindustry.net.Packets.*;
+    25→import mindustry.ui.*;
+    26→
+    27→import java.util.*;
+    28→
+    29→import static mindustry.Vars.*;
+    30→
+    31→public class JoinDialog extends BaseDialog{
+    32→    static Seq<Element> tmpElements = new Seq<>();
+    33→    static final int favoriteCountOffset = 9_999_999;
+    34→
+    35→    Seq<ServerGroup> tmpServers = new Seq<>();
+    36→    Seq<Server> servers = new Seq<>();
+    37→    Dialog add;
+    38→    Server renaming;
+    39→    Table local = new Table();
+    40→    Table remote = new Table();
+    41→    Table global = new Table();
+    42→    Table hosts = new Table();
+    43→    int totalHosts;
+    44→    int refreshes;
+    45→    boolean showHidden;
+    46→    TextButtonStyle style;
+    47→    Task fontIgnoreDirtyTask;
+    48→
+    49→    String lastIp;
+    50→    int lastPort, lastColumns = -1;
+    51→    Task ping;
+    52→
+    53→    String serverSearch = "";
+    54→    boolean sortPing = true;
+    55→
+    56→    public JoinDialog(){
+    57→        super("@joingame");
+    58→
+    59→        makeButtonOverlay();
+    60→
+    61→        style = new TextButtonStyle(){{
+    62→            over = Styles.flatOver;
+    63→            font = Fonts.def;
+    64→            fontColor = Color.white;
+    65→            disabledFontColor = Color.gray;
+    66→            down = Styles.flatOver;
+    67→            up = Styles.black5;
+    68→        }};
+    69→
+    70→        loadServers();
+    71→
+    72→        //mobile players don't get information >:(
+    73→        boolean infoButton = !steam && !mobile;
+    74→
+    75→        if(infoButton) buttons.add().width(60f);
+    76→        buttons.add().growX().width(-1);
+    77→
+    78→        addCloseButton(mobile ? 190f : 210f);
+    79→
+    80→        buttons.button("@server.add", Icon.add, () -> {
+    81→            renaming = null;
+    82→            add.show();
+    83→        });
+    84→
+    85→        buttons.add().growX().width(-1);
+    86→        if(infoButton) buttons.button("?", () -> ui.showInfo("@join.info")).size(60f, 64f);
+    87→
+    88→        add = new BaseDialog("@joingame.title");
+    89→        add.cont.add("@joingame.ip").padRight(5f).left();
+    90→
+    91→        TextField field = add.cont.field(Core.settings.getString("ip"), text -> {
+    92→            Core.settings.put("ip", text);
+    93→        }).size(320f, 54f).maxTextLength(100).get();
+    94→
+    95→        add.cont.row();
+    96→        add.buttons.defaults().size(140f, 60f).pad(4f);
+    97→        add.buttons.button("@cancel", add::hide);
+    98→        add.buttons.button("@ok", () -> {
+    99→            if(renaming == null){
+   100→                Server server = new Server();
+   101→                server.setIP(Core.settings.getString("ip"));
+   102→                servers.add(server);
+   103→            }else{
+   104→                renaming.setIP(Core.settings.getString("ip"));
+   105→            }
+   106→            saveServers();
+   107→            setupRemote();
+   108→            refreshRemote();
+   109→            add.hide();
+   110→        }).disabled(b -> Core.settings.getString("ip").isEmpty() || net.active());
+   111→
+   112→        add.shown(() -> {
+   113→            add.title.setText(renaming != null ? "@server.edit" : "@server.add");
+   114→            if(renaming != null){
+   115→                field.setText(renaming.displayIP());
+   116→            }
+   117→        });
+   118→
+   119→        keyDown(KeyCode.f5, this::refreshAll);
+   120→
+   121→        shown(() -> {
+   122→            setup();
+   123→            refreshAll();
+   124→
+   125→            if(!steam){
+   126→                Core.app.post(() -> Core.settings.getBoolOnce("joininfo", () -> ui.showInfo("@join.info")));
+   127→            }
+   128→        });
+   129→
+   130→        onResize(() -> {
+   131→            //only refresh on resize when the minimum dimension is smaller than the maximum preferred width
+   132→            //this means that refreshes on resize will only happen for small phones that need the list to fit in portrait mode
+   133→            //also resize if number of cols changes
+   134→            if(Math.min(Core.graphics.getWidth(), Core.graphics.getHeight()) / Scl.scl() * 0.9f < 500f || lastColumns != columns()){
+   135→                setup();
+   136→                refreshAll();
+   137→            }
+   138→
+   139→            lastColumns = columns();
+   140→        });
+   141→    }
+   142→
+   143→    void refreshAll(){
+   144→        refreshes ++;
+   145→
+   146→        refreshLocal();
+   147→        refreshRemote();
+   148→        if(Core.settings.getBool("communityservers", true)){
+   149→            refreshCommunity();
+   150→        }
+   151→    }
+   152→
+   153→    void setupRemote(){
+   154→        remote.clear();
+   155→
+   156→        for(Server server : servers){
+   157→            //why are java lambdas this bad
+   158→            Button[] buttons = {null};
+   159→
+   160→            Button button = buttons[0] = remote.button(b -> {}, style, () -> {
+   161→                if(!buttons[0].childrenPressed()){
+   162→                    if(server.lastHost != null){
+   163→                        Events.fire(new ClientPreConnectEvent(server.lastHost));
+   164→                        safeConnect(server.lastHost.address, server.lastHost.port, server.lastHost.version);
+   165→                    }else{
+   166→                        connect(server.ip, server.port);
+   167→                    }
+   168→                }
+   169→            }).width(targetWidth()).growY().top().left().pad(4f).get();
+   170→
+   171→            if(remote.getChildren().size % columns() == 0){
+   172→                remote.row();
+   173→            }
+   174→
+   175→            Table inner = new Table(Tex.whiteui);
+   176→            inner.setColor(Pal.gray);
+   177→
+   178→            button.clearChildren();
+   179→            button.add(inner).growX();
+   180→
+   181→            inner.add("[accent]" + server.displayIP()).left().padLeft(10f).wrap().style(Styles.outlineLabel).growX();
+   182→
+   183→            inner.button(Icon.upOpen, Styles.emptyi, () -> {
+   184→                moveRemote(server, -1);
+   185→
+   186→            }).margin(3f).padTop(6f).top().right();
+   187→
+   188→            inner.button(Icon.downOpen, Styles.emptyi, () -> {
+   189→                moveRemote(server, +1);
+   190→
+   191→            }).margin(3f).pad(2).padTop(6f).top().right();
+   192→
+   193→            inner.button(Icon.refresh, Styles.emptyi, () -> {
+   194→                refreshServer(server);
+   195→            }).margin(3f).pad(2).padTop(6f).top().right();
+   196→
+   197→            inner.button(Icon.pencil, Styles.emptyi, () -> {
+   198→                renaming = server;
+   199→                add.show();
+   200→            }).margin(3f).pad(2).padTop(6f).top().right();
+   201→
+   202→            inner.button(Icon.trash, Styles.emptyi, () -> {
+   203→                ui.showConfirm("@confirm", "@server.delete", () -> {
+   204→                    servers.remove(server, true);
+   205→                    saveServers();
+   206→                    setupRemote();
+   207→                    refreshRemote();
+   208→                });
+   209→            }).margin(3f).pad(2).pad(6).top().right();
+   210→
+   211→            button.row();
+   212→
+   213→            server.content = button.table(t -> {}).grow().get();
+   214→        }
+   215→    }
+   216→
+   217→    void moveRemote(Server server, int sign){
+   218→        int index = servers.indexOf(server);
+   219→
+   220→        if(index + sign < 0) return;
+   221→        if(index + sign > servers.size - 1) return;
+   222→
+   223→        servers.remove(index);
+   224→        servers.insert(index + sign, server);
+   225→
+   226→        saveServers();
+   227→        setupRemote();
+   228→        for(Server other : servers){
+   229→            if(other.lastHost != null){
+   230→                setupServer(other, other.lastHost);
+   231→            }else{
+   232→                refreshServer(other);
+   233→            }
+   234→        }
+   235→    }
+   236→
+   237→    void refreshRemote(){
+   238→        for(Server server : servers){
+   239→            refreshServer(server);
+   240→        }
+   241→    }
+   242→
+   243→    void refreshServer(Server server){
+   244→        server.content.clear();
+   245→
+   246→        server.content.background(Tex.whitePane).setColor(Pal.gray);
+   247→
+   248→        server.content.label(() -> Core.bundle.get("server.refreshing") + Strings.animated(Time.time, 4, 11, ".")).grow().center().labelAlign(Align.center).padBottom(4);
+   249→
+   250→        net.pingHost(server.ip, server.port, host -> setupServer(server, host), e -> {
+   251→            server.content.clear();
+   252→
+   253→            server.content.background(Tex.whitePane).setColor(Pal.gray);
+   254→            server.content.add("@host.invalid").grow().center().labelAlign(Align.center);
+   255→        });
+   256→    }
+   257→
+   258→    void setupServer(Server server, Host host){
+   259→        server.lastHost = host;
+   260→        server.content.clear();
+   261→        buildServer(host, server.content, false, true);
+   262→    }
+   263→
+   264→    void buildServer(Host host, Table content, boolean local, boolean addName){
+   265→        content.top().left();
+   266→        boolean isBanned = local && Vars.steam && host.description != null && host.description.equals("[banned]");
+   267→        String versionString = getVersionString(host) + (isBanned ? "[red] [banned]" : "");
+   268→
+   269→        float twidth = targetWidth() - 40f;
+   270→
+   271→        content.background(null);
+   272→
+   273→        Color color = Pal.gray;
+   274→
+   275→        if(addName){
+   276→            content.table(Tex.whiteui, t -> {
+   277→                t.left();
+   278→                t.setColor(color);
+   279→
+   280→                t.add((host.name + "   " + versionString).replace('\n', ' ')).style(Styles.outlineLabel).padLeft(10f).width(twidth).left().ellipsis(true);
+   281→            }).growX().height(36f).row();
+   282→        }
+   283→
+   284→        content.table(Tex.whitePane, t -> {
+   285→            t.top().left();
+   286→            t.setColor(color);
+   287→            t.left();
+   288→
+   289→            if(!host.description.isEmpty() && !isBanned){
+   290→                //limit newlines.
+   291→                int count = 0;
+   292→                StringBuilder result = new StringBuilder(host.description.length());
+   293→                for(int i = 0; i < host.description.length(); i++){
+   294→                    char c = host.description.charAt(i);
+   295→                    if(c == '\n'){
+   296→                        count ++;
+   297→                        if(count < 3) result.append(c);
+   298→                    }else{
+   299→                        result.append(c);
+   300→                    }
+   301→                }
+   302→                t.add("[gray]" + result).width(twidth).left().wrap();
+   303→                t.row();
+   304→            }
+   305→
+   306→            t.add("[lightgray]" + (Core.bundle.format("players" + (host.players == 1 && host.playerLimit <= 0 ? ".single" : ""),
+   307→                (host.players == 0 ? "[lightgray]" : "[accent]") + host.players + (host.playerLimit > 0 ? "[lightgray]/[accent]" + host.playerLimit : "")+ "[lightgray]"))).left().row();
+   308→
+   309→            t.add(("[lightgray]" + Core.bundle.format("save.map", host.mapname) + "[lightgray] / " + (host.modeName == null ? host.mode.toString() : host.modeName)).replace('\n', ' ')).width(twidth).left().ellipsis(true).row();
+   310→
+   311→            if(host.ping > 0){
+   312→                t.add(Iconc.chartBar + " " + host.ping + "ms").style(Styles.outlineLabel).color(Pal.gray).left();
+   313→            }
+   314→        }).growY().growX().left().bottom();
+   315→    }
+   316→
+   317→    void setup(){
+   318→        local.clear();
+   319→        remote.clear();
+   320→        global.clear();
+   321→        float w = targetWidth();
+   322→
+   323→        hosts.clear();
+   324→        //since the buttons are an overlay, make room for that
+   325→        hosts.marginBottom(70f);
+   326→
+   327→        section(steam ? "@servers.local.steam" : "@servers.local", local, false);
+   328→        section("@servers.remote", remote, false);
+   329→        if(Core.settings.getBool("communityservers", true)){
+   330→            section("@servers.global", global, true);
+   331→        }
+   332→
+   333→        ScrollPane pane = new ScrollPane(hosts);
+   334→        pane.setFadeScrollBars(false);
+   335→        pane.setScrollingDisabled(true, false);
+   336→
+   337→        setupRemote();
+   338→
+   339→        cont.clear();
+   340→        cont.table(t -> {
+   341→            t.add("@name").padRight(10);
+   342→            t.field(Core.settings.getString("name"), text -> {
+   343→                player.name(text);
+   344→                Core.settings.put("name", text);
+   345→            }).grow().pad(8).maxTextLength(maxNameLength);
+   346→
+   347→            ImageButton button = t.button(Tex.whiteui, Styles.squarei, 40, () -> {
+   348→                new PaletteDialog().show(color -> {
+   349→                    player.color().set(color);
+   350→                    Core.settings.put("color-0", color.rgba8888());
+   351→                });
+   352→            }).size(54f).get();
+   353→            button.update(() -> button.getStyle().imageUpColor = player.color());
+   354→        }).width(w).height(70f).pad(4);
+   355→        cont.row();
+   356→        cont.add(pane).width((w + 5) * columns() + 33).pad(0);
+   357→        cont.row();
+   358→    }
+   359→
+   360→    void section(String label, Table servers, boolean eye){
+   361→        Collapser coll = new Collapser(servers, Core.settings.getBool("collapsed-" + label, false));
+   362→        coll.setDuration(0.1f);
+   363→
+   364→        hosts.table(name -> {
+   365→            name.add(label).pad(10).growX().left().color(Pal.accent);
+   366→
+   367→            if(eye){
+   368→                name.button(Icon.chartBar, Styles.emptyi, () -> {
+   369→                    sortPing = !sortPing;
+   370→                    Core.settings.put("sort-servers-ping", sortPing);
+   371→                    refreshCommunity();
+   372→                }).update(i -> i.getStyle().imageUp = (sortPing ? Icon.chartBar : Icon.players))
+   373→                    .size(40f).right().padRight(3).tooltip(true, t -> t.background(Styles.black8).margin(4f).label(() -> sortPing ? "@servers.sortping" : "@servers.sortplayers"));
+   374→
+   375→                name.button(Icon.eyeSmall, Styles.emptyi, () -> {
+   376→                    showHidden = !showHidden;
+   377→                    refreshCommunity();
+   378→                }).update(i -> i.getStyle().imageUp = (showHidden ? Icon.eyeSmall : Icon.eyeOffSmall))
+   379→                    .size(40f).right().padRight(3).tooltip("@servers.showhidden");
+   380→            }
+   381→
+   382→            name.button(Icon.downOpen, Styles.emptyi, () -> {
+   383→                coll.toggle(false);
+   384→                Core.settings.put("collapsed-" + label, coll.isCollapsed());
+   385→            }).update(i -> i.getStyle().imageUp = (!coll.isCollapsed() ? Icon.upOpen : Icon.downOpen)).size(40f).right().padRight(10f);
+   386→        }).growX();
+   387→        hosts.row();
+   388→        hosts.image().growX().pad(5).padLeft(10).padRight(10).height(3).color(Pal.accent);
+   389→        hosts.row();
+   390→        if(eye){
+   391→            hosts.table(t -> {
+   392→                t.add("@search").padRight(10);
+   393→                t.field(serverSearch, text ->
+   394→                serverSearch = text.trim().replaceAll(" +", " ").toLowerCase()
+   395→                ).grow().pad(8).get().keyDown(KeyCode.enter, this::refreshCommunity);
+   396→                t.button(Icon.zoom, Styles.emptyi, this::refreshCommunity).size(54f);
+   397→            }).width((targetWidth() + 5f) * columns()).height(70f).pad(4).row();
+   398→        }
+   399→        hosts.add(coll).width((targetWidth() + 5f) * columns());
+   400→        hosts.row();
+   401→    }
+   402→
+   403→    void refreshLocal(){
+   404→        totalHosts = 0;
+   405→
+   406→        local.clear();
+   407→        local.background(null);
+   408→        local.table(Tex.button, t -> t.label(() -> "[accent]" + Core.bundle.get("hosts.discovering.any") + Strings.animated(Time.time, 4, 10f, ".")).pad(10f)).growX();
+   409→        net.discoverServers(this::addLocalHost, this::finishLocalHosts);
+   410→    }
+   411→
+   412→    void refreshCommunity(){
+   413→        int cur = refreshes;
+   414→
+   415→        global.clear();
+   416→        global.background(null);
+   417→
+   418→        if(!fetchedServers){
+   419→            fetchServers();
+   420→        }
+   421→
+   422→        //if the servers have been fetched, use the fetched list
+   423→        //otherwise use the cached list + the extra servers that may have been included by mods
+   424→        var servers = fetchedServers ? defaultServers : tmpServers.clear().addAll(cachedServers).addAll(defaultServers);
+   425→
+   426→        for(int i = 0; i < servers.size; i ++){
+   427→            ServerGroup group = servers.get((i + servers.size/2) % servers.size);
+   428→            boolean hidden = group.hidden();
+   429→            if(hidden && !showHidden){
+   430→                continue;
+   431→            }
+   432→
+   433→            Table[] groupTable = {null, null};
+   434→
+   435→            boolean favorite = group.favorite();
+   436→            if(group.prioritized){
+   437→                addHeader(groupTable, group, hidden, favorite, false);
+   438→            }else if(favorite){
+   439→                addHeader(groupTable, group, hidden, true, true);//weird behaviour if false?
+   440→            }
+   441→            //table containing all groups
+   442→            for(String address : group.addresses){
+   443→                String resaddress = address.contains(":") ? address.split(":")[0] : address;
+   444→                int resport = address.contains(":") ? Strings.parseInt(address.split(":")[1]) : port;
+   445→                net.pingHost(resaddress, resport, res -> {
+   446→                    if(refreshes != cur) return;
+   447→
+   448→                    //don't recache the texture for a while
+   449→                    if(fontIgnoreDirtyTask == null){
+   450→                        FreeTypeFontData.ignoreDirty = true;
+   451→                        fontIgnoreDirtyTask = Time.runTask(0.6f * 60f, () -> {
+   452→                            FreeTypeFontData.ignoreDirty = false;
+   453→                            fontIgnoreDirtyTask = null;
+   454→                        });
+   455→                    }
+   456→
+   457→                    if(!serverSearch.isEmpty() && !(group.name.toLowerCase().contains(serverSearch)
+   458→                        || Strings.stripColors(res.name.toLowerCase()).contains(serverSearch)
+   459→                        || Strings.stripColors(res.description.toLowerCase()).contains(serverSearch)
+   460→                        || Strings.stripColors(res.mapname.toLowerCase()).contains(serverSearch)
+   461→                        || (res.modeName != null && Strings.stripColors(res.modeName.toLowerCase()).contains(serverSearch)))) return;
+   462→
+   463→                    if(groupTable[0] == null){
+   464→                        addHeader(groupTable, group, hidden, favorite, true);
+   465→                    }else if(!groupTable[0].visible){
+   466→                        addHeader(groupTable, group, hidden, favorite, true);
+   467→                    }
+   468→
+   469→                    boolean needsSort = false;
+   470→
+   471→                    //hub servers are ignored
+   472→                    if(!sortPing && !Strings.stripColors(res.name).toLowerCase(Locale.ROOT).contains("hub") && groupTable[0].userObject instanceof Integer count){
+   473→                        //hack: apply large numerical offset to favorite servers
+   474→                        int actualCount = (count >= favoriteCountOffset ? res.players + favoriteCountOffset : res.players);
+   475→                        needsSort = actualCount > count;
+   476→                        groupTable[0].userObject = Math.max(count, actualCount);
+   477→                    }
+   478→
+   479→                    addCommunityHost(res, groupTable[1]);
+   480→
+   481→                    if(needsSort && !sortPing){
+   482→                        //when the count changes, sort by player count, descending
+   483→                        var oldChildren = tmpElements;
+   484→                        tmpElements.set(global.getChildren());
+   485→                        oldChildren.sort(c -> c instanceof Table t && t.userObject instanceof Integer playerCount ? -playerCount : 0);
+   486→                        global.clearChildren();
+   487→                        for(var child : oldChildren){
+   488→                            global.add(child);
+   489→                            global.row();
+   490→                        }
+   491→                    }
+   492→
+   493→                    groupTable[0].margin(5f);
+   494→                    groupTable[0].pack();
+   495→                }, e -> {});
+   496→            }
+   497→        }
+   498→    }
+   499→
+   500→    void addHeader(Table[] groupTable, ServerGroup group, boolean hidden, boolean favorite, boolean doInit){ // outlined separately
+   501→        if(groupTable[0] == null){
+   502→            global.table(t -> groupTable[0] = t).with(t -> t.userObject = favorite ? favoriteCountOffset : 0).fillX().left().row();
+   503→        }
+   504→        groupTable[0].visible(() -> doInit);
+   505→        if(!doInit){
+   506→            return;
+   507→        }
+   508→
+   509→        groupTable[0].table(head -> {
+   510→            Color col = group.prioritized ? Pal.accent : Color.lightGray;
+   511→            if(!group.name.isEmpty()){
+   512→                head.add(group.name).color(col).padRight(4);
+   513→            }
+   514→            head.image().height(3f).growX().color(col);
+   515→
+   516→            //button for showing/hiding servers
+   517→            ImageButton[] image = {null, null};
+   518→            image[0] = head.button(Icon.star, new ImageButton.ImageButtonStyle(){{
+   519→                imageUpColor = favorite ? Pal.accent : Color.lightGray;
+   520→                imageDownColor = Color.white;
+   521→            }}, () -> {
+   522→                group.setFavorite(!group.favorite());
+   523→                image[0].getStyle().imageUpColor = group.favorite() ? Pal.accent : Pal.lightishGray;
+   524→            }).size(40f).get();
+   525→            image[0].getStyle().imageUpColor = favorite ? Pal.accent : Pal.lightishGray;
+   526→
+   527→            //button for showing/hiding servers
+   528→            image[1] = head.button(hidden ? Icon.eyeOffSmall : Icon.eyeSmall, Styles.grayi, () -> {
+   529→               group.setHidden(!group.hidden());
+   530→               image[1].getStyle().imageUp = group.hidden() ? Icon.eyeOffSmall : Icon.eyeSmall;
+   531→               if(group.hidden() && !showHidden){
+   532→                   groupTable[0].remove();
+   533→               }
+   534→            }).size(40f).get();
+   535→            image[1].addListener(new Tooltip(t -> t.background(Styles.black6).margin(4).label(() -> !group.hidden() ? "@server.shown" : "@server.hidden")));
+   536→        }).width(targetWidth() * columns()).padBottom(-2).row();
+   537→
+   538→        groupTable[1] = groupTable[0].row().table().top().left().grow().get();
+   539→    }
+   540→
+   541→    int columns(){
+   542→        return Mathf.clamp((int)((Core.graphics.getWidth() / Scl.scl() * 0.9f) / targetWidth()), 1, 4);
+   543→    }
+   544→
+   545→    void addCommunityHost(Host host, Table container){
+   546→        global.background(null);
+   547→        String versionString = getVersionString(host);
+   548→        float w = targetWidth();
+   549→
+   550→        container.left().top();
+   551→
+   552→        Button[] button = {null};
+   553→
+   554→        button[0] = container.button(b -> {}, style, () -> {
+   555→            if(button[0].childrenPressed()) return;
+   556→
+   557→            Events.fire(new ClientPreConnectEvent(host));
+   558→            if(!Core.settings.getBool("server-disclaimer", false)){
+   559→                ui.showCustomConfirm("@warning", "@servers.disclaimer", "@ok", "@back", () -> {
+   560→                    Core.settings.put("server-disclaimer", true);
+   561→                    safeConnect(host.address, host.port, host.version);
+   562→                }, () -> {
+   563→                    Core.settings.put("server-disclaimer", false);
+   564→                });
+   565→            }else{
+   566→                safeConnect(host.address, host.port, host.version);
+   567→            }
+   568→        }).width(w).padBottom(7).padRight(4f).top().left().growY().uniformY().get();
+   569→
+   570→        Table inner = new Table(Tex.whiteui);
+   571→        inner.setColor(Pal.gray);
+   572→
+   573→        button[0].clearChildren();
+   574→        button[0].add(inner).height(45f).growX();
+   575→
+   576→        inner.add(host.name + "   " + versionString).left().padLeft(10f).wrap().style(Styles.outlineLabel).growX();
+   577→
+   578→        inner.button(Icon.add, Styles.emptyi, () -> {
+   579→            Server server = new Server();
+   580→            server.setIP(host.address + ":" + host.port);
+   581→            servers.add(server);
+   582→            saveServers();
+   583→            setupRemote();
+   584→            refreshRemote();
+   585→        }).margin(3f).pad(8f).padRight(4f).top().right();
+   586→
+   587→        button[0].row();
+   588→
+   589→        buildServer(host, button[0].table(t -> {}).grow().get(), false, false);
+   590→
+   591→        if((container.getChildren().size) % columns() == 0){
+   592→            container.row();
+   593→        }
+   594→    }
+   595→
+   596→    void finishLocalHosts(){
+   597→        if(totalHosts == 0){
+   598→            local.clear();
+   599→            local.background(Tex.button);
+   600→            local.add("@hosts.none").pad(10f);
+   601→            local.add().growX();
+   602→            local.button(Icon.refresh, this::refreshLocal).pad(-12f).padLeft(0).size(70f);
+   603→        }else{
+   604→            local.background(null);
+   605→        }
+   606→    }
+   607→
+   608→    void addLocalHost(Host host){
+   609→        if(totalHosts == 0){
+   610→            local.clear();
+   611→        }
+   612→        local.background(null);
+   613→        totalHosts++;
+   614→        float w = targetWidth();
+   615→
+   616→        if((local.getChildren().size) % columns() == 0){
+   617→            local.row();
+   618→        }
+   619→
+   620→        local.button(b -> buildServer(host, b, true, true), style, () -> {
+   621→            Events.fire(new ClientPreConnectEvent(host));
+   622→            safeConnect(host.address, host.port, host.version);
+   623→        }).width(w).top().left().pad(2f).growY();
+   624→    }
+   625→
+   626→    public void connect(String ip, int port){
+   627→        if(player.name.trim().isEmpty()){
+   628→            ui.showInfo("@noname");
+   629→            return;
+   630→        }
+   631→
+   632→        ui.loadfrag.show("@connecting");
+   633→
+   634→        ui.loadfrag.setButton(() -> {
+   635→            ui.loadfrag.hide();
+   636→            netClient.disconnectQuietly();
+   637→        });
+   638→
+   639→        ui.editor.hide();
+   640→
+   641→        Time.runTask(2f, () -> {
+   642→            logic.reset();
+   643→            net.reset();
+   644→            Vars.netClient.beginConnecting();
+   645→            net.connect(lastIp = ip, lastPort = port, () -> {
+   646→                if(net.client()){
+   647→                    hide();
+   648→                    add.hide();
+   649→                }
+   650→            });
+   651→        });
+   652→    }
+   653→
+   654→    public void reconnect(){
+   655→        if(lastIp == null || lastIp.isEmpty()) return;
+   656→        ui.loadfrag.show("@reconnecting");
+   657→
+   658→        ping = Timer.schedule(() -> {
+   659→            net.pingHost(lastIp, lastPort, host -> {
+   660→                if(ping == null) return;
+   661→                ping.cancel();
+   662→                ping = null;
+   663→                connect(lastIp, lastPort);
+   664→            }, exception -> {});
+   665→        }, 1, 1);
+   666→
+   667→        ui.loadfrag.setButton(() -> {
+   668→            ui.loadfrag.hide();
+   669→            if(ping == null) return;
+   670→            ping.cancel();
+   671→            ping = null;
+   672→        });
+   673→    }
+   674→
+   675→    void safeConnect(String ip, int port, int version){
+   676→        if(version != Version.build && Version.build != -1 && version != -1){
+   677→            ui.showInfo("[scarlet]" + (version > Version.build ? KickReason.clientOutdated : KickReason.serverOutdated) + "\n[]" +
+   678→                Core.bundle.format("server.versions", Version.build, version));
+   679→        }else{
+   680→            connect(ip, port);
+   681→        }
+   682→    }
+   683→
+   684→    float targetWidth(){
+   685→        return Math.min(Core.graphics.getWidth() / Scl.scl() * 0.9f, 550f);
+   686→    }
+   687→
+   688→    @SuppressWarnings("unchecked")
+   689→    private void loadServers(){
+   690→        sortPing = Core.settings.getBool("sort-servers-ping", true);
+   691→        servers = Core.settings.getJson("servers", Seq.class, Server.class, Seq::new);
+   692→
+   693→        //load imported legacy data
+   694→        if(Core.settings.has("server-list")){
+   695→            servers = LegacyIO.readServers();
+   696→            Core.settings.remove("server-list");
+   697→        }
+   698→
+   699→        fetchServers();
+   700→    }
+   701→
+   702→    public static void fetchServers(){
+   703→        var urls = Version.type.equals("bleeding-edge") || Vars.forceBeServers ? serverJsonBeURLs : serverJsonURLs;
+   704→
+   705→        if(Core.settings.getBool("communityservers", true)){
+   706→            try{
+   707→                if(!loadedServerCache && serverCacheFile.exists()){
+   708→                    loadedServerCache = true;
+   709→                    cachedServers.addAll(parseServerString(serverCacheFile.readString()));
+   710→                }
+   711→            }catch(Exception e){
+   712→                Log.err("Failed to load cached server file", e);
+   713→            }
+   714→
+   715→            fetchServers(urls, 0);
+   716→        }
+   717→    }
+   718→
+   719→    private static void fetchServers(String[] urls, int index){
+   720→        if(index >= urls.length) return;
+   721→
+   722→        Http.get(urls[index])
+   723→        .error(t -> {
+   724→            if(fetchedServers) return;
+   725→
+   726→            if(index < urls.length - 1){
+   727→                //attempt fetching from the next URL upon failure
+   728→                fetchServers(urls, index + 1);
+   729→            }else{
+   730→                Log.err("Failed to fetch community servers", t);
+   731→            }
+   732→        })
+   733→        .submit(result -> {
+   734→            if(fetchedServers) return;
+   735→
+   736→            String text = result.getResultAsString();
+   737→            Seq<ServerGroup> servers = parseServerString(text);
+   738→            //modify default servers on main thread
+   739→            Core.app.post(() -> {
+   740→                if(fetchedServers) return;
+   741→
+   742→                //cache the server list to a file, so it can be loaded in case of an outage later
+   743→                try{
+   744→                    serverCacheFile.writeString(text);
+   745→                }catch(Exception e){
+   746→                    Log.err("Failed to write server cache", e);
+   747→                }
+   748→                defaultServers.addAll(servers);
+   749→                fetchedServers = true;
+   750→                Log.info("Fetched @ community servers.", defaultServers.sum(s -> s.addresses.length));
+   751→            });
+   752→        });
+   753→    }
+   754→
+   755→    private static Seq<ServerGroup> parseServerString(String str){
+   756→        Jval val = Jval.read(str);
+   757→        Seq<ServerGroup> servers = new Seq<>();
+   758→        val.asArray().each(child -> {
+   759→            String name = child.getString("name", "");
+   760→            boolean prioritized = child.getBool("prioritized", false);
+   761→            String[] addresses;
+   762→            if(child.has("addresses") || (child.has("address") && child.get("address").isArray())){
+   763→                addresses = (child.has("addresses") ? child.get("addresses") : child.get("address")).asArray().map(Jval::asString).toArray(String.class);
+   764→            }else{
+   765→                addresses = new String[]{child.getString("address", "<invalid>")};
+   766→            }
+   767→            servers.add(new ServerGroup(name, addresses, prioritized));
+   768→        });
+   769→        servers.shuffle();
+   770→        return servers;
+   771→    }
+   772→
+   773→    private void saveServers(){
+   774→        Core.settings.putJson("servers", Server.class, servers);
+   775→    }
+   776→
+   777→    private String getVersionString(Host host){
+   778→        if(host.version == -1){
+   779→            return Core.bundle.format("server.version", Core.bundle.get("server.custombuild"), "");
+   780→        }else if(host.version == 0){
+   781→            return Core.bundle.get("server.outdated");
+   782→        }else if(host.version < Version.build && Version.build != -1){
+   783→            return "\n" + Core.bundle.format("server.version", host.version, host.versionType) + " " + Core.bundle.get("server.outdated");
+   784→        }else if(host.version > Version.build && Version.build != -1){
+   785→            return "\n" + Core.bundle.format("server.version", host.version, host.versionType) + " " + Core.bundle.get("server.outdated.client");
+   786→        }else if(host.version == Version.build && Version.type.equals(host.versionType)){
+   787→            //not important
+   788→            return "";
+   789→        }else{
+   790→            return Core.bundle.format("server.version", host.version, "official".equals(host.versionType) ? "" : host.versionType);
+   791→        }
+   792→    }
+   793→
+   794→    public static class Server{
+   795→        public String ip;
+   796→        public int port;
+   797→
+   798→        transient Table content;
+   799→        transient Host lastHost;
+   800→
+   801→        void setIP(String ip){
+   802→            try{
+   803→                boolean isIpv6 = Strings.count(ip, ':') > 1;
+   804→                if(isIpv6 && ip.lastIndexOf("]:") != -1 && ip.lastIndexOf("]:") != ip.length() - 1){
+   805→                    int idx = ip.indexOf("]:");
+   806→                    this.ip = ip.substring(1, idx);
+   807→                    this.port = Integer.parseInt(ip.substring(idx + 2));
+   808→                }else if(!isIpv6 && ip.lastIndexOf(':') != -1 && ip.lastIndexOf(':') != ip.length() - 1){
+   809→                    int idx = ip.lastIndexOf(':');
+   810→                    this.ip = ip.substring(0, idx);
+   811→                    this.port = Integer.parseInt(ip.substring(idx + 1));
+   812→                }else{
+   813→                    this.ip = ip;
+   814→                    this.port = Vars.port;
+   815→                }
+   816→            }catch(Exception e){
+   817→                this.ip = ip;
+   818→                this.port = Vars.port;
+   819→            }
+   820→        }
+   821→
+   822→        String displayIP(){
+   823→            if(Strings.count(ip, ':') > 1){
+   824→                return port != Vars.port ? "[" + ip + "]:" + port : ip;
+   825→            }else{
+   826→                return ip + (port != Vars.port ? ":" + port : "");
+   827→            }
+   828→        }
+   829→
+   830→        public Server(){
+   831→        }
+   832→    }
+   833→}
+   834→

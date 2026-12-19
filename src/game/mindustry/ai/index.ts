@@ -16,14 +16,26 @@
  *     evoke/incite/emanate -> BuilderAI(true, coreFleeRange=500f), all teams
  *                        (L4342/L4408/L4487)
  *     *-missile (anthicus/quell/disrupt, MissileUnitType.java L23) -> MissileAI
+ *     assembly-drone -> AssemblerAI (L4596, ALL teams — controller prov
+ *                        directly, playerControllable=false)
+ *
+ * W19-R2 NOTE (F39, Java UnitType.java L278-281): units that only override
+ *   aiController (crawler/oct/quell/disrupt/renale/latum) keep the DEFAULT
+ *   controller prov `!playerControllable || (u.team.isAI() && !rtsAi) ?
+ *   aiController.get() : new CommandAI()` — all six are playerControllable,
+ *   so player-team spawns get CommandAI (commandable!), AI-team (non-rts)
+ *   spawns get the dedicated AI. Previously this port installed the
+ *   dedicated AI unconditionally → player-team oct/quell/... were
+ *   non-commandable (#17 regression).
  *
  * This port's Unit keeps a STRING controller state (entities/unit.ts L159),
  * so this module is the bridge: a unit-type-name → AI-factory map plus a
  * WeakMap holding the live controller state per unit. entities/unit.ts and
  * game/waves.ts consult it through runUnitAI()/assignSpawnAI().
  *
- * Default controllers (GroundAI/FlyingAI for unlisted types) remain the
- * existing 'attack' string state in entities/unit.ts.
+ * Default controllers since W21-B2: AI-team units WITHOUT a dedicated AI get
+ * the REAL GroundAI/FlyingAI classes here (Java UnitType.java L278-281) — the
+ * string 'attack' state remains only as the player-team CommandAI stand-in.
  *
  * BATCH 2 (W10-C4b-R2):
  *  - CommandAI (+UnitCommand/UnitStance content, command queue, formation
@@ -47,6 +59,14 @@ import { CommandAI } from '@/game/mindustry/ai/types/command-ai';
 import { BuilderAI } from '@/game/mindustry/ai/types/builder-ai';
 import { MinerAI } from '@/game/mindustry/ai/types/miner-ai';
 import { MissileAI } from '@/game/mindustry/ai/types/missile-ai';
+// W21-B2: default controllers for AI-team units without a dedicated AI —
+// Java UnitType.java L278-281 `aiController = () -> !flying ? new GroundAI()
+// : new FlyingAI()`. Imported at top (the bottom re-export does not bind).
+import { FlyingAI } from '@/game/mindustry/ai/types/flying-ai';
+import { GroundAI } from '@/game/mindustry/ai/types/ground-ai';
+// W19-R2 wiring (W18-A6 10:53 lost, rebuilt): AssemblerAI for the Erekir
+// assembly drone (Java UnitTypes.java L4596 `controller = u -> new AssemblerAI()`).
+import { AssemblerAI } from '@/game/mindustry/ai/types/assembler-ai';
 import { clearPlans, updateUnitBuilding } from '@/game/mindustry/ai/plans';
 import { Events, UnitDamageEvent } from '@/game/mindustry/core/events';
 
@@ -59,15 +79,22 @@ import { Events, UnitDamageEvent } from '@/game/mindustry/core/events';
 export type AIFactory = (unit: Unit) => AIController;
 
 export const unitAiFactories: Record<string, AIFactory> = {
-  // Serpulo
-  crawler: () => new SuicideAI(),
-  oct: () => new DefenderAI(),
-  // Erekir
-  quell: () => new FlyingFollowAI(),
-  disrupt: () => new FlyingFollowAI(),
-  renale: () => new HugAI(),
-  latum: () => new HugAI(),
+  // Serpulo — F39 (W19-R2): default controller prov semantics
+  // (UnitType.java L278-281): dedicated AI only for AI teams without rtsAi;
+  // player teams get CommandAI so the units stay commandable (#17).
+  crawler: (u) => (u.team.isAI() && !u.team.rules().rtsAi ? new SuicideAI() : new CommandAI()),
+  oct: (u) => (u.team.isAI() && !u.team.rules().rtsAi ? new DefenderAI() : new CommandAI()),
+  // Erekir — same F39 split
+  quell: (u) => (u.team.isAI() && !u.team.rules().rtsAi ? new FlyingFollowAI() : new CommandAI()),
+  disrupt: (u) => (u.team.isAI() && !u.team.rules().rtsAi ? new FlyingFollowAI() : new CommandAI()),
+  renale: (u) => (u.team.isAI() && !u.team.rules().rtsAi ? new HugAI() : new CommandAI()),
+  latum: (u) => (u.team.isAI() && !u.team.rules().rtsAi ? new HugAI() : new CommandAI()),
+  // manifold: controller prov for ALL teams (UnitTypes.java L4568)
   manifold: () => new CargoAI(),
+  // assembly drone: AssemblerAI for ALL teams (UnitTypes.java L4596 —
+  // `controller = u -> new AssemblerAI()`; UnitAssemblerBuild reads
+  // inPosition() to advance assembly, UnitAssembler.java L516/L639)
+  'assembly-drone': () => new AssemblerAI(),
   // core builder units (Java UnitTypes.java L2481/L2532/L2583:
   // `u.team.isAI() ? new BuilderAI(true, 400f) : new CommandAI()`)
   alpha: (u) => (u.team.isAI() ? new BuilderAI(true, 400) : new CommandAI()),
@@ -110,12 +137,24 @@ const controllers = new WeakMap<Unit, AIController>();
  * dedicated AI, or null when the type has none (default Ground/FlyingAI —
  * the port's 'attack' state) or the unit is player-controlled (CommandAI /
  * Player — the port's 'idle'/'move'/'attack' states).
+ *
+ * W21-B2: for units WITHOUT a dedicated factory, the DEFAULT controller prov
+ * (UnitType.java L278-281) still applies: `!playerControllable ||
+ * (u.team.isAI() && !rtsAi) ? aiController.get() : new CommandAI()` — every
+ * vanilla type is playerControllable, so AI-team units get the default
+ * GroundAI/FlyingAI (previously they fell through to the string 'attack'
+ * approximation — W21-A4 handover #1). Player-team units keep the port's
+ * lazy-CommandAI convention ('attack' until the first order).
  */
 export function assignSpawnAI(unit: Unit): boolean {
   if (unit.player != null) return false;
   const factory = unitAiFactories[unit.type.name];
-  if (factory == null) return false;
-  const ai = factory(unit);
+  const ai = factory != null
+    ? factory(unit)
+    : (unit.team.isAI() && !unit.team.rules().rtsAi
+        ? (unit.type.flying ? new FlyingAI() : new GroundAI())
+        : null);
+  if (ai == null) return false;
   ai.setUnit(unit);
   controllers.set(unit, ai);
   return true;
@@ -149,6 +188,25 @@ export function getOrAssignCommandAI(unit: Unit): CommandAI | null {
   ai.setUnit(unit);
   controllers.set(unit, ai);
   return ai;
+}
+
+/**
+ * Java UnitComp.isCommandable / allowCommand (UnitComp.java L498-506 — in
+ * v159.7 both are `controller instanceof CommandAI`). Port semantics under
+ * the lazy install (getOrAssignCommandAI above): a unit with NO installed
+ * controller is commandable — in Java its spawn default IS a CommandAI
+ * (UnitType.java L278-281 controller prov) and the port materializes one on
+ * the first order — while a unit with an installed NON-CommandAI controller
+ * is NOT commandable: evoke/incite/emanate (BuilderAI, UnitTypes.java
+ * L4342/L4408/L4487), manifold (CargoAI, L4569) and precept (AssemblerAI,
+ * L4596) install their controller for EVERY team, and LogicAI/possessed
+ * units replace it entirely. W18-A6: this replaces the previous
+ * `u.player == null` approximation in every input-layer commandable gate.
+ */
+export function isUnitCommandable(unit: Unit): boolean {
+  if (unit.player != null) return false;
+  const ai = controllers.get(unit);
+  return ai == null || ai instanceof CommandAI;
 }
 
 /**
@@ -212,3 +270,8 @@ export { layerGround, layerLegs, layerFlying } from '@/game/mindustry/ai/types/c
 export { BuilderAI } from '@/game/mindustry/ai/types/builder-ai';
 export { MinerAI } from '@/game/mindustry/ai/types/miner-ai';
 export { MissileAI } from '@/game/mindustry/ai/types/missile-ai';
+// W19-R2 wiring (W18-A6 10:53 lost, rebuilt): PrebuildAI is BuilderAI's
+// prebuildAi-rule fallback (BuilderAI.java L242-246; sortPlans orders the
+// team's BlockPlan queue — BlockIndexer.java L123-124).
+export { PrebuildAI, sortPlans } from '@/game/mindustry/ai/types/prebuild-ai';
+export { AssemblerAI } from '@/game/mindustry/ai/types/assembler-ai';

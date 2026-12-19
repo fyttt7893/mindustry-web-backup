@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * InputHandler / DesktopInput — port of mindustry.input.InputHandler +
+     3→ * mindustry.input.DesktopInput (v159.7), exposed as the `control` singleton
+     4→ * (the mindustry.core.Control input subset used by the UI).
+     5→ *
+     6→ * SOURCES:
+     7→ *   /home/z/mindustry-ref/mindustry/core/src/mindustry/input/InputHandler.java
+     8→ *     (validPlace/validBreak/tryPlaceBlock/tryBreakBlock, BuildPlan drawing,
+     9→ *      line placement, removeSelection, updateLine, command mode basics,
+    10→ *      checkConfigTap/tryTapPlayer/canTapPlayer/tryBeginMine/tryStopMine/
+    11→ *      canMine/tryRepairDerelict/tryDropItems L1968-2314 — the player tap
+    12→ *      dispatch chain of DesktopInput.java L695-740, incl. the mining beam
+    13→ *      draw (UnitType.drawMiningBeam) from the overlay pass)
+    14→ *   /home/z/mindustry-ref/mindustry/core/src/mindustry/input/DesktopInput.java
+    15→ *     (camera movement + zoom, pollInputPlayer, rotation, break mode, ESC)
+    16→ *   /home/z/mindustry-ref/mindustry/core/src/mindustry/world/Build.java
+    17→ *     (validPlaceIgnoreUnits / contactsShallows / validBreak)
+    18→ *   /home/z/mindustry-ref/mindustry/core/src/mindustry/world/blocks/ConstructBlock.java
+    19→ *     (construct/deconstruct item accounting — now in world/blocks/buildblock.ts,
+    20→ *      W11-A1; this file only drives the player unit's BuilderComp-lite)
+    21→ *   /home/z/mindustry-ref/mindustry/core/src/mindustry/entities/comp/PlayerComp.java
+    22→ *     (player unit respawn) and BuilderComp.java (plan execution)
+    23→ *   /home/z/mindustry-ref/mindustry/core/src/mindustry/entities/units/BuildPlan.java
+    24→ *
+    25→ * SIBLING CONTRACT (core/game.ts): this module binds the real ControlApi via
+    26→ * `bindControl()` — `control.pickBlock(block)`, `control.selectedBlock()`
+    27→ * (returns the Block being placed), `control.isPlacing()`,
+    28→ * `control.cancelPlace()` and `control.begin()`. The tapped Building for UI
+    29→ * config panels is `control.selectedBuild()` (this file's task contract calls
+    30→ * it selectedBlock(); the UI block bar needs the placing Block, so the
+    31→ * Building variant is renamed — see final report).
+    32→ *
+    33→ * DEVIATIONS (documented):
+    34→ * - No arc multi-processor input: the Scene stays the sole DOM input
+    35→ *   processor; this handler is POLL-based (Core.input state), like
+    36→ *   DesktopInput. The mouse wheel is captured with its own canvas listener
+    37→ *   (the arc port routes wheel events to the Scene only).
+    38→ * - Middle mouse: drag = camera pan, click (no drag) = pick block under
+    39→ *   cursor (Java: pick = mouseMiddle; pan = mouseForward/mouseBack buttons).
+    40→ * - Build plans are executed through REAL construction sites (W11-A1):
+    41→ *   a place/break plan is only a GHOST until the player unit comes within
+    42→ *   type.buildRange and the core has ≥1 of every requirement — then
+    43→ *   updateBuildPlans opens the ConstructBuild on its tile (Build.beginPlace /
+    44→ *   beginBreak → build1..16) and registers the unit as the site's builder
+    45→ *   (ONE active site at a time, like BuilderComp's single buildPlan() head;
+    46→ *   the site consumes requirements per frame at the sum of its builders'
+    47→ *   buildSpeeds — world/blocks/buildblock.ts, 1:1 ConstructBlock accounting).
+    48→ *   The old "core builder" that progressed plans without a world site was
+    49→ *   removed. The Sounds.loopBuild loop is not ported (no audio loop manager).
+    50→ * - In sandbox (infiniteResources) placement/breaking is INSTANT (task
+    51→ *   simplification; Java keeps builder latency in sandbox).
+    52→ * - ESC is NOT a placement cancel — Java Binding.deselect = mouseRight only
+    53→ *   (Binding.java L19; DesktopInput L733-738); ESC is Binding.menu → the pause
+    54→ *   menu (Control.java L743-752, owned by hud.ts). The port-only ESC cancel
+    55→ *   was removed for 1:1 (W12-A8): in vanilla, ESC while placing opens the
+    56→ *   menu and the block STAYS selected behind it.
+    57→ * - Schematic PLACEMENT is ported (useSchematic/selectPlans, W10-G17-R2):
+    58→ *   the ghosts follow the cursor (DesktopInput L596-599), click stamps them
+    59→ *   (flushPlans), scroll rotates (rotatePlans), Z/X flips (flipPlans),
+    60→ *   right-click clears (DesktopInput L736-738 — deselect = mouseRight, ESC
+    61→ *   is the menu key, see above). Drag-select CREATION of
+    62→ *   schematics from the world (DesktopInput selectSchematics L768-788) and
+    63→ *   the floating "@schematic.add" save hint are not ported.
+    64→ * - Rotation is scroll-only, like Java (Binding.rotate = scroll axis,
+    65→ *   Binding.java L27): scroll rotates the ghost / rebuilds the dragged line
+    66→ *   (DesktopInput L832-844, first notch locks the line to the drag direction,
+    67→ *   L758-765); R (Binding.rotatePlaced) held + scroll quick-rotates the
+    68→ *   placed rotate+quickRotate block under the cursor (DesktopInput L894-896
+    69→ *   → InputHandler.rotateBlock L686-702) and suppresses zoom (L478-482).
+    70→ *   (The port's former R-alone rotate/quick-rotate was a deviation, W12-A8.)
+    71→ * - Line placement follows InputHandler.iterateLine: straight lines by
+    72→ *   default, L-Ctrl (Binding.diagonalPlacement) for diagonal placement with
+    73→ *   A* conveyor pathfinding ("conveyorpathfinding" default on) and
+    74→ *   Bresenham no-diagonal lines for everything else; the first scroll notch
+    75→ *   during a dragged line locks its rotation (overrideLineRotation).
+    76→ * - The mine beam (UnitType.drawMining) is drawn in the overlay pass
+    77→ *   (Layer.overlayUI) instead of inside UnitType.draw at
+    78→ *   Layer.flyingUnit+0.1: unitrenderer.ts is outside this file's ownership
+    79→ *   and the port's batch is pass-ordered, so the beam renders above
+    80→ *   units/effects instead of just above flying units (W10-A1).
+    81→ */
+    82→import { Core } from '@/game/core';
+    83→import { KeyCode } from '@/game/arc/input/input';
+    84→import { Mathf, Vec2, Rect } from '@/game/arc/util/math'; // W17-A7: Rect — camera.bounds (selectTypedUnits/selectAllUnits)
+    85→import { Time } from '@/game/arc/util/time';
+    86→import { SystemCursor, cursor as setCursor } from '@/game/arc/graphics/cursor';
+    87→import type { Cursor } from '@/game/arc/graphics/cursor';
+    88→import { Draw, Lines, Fill } from '@/game/arc/graphics/batch';
+    89→import { getSound } from '@/game/arc/audio/audio';
+    90→import { lastViewPos } from '@/game/mindustry/io/saveio';
+    91→import { logicCutsceneState } from '@/game/mindustry/logic/env-binding'; // W12-R10 D1
+    92→import { state } from '@/game/mindustry/core/state';
+    93→import { Events, LineConfirmEvent, ResetEvent, BlockBuildBeginEvent, BuildRotateEvent, Trigger, UnitControlEvent, UnitChangeEvent, SaveLoadEvent } from '@/game/mindustry/core/events'; // W17-A7: Trigger.unitCommandChange/Position/Attack; W21-A4: possession events + SaveLoadEvent → checkUnit (Control.java L108-110)
+    94→import type { UnitRef } from '@/game/mindustry/core/events'; // W21-A4: UnitChangeEvent fires with a null unit (PlayerComp.java L318)
+    95→import { Team } from '@/game/mindustry/core/teams';
+    96→import { Vars } from '@/game/mindustry/core/vars';
+    97→import { content, ContentType } from '@/game/mindustry/core/content';
+    98→import { world, World } from '@/game/mindustry/world/world';
+    99→import type { FloorBlock } from '@/game/mindustry/world/tile';
+   100→import { Geometry, Point2, Tile } from '@/game/mindustry/world/tile';
+   101→import { ConveyorBuild, ConduitBuild, drawAutotilerPlanRegion } from '@/game/mindustry/world/blocks/distribution';
+   102→// W17-A4: AutotilerPlan — the structural plan shape getTiling/drawPlanRegion
+   103→// need (no import cycle: distribution.ts never imports this module).
+   104→import type { AutotilerPlan } from '@/game/mindustry/world/blocks/distribution';
+   105→// W11-A1c B2: the line-placement junction pass needs the transport block
+   106→// families (Conveyor/Conduit getReplacement — Java Conveyor.java L112-121 /
+   107→// Conduit.java L123-131).
+   108→import { ConveyorBlock, ConduitBlock, GenericDrill, JunctionBlock, LiquidJunctionBlock, BaseTurretBlock, PowerNodeBlock, BeamNodeBlock, LightBlockDef, ItemBridgeBlock, DirectionBridgeBlock, DuctBridgeBlock, StackConveyorBlock, DuctBlock, FloorBlock as FloorBlockDef, OverlayFloorBlock } from '@/game/mindustry/content/blocks-def'; // W13-R2b D1 + W15-F7 line-mode families + W15-P1 (F8b) floor placement branch
+   109→// W11-A1b ConstructBlock (build sites): the plan queue drives REAL world
+   110→// construction sites — updateBuildPlans opens one lazily when the player unit
+   111→// is in range (Build.beginPlace/beginBreak); the site owns the consumption
+   112→// accounting (moved out of this file) and this handler registers the unit as
+   113→// its builder (one active site at a time, like BuilderComp's plan head).
+   114→import {
+   115→  ConstructBuild,
+   116→  constructFinish,
+   117→  deconstructFinish,
+   118→  placeBlockSite,
+   119→  deconstructSite,
+   120→  flipSiteToDeconstruct,
+   121→  flipSiteToConstruct,
+   122→  setConstructTapHandler,
+   123→} from '@/game/mindustry/world/blocks/buildblock';
+   124→import { Blocks } from '@/game/mindustry/content/blocks';
+   125→import { Liquids } from '@/game/mindustry/content/liquids';
+   126→import { CoreBlockDef } from '@/game/mindustry/content/blocks-def';
+   127→import { BuildVisibility } from '@/game/mindustry/world/block';
+   128→import type { Block } from '@/game/mindustry/world/block';
+   129→import type { Building } from '@/game/mindustry/world/building';
+   130→import { UnitTypes } from '@/game/mindustry/content/units';
+   131→import type { UnitType } from '@/game/mindustry/content/units';
+   132→import { Groups, Angles2 } from '@/game/mindustry/entities/groups';
+   133→import type { Unit, BuildPlanView } from '@/game/mindustry/entities/unit';
+   134→// W17-A6 (R9-6a/R9-6b): the player unit's BuilderComp surface (Java keeps
+   135→// plans ON player.unit(); this port keeps them on the input handler — the
+   136→// probe bridges unit.activelyBuilding()/buildPlan() to impl).
+   137→import { setPlayerBuilderProbe } from '@/game/mindustry/entities/unit';
+   138→import { Fx, Pal } from '@/game/mindustry/entities/effects';
+   139→import { Layer } from '@/game/mindustry/graphics/layer';
+   140→import { findRegion } from '@/game/mindustry/world/blocks/behavior-bridge';
+   141→// W12-A8: the ghost's block.drawPlace call (Java DesktopInput.java L211) —
+   142→// Drill/BeamDrill/Pump placement previews (production.ts dispatch, W12-A4);
+   143→// production does not import this module, so no cycle.
+   144→import { drawBlockPlace, drillDrawPlanConfig } from '@/game/mindustry/world/blocks/production';
+   145→import { drawPowerNodePlanConfigTop } from '@/game/mindustry/world/blocks/powerblocks'; // W12-A3c P4
+   146→import { Drawf } from '@/game/mindustry/graphics/drawf'; // W12-F1 R6: canonical selected/dashLineDst
+   147→import { renderer } from '@/game/mindustry/graphics/renderer';
+   148→import { blockConfig, planConfig } from '@/game/mindustry/ui/blockconfig';
+   149→import { blockInv } from '@/game/mindustry/ui/blockinv';
+   150→// G17 (schematic placement): the tagged .msch config → runtime-value
+   151→// converter + the Schematic type. dialogs-schematics already imports
+   152→// `control` from this module (runtime-only, callback-deferred — see its
+   153→// import note there), so this edge adds no new cycle: inputhandler → ui/ui
+   154→// → dialogs-schematics → inputhandler exists either way, and schemConfigValue
+   155→// is a hoisted function declaration that is only CALLED at runtime (never at
+   156→// module init) — safe in both module evaluation orders.
+   157→import { schemConfigValue, createSchematicFromWorld } from '@/game/mindustry/ui/dialogs-schematics';
+   158→import type { Schematic } from '@/game/mindustry/ui/dialogs-schematics';
+   159→import { bindControl } from '@/game/mindustry/core/game';
+   160→import { MobileInput } from '@/game/mindustry/input/mobileinput'; // W14-M1: Control.java L371-375 mobile branch
+   161→import { chatfrag, minimapfrag } from '@/game/mindustry/ui/hud';
+   162→// (chatfrag/minimapfrag: hud.ts is already in this module's transitive import
+   163→// graph via core/game → ui/ui → ui/hud, so these direct imports add no new
+   164→// cycle; both are only read at runtime, never at module init.)
+   165→import { UI } from '@/game/mindustry/ui/ui';
+   166→import { settings } from '@/game/arc/settings';
+   167→import { Color } from '@/game/arc/graphics/color';
+   168→import { Interval } from '@/game/mindustry/world/building'; // W21-A4: InputHandler.controlInterval (L86)
+   169→import { contentUnlockedNow, placementUnlocked } from '@/game/mindustry/game/research';
+   170→import { fogControl } from '@/game/mindustry/game/fogcontrol'; // W14-FOG3 G4: Build.validPlace static-fog term
+   171→import { getOrAssignCommandAI, getUnitAI, isUnitCommandable, CommandAI, CommandGroup, UnitCommands, collisionLayer } from '@/game/mindustry/ai'; // W10-C4b-R2 Diff A: command mode → CommandAI (W18-A6: isUnitCommandable — UnitComp.isCommandable)
+   172→import type { UnitCommandDef } from '@/game/mindustry/ai'; // W21-A4: PlayerComp.lastCommand (possession)
+   173→// W17-A7: drawCommanded ground/flying passes queue at the renderer's static-Z
+   174→// boundaries (blockrenderer queueZDraw flushes at Layer.groundUnit / bullet).
+   175→import { queueZDraw } from '@/game/mindustry/graphics/blockrenderer';
+   176→import type { Teamc } from '@/game/mindustry/ai/aicontroller'; // W12-R4 D9: commandTap attack target (Unit | Building)
+   177→
+   178→const tilesize = Vars.tilesize;
+   179→
+   180→/** Java InputHandler.java L55 — playerSelectRange (desktop; mobile is 17). */
+   181→const playerSelectRange = 11;
+   182→
+   183→/** Java PlaceMode (subset used by DesktopInput + the two MobileInput-only
+   184→ *  selection modes, MobileInput.java L539/L581/L590). */
+   185→export enum PlaceMode {
+   186→  none,
+   187→  placing,
+   188→  breaking,
+   189→  /** MobileInput schematic drag-capture (long-press drag in schematic mode). */
+   190→  schematicSelect,
+   191→  /** MobileInput rubble-rebuild drag (rebuildArea not ported yet). */
+   192→  rebuildSelect,
+   193→}
+   194→
+   195→// ---------------------------------------------------------------------------
+   196→// BuildPlan (mindustry.entities.units.BuildPlan)
+   197→// ---------------------------------------------------------------------------
+   198→
+   199→/** A minimal rect (arc Rect equivalent) for placement-bounds math. */
+   200→export interface BoundsRect {
+   201→  x: number;
+   202→  y: number;
+   203→  w: number;
+   204→  h: number;
+   205→}
+   206→
+   207→/** A build plan — either a place plan (block != null) or a break plan. */
+   208→export class BuildPlan {
+   209→  x: number;
+   210→  y: number;
+   211→  rotation: number;
+   212→  block: Block | null;
+   213→  breaking: boolean;
+   214→  config: unknown = null;
+   215→
+   216→  /** Java BuildPlan.worldContext (BuildPlan.java): true in gameplay (only the
+   217→   * schematic-icon FBO render sets false, Schematics.java L269) — getTiling's
+   218→   * checkWorld flag for autotiler ghost blending. W17-A4. */
+   219→  worldContext = true;
+   220→
+   221→  /** Last progress (0..1 for place plans; 1..0 for break plans). */
+   222→  progress = 0;
+   223→  /** Whether construction has started for this plan. */
+   224→  initialized = false;
+   225→  stuck = false;
+   226→
+   227→  /** Java BuildPlan.animScale (BuildPlan.java L33, default 0): the visual
+   228→   *  scale used only for rendering — MobileInput lerps it 0→1 for newly
+   229→   *  tapped select plans (the pop-in) and →0 for cancelled ones (the
+   230→   *  shrink-out); Block.drawPlan multiplies Draw.scl by it (Block.java
+   231→   *  L834-837). W18-A1 item 34. */
+   232→  animScale = 0;
+   233→
+   234→  /** ConstructBuild accounting state. */
+   235→  acc: number[] = [];
+   236→  totalAcc: number[] = [];
+   237→  itemsLeft: number[] = [];
+   238→
+   239→  constructor(x: number, y: number, rotation?: number, block?: Block | null, config?: unknown) {
+   240→    this.x = x;
+   241→    this.y = y;
+   242→    if (block !== undefined && block !== null) {
+   243→      this.rotation = rotation ?? 0;
+   244→      this.block = block;
+   245→      this.breaking = false;
+   246→      this.config = config ?? null;
+   247→    } else {
+   248→      // remove plan
+   249→      this.rotation = -1;
+   250→      const tile = world.tile(x, y);
+   251→      this.block = tile !== null ? tile.block : Blocks.air;
+   252→      this.breaking = true;
+   253→    }
+   254→  }
+   255→
+   256→  /** Java BuildPlan.isDone (BuildPlan.java L150-161): a place plan is done
+   257→   * when its tile already holds the same block at the same rotation; a break
+   258→   * plan when the tile is air/floor. Read by the plan-config fragment's
+   259→   * update guard (PlanConfigFragment.java L65). */
+   260→  isDone(): boolean {
+   261→    const tile = world.tile(this.x, this.y);
+   262→    if (tile === null) return true;
+   263→    const tblock = tile.block;
+   264→    if (this.breaking) {
+   265→      return tblock === Blocks.air || tblock === tile.floor;
+   266→    }
+   267→    return tblock === this.block && (tile.build === null || tile.build.rotation === this.rotation);
+   268→  }
+   269→
+   270→  /** Sets up the ConstructBlock-style accounting arrays for the requirements. */
+   271→  initAccumulators(): void {
+   272→    const reqs = this.block?.requirements ?? [];
+   273→    this.acc = new Array<number>(reqs.length).fill(0);
+   274→    this.totalAcc = new Array<number>(reqs.length).fill(0);
+   275→    // Java: setConstruct fills itemsLeft with the full requirement amounts
+   276→    // (ConstructBlock.java L456); setDeconstruct ZERO-initializes it (L472) —
+   277→    // the finish-pass refund is `target - itemsLeft`, so break plans must
+   278→    // start at 0 or refunds are never paid.
+   279→    this.itemsLeft = this.breaking
+   280→      ? new Array<number>(reqs.length).fill(0)
+   281→      : reqs.map((s) => Math.round(s.amount * state.rules.buildCostMultiplier));
+   282→  }
+   283→
+   284→  tile(): Tile | null {
+   285→    return world.tile(this.x, this.y);
+   286→  }
+   287→
+   288→  /** Java BuildPlan.isRotation (BuildPlan.java L71-75): this plan only rotates
+   289→   *  an own-team block of the same type that is already placed (quickRotate
+   290→   *  resolves it in placeAt — it needs no resources and no site). */
+   291→  isRotation(team: Team): boolean {
+   292→    if (this.breaking) return false;
+   293→    const tile = this.tile();
+   294→    return tile !== null && tile.team() === team && tile.block === this.block &&
+   295→      tile.build !== null && tile.build.rotation !== this.rotation;
+   296→  }
+   297→
+   298→  /** Java BuildPlan.isDerelictRepair (BuildPlan.java L77-81): this plan
+   299→   *  repairs a derelict-team building of the same type (Build.beginPlace
+   300→   *  L95-118 — instant, no resources). */
+   301→  isDerelictRepair(): boolean {
+   302→    if (this.breaking || !state.rules.derelictRepair) return false;
+   303→    const tile = this.tile();
+   304→    return tile !== null && tile.team() === Team.derelict && tile.block === this.block && tile.build !== null;
+   305→  }
+   306→
+   307→  /** Java BuildPlan.bounds (BuildPlan.java L125-131): breaking → a zero-size
+   308→   *  rect far away (never overlaps anything); place → the block's CENTERED
+   309→   *  footprint rect (Block.bounds — Block.java L1010-1012 uses setCenter;
+   310→   *  the port's Block.bounds sets the rect CORNER at the center instead —
+   311→   *  a block.ts defect outside this file's ownership, so the Java-exact
+   312→   *  centering lives here; see the W11-A1c report for the block.ts patch). */
+   313→  bounds(out: BoundsRect): BoundsRect {
+   314→    if (this.breaking || this.block === null) {
+   315→      out.x = -100;
+   316→      out.y = -100;
+   317→      out.w = 0;
+   318→      out.h = 0;
+   319→      return out;
+   320→    }
+   321→    const s = this.block.size * tilesize;
+   322→    out.x = this.x * tilesize + this.block.offset - s / 2;
+   323→    out.y = this.y * tilesize + this.block.offset - s / 2;
+   324→    out.w = s;
+   325→    out.h = s;
+   326→    return out;
+   327→  }
+   328→}
+   329→
+   330→/** Java Block.bounds (Block.java L1010-1012) — centered footprint rect. */
+   331→function blockCenterBounds(block: Block, x: number, y: number, out: BoundsRect): BoundsRect {
+   332→  const s = block.size * tilesize;
+   333→  out.x = x * tilesize + block.offset - s / 2;
+   334→  out.y = y * tilesize + block.offset - s / 2;
+   335→  out.w = s;
+   336→  out.h = s;
+   337→  return out;
+   338→}
+   339→
+   340→/** Module-level scratch rects (Java Tmp.r1/Tmp.r2 convention). */
+   341→const tmpBounds1: BoundsRect = { x: 0, y: 0, w: 0, h: 0 };
+   342→const tmpBounds2: BoundsRect = { x: 0, y: 0, w: 0, h: 0 };
+   343→
+   344→/**
+   345→ * Java Build.java L262: `type.bounds(tile.x, tile.y, Tmp.r1).grow(0.01f)
+   346→ * .contains(check.block.bounds(check.centerX(), check.centerY(), Tmp.r2))` —
+   347→ * arc Rect.grow(0.01) expands 0.005 per side and Rect.contains(Rect) is
+   348→ * STRICT (open interval on all four edges: both of the other rect's edges
+   349→ * must lie strictly inside this one).
+   350→ */
+   351→function boundsGrowContains(type: Block, x: number, y: number, check: Tile): boolean {
+   352→  const a = blockCenterBounds(type, x, y, tmpBounds1);
+   353→  const b = blockCenterBounds(check.block, check.centerX(), check.centerY(), tmpBounds2);
+   354→  const g = 0.005; // grow(0.01) — 0.005 per side
+   355→  return (
+   356→    b.x > a.x - g && b.x < a.x + a.w + g &&
+   357→    b.x + b.w > a.x - g && b.x + b.w < a.x + a.w + g &&
+   358→    b.y > a.y - g && b.y < a.y + a.h + g &&
+   359→    b.y + b.h > a.y - g && b.y + b.h < a.y + a.h + g
+   360→  );
+   361→}
+   362→
+   363→/** A point on the placement line with its rotation. */
+   364→type LinePoint = {
+   365→  x: number;
+   366→  y: number;
+   367→  rotation: number;
+   368→};
+   369→
+   370→/**
+   371→ * Payload-block control-select surface (world/blocks/payloads.ts builds). The
+   372→ * base Building declares canControlSelect but not onControlSelect, so the
+   373→ * input-side hook duck-types the pickup method.
+   374→ */
+   375→type PayloadControlBuild = Building & { onControlSelect(player: Unit): void };
+   376→
+   377→// ---------------------------------------------------------------------------
+   378→// InputHandler + DesktopInput
+   379→// ---------------------------------------------------------------------------
+   380→
+   381→/** PlayerComp.deathDelay — ticks before respawn. */
+   382→const deathDelay = 60;
+   383→
+   384→class InputHandlerImpl {
+   385→  /** The block currently selected for placement (Java `block`). */
+   386→  block: Block | null = null;
+   387→  /** Current rotation for placement. */
+   388→  rotation = 1;
+   389→  /** Whether building plans are being processed (Binding.pauseBuilding). */
+   390→  isBuilding = true;
+   391→  /** DesktopInput mode. */
+   392→  mode: PlaceMode = PlaceMode.none;
+   393→
+   394→  /** Player build plans (Java player.unit().plans). */
+   395→  plans: BuildPlan[] = [];
+   396→  /** Line placement preview plans. */
+   397→  linePlans: BuildPlan[] = [];
+   398→  /** Line placement start (-1 = not placing a line). */
+   399→  selectX = -1;
+   400→  selectY = -1;
+   401→  lastLineX = -1;
+   402→  lastLineY = -1;
+   403→
+   404→  /** Java InputHandler.java L103 selectPlans — the schematic placement ghosts. */
+   405→  selectPlans: BuildPlan[] = [];
+   406→  /**
+   407→   * Java DesktopInput.java L46-47 schematicX/Y — the tile the ghosts are
+   408→   * centered on; each frame the plans shift by the raw-cursor delta
+   409→   * (DesktopInput.java L596-599) so the schematic follows the cursor.
+   410→   */
+   411→  private schematicX = -1;
+   412→  private schematicY = -1;
+   413→
+   414→  /**
+   415→   * Java DesktopInput.java L52-53 schemX/Y — schematic drag-selection start
+   416→   * tile (-1 = no drag in progress). Set by F (schematicSelect) or by the
+   417→   * break-drag origin when F is held (DesktopInput L613-616/L740-744).
+   418→   */
+   419→  private schemX = -1;
+   420→  private schemY = -1;
+   421→  /** Java InputHandler.java L97 lastSchematic — the schematic made by the last
+   422→   * drag-selection (the floating "@schematic.add" save hint is not ported).
+   423→   * W14-M1: public — MobileInput.hasSchematic() reads it (L274-276). */
+   424→  lastSchematic: Schematic | null = null;
+   425→
+   426→  /**
+   427→   * Java DesktopInput.java L43/45/63 (W12-F2 D8): the grabbed own plan being
+   428→   * dragged (splan — armed by tapping an uninitialized plan, L711-715),
+   429→   * whether it has been moved (movedPlan — suppresses the release
+   430→   * move-to-front, L685), whether a break-plan delete hold is armed
+   431→   * (deleting, L717/L749-756), and the mouse→plan grab offsets
+   432→   * (buildPlanMouseOffsetX/Y keep the cursor anchored where it grabbed).
+   433→   */
+   434→  private splan: BuildPlan | null = null;
+   435→  private movedPlan = false;
+   436→  private deleting = false;
+   437→  private buildPlanMouseOffsetX = 0;
+   438→  private buildPlanMouseOffsetY = 0;
+   439→
+   440→  /** Break-mode selection start. */
+   441→  breakX = -1;
+   442→  breakY = -1;
+   443→
+   444→  /** RTS command mode. */
+   445→  commandMode = false;
+   446→  commandRect = false;
+   447→  commandRectX = 0;
+   448→  commandRectY = 0;
+   449→  selectedUnits: Unit[] = [];
+   450→  // W17-A7 — Java InputHandler.java L113 `tappedOne` (a completed TAP gesture,
+   451→  // set in tap(), cleared at every select press) + L52 commandBuildings.
+   452→  tappedOne = false;
+   453→  commandBuildings: Building[] = [];
+   454→  // W17-A7 — GestureDetector(20, 0.5f, 0.3f, 0.15f, this) tap emulation
+   455→  // (InputHandler.java L2242; arc GestureDetector.java L173-198). The port's
+   456→  // desktop input is poll-based, so the tap-rectangle/count state lives here:
+   457→  // press screen pos, last-tap millis/x/y and the consecutive-tap count.
+   458→  private cmdPressX = 0;
+   459→  private cmdPressY = 0;
+   460→  private cmdTapCount = 0;
+   461→  private cmdLastTapMillis = 0;
+   462→  private cmdLastTapX = 0;
+   463→  private cmdLastTapY = 0;
+   464→  // W18-A6 — Java InputHandler.java L115-116 `controlGroups` (unit-id groups
+   465→  // bound to blockSelect01-10, num1..num9/num0) + DesktopInput.java L54-56
+   466→  // `lastCtrlGroup`/`lastCtrlGroupSelectMillis` (double-tap camera center).
+   467→  // reset() clears the groups (InputHandler.java L924 Arrays.fill(null)).
+   468→  controlGroups: (number[] | null)[] = new Array<number[] | null>(10).fill(null);
+   469→  private lastCtrlGroup = -1;
+   470→  private lastCtrlGroupSelectMillis = 0;
+   471→  /** Java InputHandler.java L65-76 controlGroupBindings — Binding.blockSelect01
+   472→   *  .. blockSelect10 (num1..num9, num0 — Binding.java L75-84), in order. */
+   473→  private static readonly ControlGroupKeys: readonly KeyCode[] = [
+   474→    KeyCode.num1, KeyCode.num2, KeyCode.num3, KeyCode.num4, KeyCode.num5,
+   475→    KeyCode.num6, KeyCode.num7, KeyCode.num8, KeyCode.num9, KeyCode.num0,
+   476→  ];
+   477→
+   478→  /** Java DesktopInput.java L32-33 — current cursor type. */
+   479→  cursorType: Cursor = SystemCursor.arrow;
+   480→  /** Java DesktopInput.java L64 — whether a non-arrow cursor is currently applied. */
+   481→  private changedCursor = false;
+   482→
+   483→  /** The tapped building (UI config panels). */
+   484→  selected: Building | null = null;
+   485→
+   486→  /** Player respawn state (PlayerComp). */
+   487→  deathTimer = 0;
+   488→  playerUnitRef: Unit | null = null;
+   489→
+   490→  /** Java DesktopInput.java L49 — millis of the last select tap (double-tap mine window). */
+   491→  private selectMillis = 0;
+   492→  /** Java DesktopInput.java L50-51 — previously tapped tile. */
+   493→  private prevSelected: Tile | null = null;
+   494→  /** Java InputHandler.java L90 — tapping the player unit starts an item drop. */
+   495→  private droppingItem = false;
+   496→  /** Java InputHandler.java L91 — item deposit cooldown in seconds (counts down). */
+   497→  private itemDepositCooldown = 0;
+   498→
+   499→  // W21-A4 — possession state (Java InputHandler.java L94-95 + L86 Interval):
+   500→  /** Java InputHandler.controlledType — the last player-unit type; while the
+   501→   *  player is dead, the closest unit of this type is auto-re-controlled
+   502→   *  instead of respawning at the core (InputHandler.java L1000-1016). */
+   503→  controlledType: UnitType | null = null;
+   504→  /** Java InputHandler.recentRespawnTimer — ~1s lockout after a control
+   505→   *  switch (counts down by Time.delta/70, InputHandler.java L1002). */
+   506→  recentRespawnTimer = 0;
+   507→  /** Java InputHandler.controlInterval — once-per-70t auto-control attempts
+   508→   *  (InputHandler.java L86, used L1011). */
+   509→  private controlInterval = new Interval(1);
+   510→  /** Java PlayerComp.lastCommand — the possessed unit's last command, restored
+   511→   *  when the player leaves it (PlayerComp.java L290-292/L298-300). */
+   512→  private playerLastCommand: UnitCommandDef | null = null;
+   513→  /** W21-A4 — suppresses shooting on the possession frame: Java sets the
+   514→   *  DesktopInput.shouldShoot FIELD to false (DesktopInput.java L429); the
+   515→   *  port recomputes shouldShoot() per tap, so this frame flag carries the
+   516→   *  same one-frame suppression. */
+   517→  private suppressShootTap = false;
+   518→
+   519→  /**
+   520→   * PlayerComp.shooting mirror (DesktopInput drives it as STATE, not polled
+   521→   * input): set true on an unconsumed left tap, cleared on release — in
+   522→   * update(), NOT pollInputPlayer — so hovering UI elements while/after a
+   523→   * click can never leave the weapons stuck firing (the "stray shooting"
+   524→   * bug: pollInputPlayer is skipped while the cursor is over the HUD, so a
+   525→   * mount.shoot that was set there stayed true forever).
+   526→   * W14-M1: public — the mobile updateMovement drives it as the player's
+   527→   * shooting STATE (MobileInput.java L1086/L1089/L1111).
+   528→   */
+   529→  playerShooting = false;
+   530→
+   531→  /** middle-mouse drag panning state. */
+   532→  private panDrag = false;
+   533→  /** Java DesktopInput.java L45 `panning`: camera detached from the player
+   534→   * (minimap panCamera / middle-drag); the follow-lerp is skipped while true
+   535→   * and movement input re-attaches it (L265-268). */
+   536→  private panning = false;
+   537→  private midMoved = false;
+   538→  private midDownX = 0;
+   539→  private midDownY = 0;
+   540→  private panLastX = 0;
+   541→  private panLastY = 0;
+   542→
+   543→  private movement = new Vec2();
+   544→  private overlaysRegistered = false;
+   545→  private wheelAttached = false;
+   546→  private wheelHandler: ((e: WheelEvent) => void) | null = null;
+   547→
+   548→  /** W14-M1: the mobile input controller (Java Control.java L371-375 —
+   549→   *  `mobile ? new MobileInput() : new DesktopInput()`). Created in begin()
+   550→   *  when Vars.mobile; while non-null it owns update() and the gesture
+   551→   *  handlers, and the DesktopInput poll chain below is skipped. The mode is
+   552→   *  fixed per page load (?device= param / UA detection — reload to switch). */
+   553→  mobileInput: MobileInput | null = null;
+   554→
+   555→  constructor() {
+   556→    Events.on(ResetEvent, () => this.reset());
+   557→    // W21-A4: Java Control.java L108-110 — Events.on(SaveLoadEvent, e ->
+   558→    // input.checkUnit()): re-control the last unit type after a save load.
+   559→    Events.on(SaveLoadEvent, () => this.checkUnit());
+   560→  }
+   561→
+   562→  // -- lifecycle --------------------------------------------------------------
+   563→
+   564→  /** Called after a world load (control.begin): reset input + spawn player. */
+   565→  begin(): void {
+   566→    // W19-A5 (A7 handoff): lazy player-builder-probe registration — see
+   567→    // registerPlayerBuilderProbe() near the end of this file.
+   568→    registerPlayerBuilderProbe();
+   569→    Vars.player.team = state.rules.defaultTeam;
+   570→    this.block = null;
+   571→    this.mode = PlaceMode.none;
+   572→    this.playerShooting = false;
+   573→    this.plans.length = 0;
+   574→    this.activeSite = null; // stale site of the previous world (world reset)
+   575→    this.linePlans.length = 0;
+   576→    this.selectPlans.length = 0;
+   577→    this.selectX = this.selectY = this.breakX = this.breakY = -1;
+   578→    this.schematicX = this.schematicY = -1;
+   579→    this.lastSchematic = null;
+   580→    this.selectedUnits.length = 0;
+   581→    this.commandMode = false;
+   582→    this.commandRect = false;
+   583→    this.selected = null;
+   584→    this.deathTimer = 0;
+   585→    this.droppingItem = false;
+   586→    this.itemDepositCooldown = 0;
+   587→    this.prevSelected = null;
+   588→    this.selectMillis = 0;
+   589→    this.isBuilding = true;
+   590→    // Java clears a half-dragged splan via the menu transition
+   591→    // (DesktopInput.updateState L958); begin() ≙ that transition here.
+   592→    this.splan = null;
+   593→    this.movedPlan = false;
+   594→    this.deleting = false;
+   595→    // W21-A5 (Issue 5): capture the player binding a save load just restored
+   596→    // BEFORE clearUnit() wipes it. Unit.read (entities region) re-binds the
+   597→    // player to the unit restored from the save — Java TypeIO.readController
+   598→    // type 0 (TypeIO.java L724-732: Groups.player.getByID) + UnitComp.controller
+   599→    // (UnitComp.java L455-457). setPlayerUnit keeps playerUnitRef and
+   600→    // Vars.player.unit in sync, so the two can ONLY diverge when a load set
+   601→    // the binding — a stale binding from the previous run is always identical
+   602→    // to playerUnitRef (Java clears it in logic.reset → player.reset(),
+   603→    // PlayerComp.java L162-165, BEFORE the save is read — same ordering).
+   604→    const loadedBinding = Vars.player.unit as Unit | null;
+   605→    const restoredUnit = loadedBinding !== null && loadedBinding !== this.playerUnitRef
+   606→      ? loadedBinding
+   607→      : null;
+   608→    this.clearUnit();
+   609→
+   610→    // W11-A1: resume build sites loaded from the save (ConstructBuild.write/
+   611→    // read persists them) — re-queue the player's plans for every own site so
+   612→    // the player unit can finish them (Java player plans are not serialized;
+   613→    // the web port restores the queue from the sites so mid-construction
+   614→    // saves continue — documented deviation)
+   615→    for (const build of world.builds()) {
+   616→      if (build instanceof ConstructBuild && build.team === Vars.player.team && build.plan !== null) {
+   617→        this.plans.push(build.plan);
+   618→      }
+   619→    }
+   620→
+   621→    // W12-R7 D1: Java SaveVersion L168-171 restores the save's viewpos into
+   622→    // the player position and camera ("Tmp.v1.tryFromString(map.get("viewpos"));
+   623→    // Core.camera.position.set(Tmp.v1); player.set(Tmp.v1);"); Control.java
+   624→    // L97-107 only falls back to the best core when the player position is
+   625→    // still zero. Ground Zero starts at tile (103,46) — near the world
+   626→    // processors + lead field — NOT at the core (129,55).
+   627→    const view = lastViewPos;
+   628→    const hasView = view !== null && (view.x !== 0 || view.y !== 0);
+   629→    const core = this.bestCore();
+   630→    const cx = hasView ? view!.x : (core !== null ? core.x : world.unitWidth() / 2);
+   631→    const cy = hasView ? view!.y : (core !== null ? core.y : world.unitHeight() / 2);
+   632→    renderer.camera.position.set(cx, cy);
+   633→    renderer.clamp();
+   634→    renderer.camera.update();
+   635→
+   636→    // W21-A5 (Issue 5): Java NEVER spawns a new player unit when loading a
+   637→    // save — the player re-binds to the unit restored from the save's
+   638→    // entities region (TypeIO.readController type 0, TypeIO.java L724-732;
+   639→    // fallback: SaveLoadEvent → input.checkUnit, Control.java L109-111 /
+   640→    // InputHandler.java L1019-1034 — both bind only, never create). A new
+   641→    // unit is only ever created by CoreBlock.playerSpawn (CoreBlock.java
+   642→    // L94-121, at the core) via PlayerComp.update's delayed respawn
+   643→    // (PlayerComp.java L233-241). The previous unconditional respawnAt()
+   644→    // here spawned a SECOND unit on top of the restored one — the reported
+   645→    // duplicate core unit on sector re-entry. Restored binding wins;
+   646→    // otherwise (fresh entry, or a save whose player was dead at save time —
+   647→    // viewpos (0,0), Java: requestSpawn at the core) keep the port's
+   648→    // established spawn-at-(cx,cy) behavior.
+   649→    if (restoredUnit !== null && restoredUnit.added && !restoredUnit.dead) {
+   650→      this.setPlayerUnit(restoredUnit);
+   651→    } else if (core !== null) {
+   652→      this.respawnAt(core, cx, cy);
+   653→    }
+   654→
+   655→    // W14-M1: the wheel handler (zoom/rotate, DesktopInput L478-482/L832-844)
+   656→    // is desktop-only — MobileInput zooms by pinch gesture instead.
+   657→    if (!Vars.mobile) this.attachWheel();
+   658→    this.registerOverlays();
+   659→
+   660→    // W14-M1 (mode-selection section): Java Control.java L371-375 — mobile
+   661→    // builds drive the game with MobileInput instead of DesktopInput. The
+   662→    // mobile controller owns update() from the next frame on; the desktop
+   663→    // wheel handler (zoom/rotate) is DesktopInput-only (MobileInput has no
+   664→    // wheel handling — pinch zoom is a gesture).
+   665→    if (Vars.mobile) {
+   666→      if (this.mobileInput === null) this.mobileInput = new MobileInput(this);
+   667→      this.mobileInput.begin();
+   668→    }
+   669→  }
+   670→
+   671→  reset(): void {
+   672→    this.block = null;
+   673→    this.mode = PlaceMode.none;
+   674→    this.plans.length = 0;
+   675→    this.linePlans.length = 0;
+   676→    this.selectPlans.length = 0;
+   677→    this.schematicX = this.schematicY = -1;
+   678→    this.lastSchematic = null;
+   679→    this.selectedUnits.length = 0;
+   680→    // Java clears a half-dragged splan via the menu transition
+   681→    // (DesktopInput.updateState L958); reset() ≙ that transition here.
+   682→    this.splan = null;
+   683→    this.movedPlan = false;
+   684→    this.deleting = false;
+   685→    this.commandMode = false;
+   686→    this.commandRect = false;
+   687→    // W18-A6: Java InputHandler.java L921 — reset() also drops the selected
+   688→    // commandable buildings; L924 nulls every control group.
+   689→    this.commandBuildings.length = 0;
+   690→    this.controlGroups.fill(null);
+   691→    this.lastCtrlGroup = -1;
+   692→    this.selected = null;
+   693→    this.playerShooting = false;
+   694→    this.droppingItem = false;
+   695→    this.itemDepositCooldown = 0;
+   696→    this.clearUnit();
+   697→    // W14-M1: full reset also drops the mobile gesture state (Java
+   698→    // MobileInput.reset L756-759).
+   699→    this.mobileInput?.reset();
+   700→  }
+   701→
+   702→  /** DesktopInput.updateState (L948-958) + the base InputHandler.updateState
+   703→   *  (L1078-1084): menu clears placing state. */
+   704→  updateState(): void {
+   705→    if (state.isMenu) {
+   706→      this.block = null;
+   707→      this.mode = PlaceMode.none;
+   708→      this.selectX = this.selectY = -1;
+   709→      this.breakX = this.breakY = -1;
+   710→      this.commandMode = false;
+   711→      this.commandRect = false;
+   712→      this.selected = null;
+   713→      this.selectedUnits.length = 0;
+   714→      this.selectPlans.length = 0;
+   715→      // Java DesktopInput.java L950-958: the menu also drops the schematic
+   716→      // bookkeeping, any item-drop gesture (W12-R4 D12 — without this, a unit
+   717→      // dying mid-drop left droppingItem stuck, blocking canShoot until the
+   718→      // next drop gesture) and a half-dragged plan (splan = null, L958).
+   719→      this.lastSchematic = null;
+   720→      this.droppingItem = false;
+   721→      this.splan = null;
+   722→      // Java DesktopInput.java:469-470 — menu stops shooting
+   723→      if (Core.input === null || !Core.input.keyDown(KeyCode.mouseLeft)) {
+   724→        this.playerShooting = false;
+   725→      }
+   726→    }
+   727→  }
+   728→
+   729→  // -- per-frame update (ClientLauncher: input.update()) ----------------------
+   730→
+   731→  update(): void {
+   732→    // W19-A5 (A7 handoff): lazy player-builder-probe registration (runs before
+   733→    // the first unit update so BuilderComp-side queries never see a missing
+   734→    // probe) — see registerPlayerBuilderProbe() near the end of this file.
+   735→    registerPlayerBuilderProbe();
+   736→    this.updateState();
+   737→
+   738→    // Java InputHandler.java:949 — the deposit cooldown counts down every frame
+   739→    this.itemDepositCooldown -= Time.delta / 60;
+   740→
+   741→    // Java InputHandler.java:954-956 — a stale commandRect dies the frame
+   742→    // command mode is off (a mid-drag mode flip must not leave the rect
+   743→    // armed) (W12-R4 D12).
+   744→    if (!this.commandMode) {
+   745→      this.commandRect = false;
+   746→    }
+   747→
+   748→    // W21-A4 — one-frame possession shoot suppression (Java recomputes the
+   749→    // DesktopInput.shouldShoot FIELD every frame at L298 BEFORE the Ctrl+click
+   750→    // block zeroes it at L429; the port's shouldShoot() reads this flag).
+   751→    this.suppressShootTap = false;
+   752→
+   753→    // Java InputHandler.java:982-984 — a dead player drops any item-drop
+   754→    // gesture (droppingItem stuck true would block canShoot forever).
+   755→    const puEarly = this.playerUnit();
+   756→    if (puEarly === null || puEarly.dead) {
+   757→      this.droppingItem = false;
+   758→    }
+   759→
+   760→    const input = Core.input;
+   761→    const scene = Core.scene;
+   762→
+   763→    if (input === null) {
+   764→      return;
+   765→    }
+   766→
+   767→    // W14-M1 (mode-selection/event-routing section): in mobile mode the
+   768→    // ENTIRE DesktopInput chain below (camera follow/WASD, keyboard
+   769→    // keybinds, mouse pollInputPlayer, cursor state machine) is replaced by
+   770→    // MobileInput.update() (Java Control.java L371-375). The controller also
+   771→    // runs the shared tails (updatePlayer/updateBuildPlans/selectedUnits
+   772→    // validation) itself, so nothing after this branch must run.
+   773→    if (this.mobileInput !== null) {
+   774→      this.mobileInput.update();
+   775→      return;
+   776→    }
+   777→
+   778→    if (!state.isGame) {
+   779→      return;
+   780→    }
+   781→
+   782→    const camSpeed = (input.keyDown(KeyCode.shiftLeft) ? 15 : 4.5) * Time.delta;
+   783→    const hasField = scene !== null && (scene.hasField() || scene.hasDialog());
+   784→
+   785→    // dialog open: stop shooting + drop placing/breaking modes
+   786→    // (Java DesktopInput.java:469-475)
+   787→    if (scene !== null && scene.hasDialog()) {
+   788→      if (!input.keyDown(KeyCode.mouseLeft)) this.playerShooting = false;
+   789→      if (this.mode === PlaceMode.breaking && !input.keyDown(KeyCode.mouseRight)) this.mode = PlaceMode.none;
+   790→      if (this.mode === PlaceMode.placing && !input.keyDown(KeyCode.mouseLeft)) this.mode = PlaceMode.none;
+   791→    }
+   792→
+   793→    // Java DesktopInput.java L449-467 — global keybinds, gated exactly like
+   794→    // Java on `state.isGame() && !scene.hasDialog() && !scene.hasField()`
+   795→    // (`hasField` above combines the two scene checks; isGame was verified).
+   796→    // (W10-R1 M4 subset; Binding.schematicMenu = T is not ported —
+   797→    // schematics wave — T currently opens the chat, see W10-R1 L9.)
+   798→    if (!hasField) {
+   799→      // Binding.minimap (M) → ui.minimapfrag.toggle()
+   800→      if (input.keyTap(KeyCode.m)) minimapfrag.toggle();
+   801→      // Binding.planetMap (N) → ui.planet.toggle() — campaign only
+   802→      if (input.keyTap(KeyCode.n) && state.isCampaign) UI.campaign.toggle();
+   803→      // Binding.research (J) → ui.research.toggle() — campaign only
+   804→      if (input.keyTap(KeyCode.j) && state.isCampaign) UI.research.toggle();
+   805→
+   806→      // Binding.toggleBlockStatus (F6): flip "blockstatus" + re-apply.
+   807→      // (Java Renderer.update applies settings every frame; the port pushes
+   808→      // them — dialogs.ts applyGraphicsSettings is module-private, so the
+   809→      // one affected field is mirrored here.)
+   810→      if (input.keyTap(KeyCode.f6)) {
+   811→        settings.putBool('blockstatus', !settings.getBool('blockstatus', false));
+   812→        renderer.drawStatus = settings.getBool('blockstatus', false);
+   813→      }
+   814→
+   815→      // Binding.togglePowerLines (F5): lasersopacity 0 ⇄ preferred value.
+   816→      if (input.keyTap(KeyCode.f5)) {
+   817→        if (settings.getInt('lasersopacity', 100) === 0) {
+   818→          settings.putInt('lasersopacity', settings.getInt('preferredlaseropacity', 100));
+   819→        } else {
+   820→          settings.putInt('preferredlaseropacity', settings.getInt('lasersopacity', 100));
+   821→          settings.putInt('lasersopacity', 0);
+   822→        }
+   823→        renderer.laserOpacity = settings.getInt('lasersopacity', 100) / 100;
+   824→      }
+   825→    }
+   826→
+   827→    // -- camera -------------------------------------------------------------
+   828→    const unit = this.playerUnit();
+   829→    const playerAlive = unit !== null && !unit.dead && unit.added;
+   830→
+   831→    // Java DesktopInput.java L1009: player.boosting = keyDown(Binding.boost)
+   832→    // (desktop default LEFT_SHIFT) — consumed by Unit.updatePlayerBoosting.
+   833→    Vars.player.boosting = playerAlive && input.keyDown(KeyCode.shiftLeft);
+   834→
+   835→    // middle-mouse drag state machine (press → move 6px → pan)
+   836→    if (input.keyTap(KeyCode.mouseMiddle)) {
+   837→      this.midDownX = input.mouseX;
+   838→      this.midDownY = input.mouseY;
+   839→      this.midMoved = false;
+   840→      this.panDrag = false;
+   841→    }
+   842→    if (input.keyDown(KeyCode.mouseMiddle) && !this.midMoved) {
+   843→      if (Mathf.dst2(input.mouseX, input.mouseY, this.midDownX, this.midDownY) > 36) {
+   844→        this.midMoved = true;
+   845→        this.panDrag = true;
+   846→      }
+   847→    }
+   848→
+   849→    // Java InputHandler.java L85 inputLocks + locked(): ALL camera motion is
+   850→    // gated while a cutscene (renderer or logic) runs (DesktopInput L276-296)
+   851→    // — otherwise the follow-camera fights the cutscene pan every frame
+   852→    // (W12-R10 D1).
+   853→    const camLocked = this.locked();
+   854→    if (camLocked) {
+   855→      // InputHandler L991-993: locked input clears ONLY the selected block
+   856→      // (not the mode), each frame.
+   857→      this.block = null;
+   858→    }
+   859→    if (!camLocked && this.panDrag && input.keyDown(KeyCode.mouseMiddle)) {
+   860→      const sc = this.screenToWorldScale();
+   861→      renderer.camMove(-(input.mouseX - this.panLastX) * sc, (input.mouseY - this.panLastY) * sc);
+   862→      // Java DesktopInput.java L261-263: manual pan detaches the camera from
+   863→      // the player (panning = true) so it stays where it was dragged
+   864→      this.panning = true;
+   865→    } else if (!camLocked && playerAlive && !state.isPaused && !this.panning) {
+   866→      // camera follows the player unit (DesktopInput smooth camera;
+   867→      // Java DesktopInput.java L283-290 — no field/dialog guard: the camera
+   868→      // keeps following while a dialog/chat is open. W10-R1 L5.)
+   869→      const lerp = Math.min(1, 0.08 * Time.delta);
+   870→      renderer.camera.position.x += (unit.x - renderer.camera.position.x) * lerp;
+   871→      renderer.camera.position.y += (unit.y - renderer.camera.position.y) * lerp;
+   872→      renderer.clamp();
+   873→      renderer.camera.update();
+   874→    } else if (!camLocked && !hasField) {
+   875→      // WASD (+ arrows — PORT DEVIATION: Java's moveX/moveY axis is WASD
+   876→      // only, Binding.java L10-11; arrows are directional block-select keys
+   877→      // in PlacementFragment.gridUpdate, not ported) pan the camera when
+   878→      // dead/paused.
+   879→      let mx = 0;
+   880→      let my = 0;
+   881→      if (input.keyDown(KeyCode.a) || input.keyDown(KeyCode.left)) mx -= 1;
+   882→      if (input.keyDown(KeyCode.d) || input.keyDown(KeyCode.right)) mx += 1;
+   883→      if (input.keyDown(KeyCode.s) || input.keyDown(KeyCode.down)) my -= 1;
+   884→      if (input.keyDown(KeyCode.w) || input.keyDown(KeyCode.up)) my += 1;
+   885→      if (mx !== 0 || my !== 0) {
+   886→        const len = Math.hypot(mx, my);
+   887→        renderer.camMove((mx / len) * camSpeed, (my / len) * camSpeed);
+   888→      }
+   889→    }
+   890→
+   891→    // Java DesktopInput.java L265-270: movement input re-attaches the camera
+   892→    // to the player (panning = false), so it resumes following after a pan.
+   893→    // (Java checks the moveX/moveY axis inside the !hasField && !hasDialog
+   894→    // block; arrows kept for the port's arrow-pan deviation above.)
+   895→    if (this.panning && !hasField && (input.keyDown(KeyCode.w) || input.keyDown(KeyCode.up)
+   896→      || input.keyDown(KeyCode.s) || input.keyDown(KeyCode.down)
+   897→      || input.keyDown(KeyCode.a) || input.keyDown(KeyCode.left)
+   898→      || input.keyDown(KeyCode.d) || input.keyDown(KeyCode.right))) {
+   899→      this.panning = false;
+   900→    }
+   901→
+   902→    this.panLastX = input.mouseX;
+   903→    this.panLastY = input.mouseY;
+   904→
+   905→    // -- keyboard controls ----------------------------------------------------
+   906→    // (space = pause toggle is owned by the HUD fragment — the faithful
+   907→    //  Control.java L731-737 port in hud.ts. It was ALSO handled here before,
+   908→    //  and since keyTap() is true for the whole frame both handlers ran and
+   909→    //  cancelled each other out (W10-R1 H3).)
+   910→
+   911→    // Java: every player keybind lives inside DesktopInput.update/
+   912→    // pollInputPlayer, which early-returns while a menu/dialog is open
+   913→    // (DesktopInput.java L469-475) or a text field has keyboard focus
+   914→    // (L583 `if(scene.hasField()) return;`) — typing in chat must never
+   915→    // rotate, clear plans or toggle command mode (W10-R1 H2). `hasField`
+   916→    // above already combines hasField() || hasDialog().
+   917→    // (ESC is deliberately NOT handled here: Java DesktopInput has no
+   918→    // ESC placement cancel — Binding.deselect = mouseRight, ESC = menu.)
+   919→
+   920→    if (!hasField) {
+   921→      // E = pause/resume building, Q = clear plans (Bindings)
+   922→      // Java DesktopInput.java:667-674 — resuming building also stops shooting
+   923→      if (input.keyTap(KeyCode.e)) {
+   924→        this.isBuilding = !this.isBuilding;
+   925→        if (this.isBuilding) this.playerShooting = false;
+   926→      }
+   927→      // Java DesktopInput.java:610-612 — clearBuilding (Q) drops the build
+   928→      // queue AND the schematic ghosts + lastSchematic
+   929→      if (input.keyTap(KeyCode.q)) {
+   930→        this.plans.length = 0;
+   931→        this.selectPlans.length = 0;
+   932→        this.lastSchematic = null;
+   933→      }
+   934→
+   935→      // Java DesktopInput.java:643-649 — schematic flips while ghosts are
+   936→      // active (Binding.schematicFlipX = Z, schematicFlipY = X)
+   937→      if (this.selectPlans.length > 0) {
+   938→        if (input.keyTap(KeyCode.z)) this.flipPlans(this.selectPlans, true);
+   939→        if (input.keyTap(KeyCode.x)) this.flipPlans(this.selectPlans, false);
+   940→      }
+   941→
+   942→      // shift = command mode (Binding.commandMode = shiftLeft, Binding.java L39)
+   943→      // Java DesktopInput.java:300-310 — command mode can only activate while
+   944→      // input is NOT locked (cutscene), no block is selected for placement
+   945→      // and the unit does not boost on the same key; otherwise it is forced
+   946→      // OFF (and closed dialogs/fields turn it off too). L300-302 also
+   947→      // disable the mode when the live unit can boost AND commandMode shares
+   948→      // its key with boost (both shiftLeft, Binding.java L15/L39) — boosting
+   949→      // wins. W12-R9b N1: the !locked() half of the gate.
+   950→      // W18-A6 1:1 fix: L303-307 — the "commandmodehold" setting (default
+   951→      // TRUE, SettingsMenuDialog.java L417 checkPref) makes the mode a HOLD:
+   952→      // commandMode = keyDown(commandMode) EVERY frame, so the mode lives
+   953→      // exactly as long as shift is held; only when the user disables the
+   954→      // setting does it become a tap toggle. Exiting the mode does NOT clear
+   955→      // selectedUnits on desktop (Java L308-310 only assigns commandMode —
+   956→      // MobileInput L802-805 is the variant that clears, and the port's
+   957→      // mobile handler already does).
+   958→      const boostUnit = this.playerUnit();
+   959→      const boostConflict = boostUnit !== null && !boostUnit.dead && boostUnit.type.canBoost;
+   960→      if (!this.locked() && this.block === null && !boostConflict) {
+   961→        if (settings.getBool('commandmodehold', true)) {
+   962→          this.commandMode = input.keyDown(KeyCode.shiftLeft);
+   963→        } else if (input.keyTap(KeyCode.shiftLeft)) {
+   964→          this.commandMode = !this.commandMode;
+   965→        }
+   966→      } else if (this.commandMode) {
+   967→        this.commandMode = false; // Java L308-310 (desktop keeps the selection)
+   968→      }
+   969→
+   970→      // W17-A7: Java DesktopInput.java L312-329 — validate the commanding
+   971→      // units every frame (L313: !allowCommand || !isValid() || wrong team;
+   972→      // W18-A6: allowCommand → ai/index.ts isUnitCommandable, see below)
+   973→      // then selectAllUnits: G (Binding.selectAllUnits, Binding.java L43)
+   974→      // selects every commandable controlSelectGlobal unit; Alt held
+   975→      // (selectAcrossScreen, L46) limits the box to the camera bounds instead.
+   976→      for (let i = this.selectedUnits.length - 1; i >= 0; i--) {
+   977→        const su = this.selectedUnits[i]!;
+   978→        // W18-A6: !allowCommand() = !isCommandable() in v159.7 (UnitComp.java
+   979→        // L498-506 — both `controller instanceof CommandAI`); the port's
+   980→        // registry equivalent is isUnitCommandable (ai/index.ts).
+   981→        if (!isUnitCommandable(su) || !su.isValid() || su.team !== Vars.player.team) {
+   982→          this.selectedUnits.splice(i, 1);
+   983→        }
+   984→      }
+   985→      // W18-A6: the whole select/stance key block is gated by commandMode &&
+   986→      // !hasField() && !hasDialog() in Java (L315) — hasField/hasDialog are
+   987→      // this block's enclosing guards.
+   988→      if (this.commandMode) {
+   989→        if (input.keyTap(KeyCode.g)) {
+   990→          this.selectedUnits.length = 0;
+   991→          this.commandBuildings.length = 0;
+   992→          if (input.keyDown(KeyCode.altLeft)) {
+   993→            const r = renderer.camera.bounds(new Rect());
+   994→            for (const su of this.selectedCommandUnits(r.x, r.y, r.width, r.height)) {
+   995→              if (su.type.controlSelectGlobal) this.selectedUnits.push(su);
+   996→            }
+   997→          } else {
+   998→            for (const su of Vars.player.team.data().units) {
+   999→              // W18-A6: Java L324 `unit.isCommandable()` — the registry
+  1000→              // equivalent (UnitComp.java L504-506).
+  1001→              if (isUnitCommandable(su as Unit) && su.isValid() && su.type.controlSelectGlobal) {
+  1002→                this.selectedUnits.push(su as Unit);
+  1003→              }
+  1004→            }
+  1005→          }
+  1006→        }
+  1007→
+  1008→        // W18-A6: Java DesktopInput.java L346-358 — selectAllUnitFactories
+  1009→        // (H, Binding.java L44): select EVERY own commandable building;
+  1010→        // Alt held (selectAcrossScreen) retains only the ones overlapping
+  1011→        // the camera bounds (Rect.overlaps(x, y, w, h) — the building box is
+  1012→        // centered on its position with its hitSize).
+  1013→        if (input.keyTap(KeyCode.h)) {
+  1014→          this.selectedUnits.length = 0;
+  1015→          this.commandBuildings.length = 0;
+  1016→          for (const build of Vars.player.team.data().buildings) {
+  1017→            if (build.isCommandable()) this.commandBuildings.push(build as Building);
+  1018→          }
+  1019→          if (input.keyDown(KeyCode.altLeft)) {
+  1020→            const r = renderer.camera.bounds(new Rect());
+  1021→            // retainAll(b -> r.overlaps(b.x - hs/2, b.y - hs/2, hs, hs))
+  1022→            for (let bi = this.commandBuildings.length - 1; bi >= 0; bi--) {
+  1023→              const b = this.commandBuildings[bi]!;
+  1024→              const hs = b.hitSize();
+  1025→              if (!(r.x < b.x - hs / 2 + hs && r.x + r.width > b.x - hs / 2
+  1026→                && r.y < b.y - hs / 2 + hs && r.y + r.height > b.y - hs / 2)) {
+  1027→                this.commandBuildings.splice(bi, 1);
+  1028→              }
+  1029→            }
+  1030→          }
+  1031→        }
+  1032→
+  1033→        // W18-A6: Java DesktopInput.java L360-420 — control groups: the ten
+  1034→        // blockSelect01-10 bindings (num1..num9, num0 — Binding.java L75-84)
+  1035→        // recall a saved unit-id group; Ctrl held (createControlGroup =
+  1036→        // controlLeft, L41) re-records the current selection into the group
+  1037→        // instead (distinctcontrolgroups default true removes the ids from
+  1038→        // every other group). A group recall within 400ms of the same key
+  1039→        // centers the camera on the group's centroid (panning = true).
+  1040→        for (let gi = 0; gi < InputHandlerImpl.ControlGroupKeys.length; gi++) {
+  1041→          if (!input.keyTap(InputHandlerImpl.ControlGroupKeys[gi]!)) continue;
+  1042→
+  1043→          // create control group if it doesn't exist yet (L363-364)
+  1044→          if (this.controlGroups[gi] == null) this.controlGroups[gi] = [];
+  1045→          const group = this.controlGroups[gi]!;
+  1046→          const creating = input.keyDown(KeyCode.controlLeft);
+  1047→
+  1048→          // L370-383: take the current selection
+  1049→          if (creating) {
+  1050→            group.length = 0;
+  1051→            const selectedUnitIds = this.selectedUnits.map((u) => u.id);
+  1052→            if (settings.getBool('distinctcontrolgroups', true)) {
+  1053→              for (const cg of this.controlGroups) {
+  1054→                if (cg == null) continue;
+  1055→                for (const id of selectedUnitIds) {
+  1056→                  const idx = cg.indexOf(id);
+  1057→                  if (idx !== -1) cg.splice(idx, 1);
+  1058→                }
+  1059→              }
+  1060→            }
+  1061→            group.push(...selectedUnitIds);
+  1062→          }
+  1063→
+  1064→          // L385-392: remove invalid units (Java L388 !u.isCommandable() —
+  1065→          // W18-A6: the registry equivalent, ai/index.ts isUnitCommandable)
+  1066→          for (let j = group.length - 1; j >= 0; j--) {
+  1067→            const u = Groups.unit.all.find((g) => g.id === group[j]);
+  1068→            if (u == null || !isUnitCommandable(u) || !u.isValid()) group.splice(j, 1);
+  1069→          }
+  1070→
+  1071→          // L394-418: replace the selection with the group
+  1072→          if (group.length > 0 && !creating) {
+  1073→            this.selectedUnits.length = 0;
+  1074→            this.commandBuildings.length = 0;
+  1075→            for (const id of group) {
+  1076→              const unit = Groups.unit.all.find((g) => g.id === id);
+  1077→              if (unit != null) this.selectedUnits.push(unit);
+  1078→            }
+  1079→
+  1080→            // double tap to center camera (L406-415)
+  1081→            if (this.lastCtrlGroup === gi && Time.timeSinceMillis(this.lastCtrlGroupSelectMillis) < 400) {
+  1082→              let totalX = 0, totalY = 0;
+  1083→              for (const unit of this.selectedUnits) {
+  1084→                totalX += unit.x;
+  1085→                totalY += unit.y;
+  1086→              }
+  1087→              this.panning = true;
+  1088→              renderer.camera.position.set(
+  1089→                totalX / this.selectedUnits.length,
+  1090→                totalY / this.selectedUnits.length,
+  1091→              );
+  1092→            }
+  1093→            this.lastCtrlGroup = gi;
+  1094→            this.lastCtrlGroupSelectMillis = Time.millis();
+  1095→          }
+  1096→        }
+  1097→      }
+  1098→    }
+  1099→
+  1100→    // -- possession (Java DesktopInput.java L423-436) — W21-A4 ----------------
+  1101→    // Ctrl (Binding.control = controlLeft, Binding.java L17) + select tap:
+  1102→    // possess the own AI unit under the cursor (Call.unitControl). Gated on
+  1103→    // !scene.hasMouse() && !locked() && rules.possessionAllowed exactly like
+  1104→    // Java. The `else buildingControlSelect` branch (L431-434) is not ported:
+  1105→    // the port has no ControlBlock player-ridden buildings (W10-A2); payload
+  1106→    // blocks already control-select via tileTapped (see there).
+  1107→    if (scene !== null && !scene.hasMouse() && !this.locked() && state.rules.possessionAllowed) {
+  1108→      if (input.keyDown(KeyCode.controlLeft) && input.keyTap(KeyCode.mouseLeft)) {
+  1109→        const on = this.selectedUnit();
+  1110→        if (on !== null) {
+  1111→          this.unitControl(on);
+  1112→          this.suppressShootTap = true; // Java L429: shouldShoot = false
+  1113→          this.recentRespawnTimer = 1;  // Java L430
+  1114→        }
+  1115→      }
+  1116→    }
+  1117→
+  1118→    // -- player unit movement + respawn -------------------------------------
+  1119→    // W21-A4: Java DesktopInput.java L441-446 — Binding.respawn (V,
+  1120→    // Binding.java L16): respawn / dock back into a core unit
+  1121→    // (Call.unitClear → InputHandler.unitClear L819-873). Gate 1:1: alive +
+  1122→    // !paused + !scene.hasField() + !locked (NOT hasDialog — this block runs
+  1123→    // before the dialog early-return in Java).
+  1124→    if (playerAlive && !state.isPaused && !(scene !== null && scene.hasField())
+  1125→      && !this.locked() && input.keyTap(KeyCode.v)) {
+  1126→      this.controlledType = null;
+  1127→      this.recentRespawnTimer = 1;
+  1128→      this.droppingItem = false;
+  1129→      this.unitClear();
+  1130→    }
+  1131→
+  1132→    this.updatePlayer();
+  1133→
+  1134→    // DesktopInput.java:438-439 — movement + weapon control run EVERY frame
+  1135→    // the player is alive (NOT gated on scene.hasMouse(): hovering HUD
+  1136→    // elements must not freeze mount.shoot). hasField = no text field/dialog.
+  1137→    const pUnit = this.playerUnit();
+  1138→    if (pUnit !== null && !pUnit.dead && pUnit.added && !state.isPaused && !hasField) {
+  1139→      this.updateMovement(pUnit);
+  1140→    }
+  1141→
+  1142→    // Java DesktopInput.java:512-514 — release always clears the shooting
+  1143→    // state, regardless of what the cursor hovers (was inside
+  1144→    // pollInputPlayer before, which is skipped over UI → stuck shooting).
+  1145→    if (input.keyRelease(KeyCode.mouseLeft)) {
+  1146→      this.playerShooting = false;
+  1147→    }
+  1148→
+  1149→    // -- mouse input ---------------------------------------------------------
+  1150→    const cursorX = this.cursorTileX();
+  1151→    const cursorY = this.cursorTileY();
+  1152→    const overUI = scene !== null && scene.hasMouse();
+  1153→
+  1154→    // Java DesktopInput.java:469-475 + 503-510 — with a menu/dialog open,
+  1155→    // update() EARLY-RETURNS before the poll chain (the mode-reset block
+  1156→    // above is that early return's body; the port keeps the rest of update()
+  1157→    // running — camera, cursor, build plans — as its established structure).
+  1158→    // Past that, the poll chain is gated ONLY on player.dead() (and input
+  1159→    // locks, which don't exist here): NOT on state.isPaused() and NOT on
+  1160→    // scene.hasMouse(). Every individual TAP carries its own
+  1161→    // !scene.hasMouse() check (L695/L739); RELEASES do not — releasing LMB
+  1162→    // over the HUD must still flush a dragged line/selection (W12-R4 D6: the
+  1163→    // old !overUI && !isPaused gate left drags armed when the release
+  1164→    // happened over the HUD, froze schematic ghosts over the HUD and made
+  1165→    // paused plan-queuing impossible — vanilla allows both).
+  1166→    if (!(scene !== null && scene.hasDialog())) {
+  1167→      // Java DesktopInput.java L503-510: while input-locked (cutscene) the
+  1168→      // poll chain is skipped entirely — cursor goes arrow and NO player
+  1169→      // taps/grabs/placements run (W12-R12 3a); pollInputNoPlayer only when
+  1170→      // dead AND unlocked.
+  1171→      if (this.locked()) {
+  1172→        this.cursorType = SystemCursor.arrow;
+  1173→      } else if (!playerAlive) {
+  1174→        this.pollInputNoPlayer();
+  1175→      } else {
+  1176→        this.pollInputPlayer(cursorX, cursorY);
+  1177→      }
+  1178→    }
+  1179→
+  1180→    // -- cursor state machine (Java DesktopInput.java L503-525) ----------------
+  1181→    this.updateCursorType();
+  1182→    if (!overUI && !minimapfrag.shown()) {
+  1183→      // Java L517-518: apply every frame while the scene doesn't own the
+  1184→      // mouse (Graphics.cursor dedupes by identity).
+  1185→      setCursor(this.cursorType);
+  1186→      this.changedCursor = this.cursorType !== SystemCursor.arrow;
+  1187→    } else {
+  1188→      // Java L519-524: the scene/minimap owns the mouse — reset to arrow once.
+  1189→      this.cursorType = SystemCursor.arrow;
+  1190→      if (this.changedCursor) {
+  1191→        setCursor(SystemCursor.arrow);
+  1192→        this.changedCursor = false;
+  1193→      }
+  1194→    }
+  1195→
+  1196→    // build plans progress (Java: the player unit's BuilderComp)
+  1197→    this.updateBuildPlans();
+  1198→
+  1199→    // validate selected units (Java removes invalid ones) — filter IN PLACE:
+  1200→    // `control.selectedUnits` exports this exact array reference. W17-A7: the
+  1201→    // !allowCommand half of Java DesktopInput.java L313 (player-possessed
+  1202→    // units have no CommandAI) is folded in here too.
+  1203→    for (let i = this.selectedUnits.length - 1; i >= 0; i--) {
+  1204→      const u = this.selectedUnits[i];
+  1205→      if (u.player != null || !u.isValid() || u.team !== Vars.player.team) {
+  1206→        this.selectedUnits.splice(i, 1);
+  1207→      }
+  1208→    }
+  1209→
+  1210→    // W17-A7: Java Renderer.java L368 `control.input.drawCommanded()` —
+  1211→    // queues the three Draw.draw passes of InputHandler.drawCommanded
+  1212→    // (L1208-1220): Layer.groundUnit-1 (ground rings, UNDER ground units),
+  1213→    // Layer.plans (flying rings, over darkness) and Layer.overlayUI (the
+  1214→    // attack-target markers — kept in draw() below). The port's inputhandler
+  1215→    // update runs BEFORE renderer.draw each frame (launcher.ts L487 → L502),
+  1216→    // so queueing here lands the passes at the renderer's static-Z flush
+  1217→    // boundaries (queueZDraw 59 flushes at flushStaticZ(Layer.groundUnit),
+  1218→    // 85 at flushStaticZ(Layer.bullet) — Java order darkness(80) < plans(85)
+  1219→    // < bullet(100); flyingUnitLow(90) is a documented two-queue residual).
+  1220→    if (this.commandMode && !state.isMenu) {
+  1221→      this.drawCommanded();
+  1222→    }
+  1223→  }
+  1224→
+  1225→  // -- cursor (DesktopInput cursor state machine; A5 owns this section) -------
+  1226→
+  1227→  /**
+  1228→   * DesktopInput cursor resolution — the pollInputPlayer tail
+  1229→   * (DesktopInput.java L846-892) plus the dead/locked branch (L503-507).
+  1230→   * Lives here and not inside pollInputPlayer because the port skips
+  1231→   * pollInputPlayer while the cursor is over UI or the game is paused, while
+  1232→   * Java resolves cursorType every frame the player is alive; the apply gate
+  1233→   * in update() then resets to arrow whenever the scene owns the mouse
+  1234→   * (Java L516-525), so the visible result is identical.
+  1235→   */
+  1236→  private updateCursorType(): void {
+  1237→    const unit = this.playerUnit();
+  1238→    // Java DesktopInput.java L503-507: player.dead() || locked -> arrow
+  1239→    // (W12-R12 3b completes R10-D1's landing).
+  1240→    if (unit === null || unit.dead || this.locked()) {
+  1241→      this.cursorType = SystemCursor.arrow;
+  1242→      return;
+  1243→    }
+  1244→
+  1245→    const cursor = this.cursorTile();
+  1246→
+  1247→    // Java DesktopInput.java L848 — reset first, then the condition chain.
+  1248→    this.cursorType = SystemCursor.arrow;
+  1249→
+  1250→    if (cursor !== null) {
+  1251→      // Java L851-853: interactable building -> its cursor.
+  1252→      if (cursor.build !== null && cursor.build.interactable(Vars.player.team)) {
+  1253→        this.cursorType = this.buildCursor(cursor.build);
+  1254→      }
+  1255→
+  1256→      // Java L855-857: derelict repair (canRepairDerelict already checks the
+  1257→      // player is alive; !player.dead() && player.unit().canBuild() here).
+  1258→      if (this.canRepairDerelict(cursor) && unit.canBuild()) {
+  1259→        this.cursorType = UI.repairCursor ?? SystemCursor.arrow;
+  1260→      }
+  1261→
+  1262→      // Java L859-861: placing a block (player.isBuilder() = unit.canBuild(),
+  1263→      // PlayerComp.java L107-109) or stamping a schematic.
+  1264→      if ((this.isPlacing() && unit.canBuild()) || this.selectPlans.length > 0) {
+  1265→        this.cursorType = SystemCursor.hand;
+  1266→      }
+  1267→
+  1268→      // Java L863-865: mineable tile (canMine checks !scene.hasMouse()
+  1269→      // itself, InputHandler.java L2084).
+  1270→      if (!this.isPlacing() && this.canMine(cursor)) {
+  1271→        this.cursorType = UI.drillCursor ?? SystemCursor.arrow;
+  1272→      }
+  1273→
+  1274→      // Java L867-884: command mode attack target — an enemy building (in
+  1275→      // sight, not fogged) or a targetable enemy unit under the mouse.
+  1276→      if (this.commandMode && this.selectedUnits.length > 0) {
+  1277→        // Java DesktopInput L869: !cursor.build.inFogTo(player.team()) term.
+  1278→        let canAttack = cursor.build !== null && !cursor.build.inFogTo(Vars.player.team)
+  1279→          && cursor.build.team !== Vars.player.team;
+  1280→        if (!canAttack) {
+  1281→          const mouse = this.mouseWorld();
+  1282→          const enemy = this.selectedEnemyUnit(mouse.x, mouse.y);
+  1283→          if (enemy !== null) {
+  1284→            // Java UnitComp.canTarget (UnitComp.java L508-510):
+  1285→            // enemy.checkTarget(sel.type.targetAir, sel.type.targetGround).
+  1286→            canAttack = this.selectedUnits.some((u) => enemy.checkTarget(u.type.targetAir, u.type.targetGround));
+  1287→          }
+  1288→        }
+  1289→        if (canAttack) {
+  1290→          this.cursorType = UI.targetCursor ?? SystemCursor.arrow;
+  1291→        }
+  1292→      }
+  1293→
+  1294→      // Java L886-888: hovering one of the player's build plans.
+  1295→      if (this.getPlan(cursor.x, cursor.y) !== null && this.mode === PlaceMode.none) {
+  1296→        this.cursorType = SystemCursor.hand;
+  1297→      }
+  1298→
+  1299→      // Java L890-892: item-carrying player unit under the mouse.
+  1300→      const tapMouse = this.mouseWorld();
+  1301→      if (this.canTapPlayer(tapMouse.x, tapMouse.y)) {
+  1302→        this.cursorType = UI.unloadCursor ?? SystemCursor.arrow;
+  1303→      }
+  1304→    }
+  1305→  }
+  1306→
+  1307→  /**
+  1308→   * Java BuildingComp.getCursor (BuildingComp.java L1689-1691) — hand over
+  1309→   * configurable interactable buildings — with the per-block overrides that
+  1310→   * exist in the port: ConstructBuild (ConstructBlock.java L198-200 — always
+  1311→   * hand when interactable). Other vanilla overrides (Door L138-140,
+  1312→   * MessageBlock L167-169, LogicBlock L467-469, Reconstructor L193-195 and
+  1313→   * the unported campaign blocks LandingPad/Accelerator/LaunchPad) can be
+  1314→   * added by their Building subclasses via the optional getCursor() hook.
+  1315→   */
+  1316→  private buildCursor(build: Building): Cursor {
+  1317→    const hook = (build as { getCursor?: () => Cursor }).getCursor;
+  1318→    if (typeof hook === 'function') return hook.call(build);
+  1319→    if (build instanceof ConstructBuild) {
+  1320→      return build.interactable(Vars.player.team) ? SystemCursor.hand : SystemCursor.arrow;
+  1321→    }
+  1322→    const block = build.block;
+  1323→    return block !== null && block.configurable && build.interactable(Vars.player.team)
+  1324→      ? SystemCursor.hand
+  1325→      : SystemCursor.arrow;
+  1326→  }
+  1327→
+  1328→  /**
+  1329→   * Java InputHandler.selectedEnemyUnit(x, y) (InputHandler.java L2182-2194):
+  1330→   * the enemy unit inside the 4x4 world-unit box at (x, y), nearest by
+  1331→   * dst - hitSize/2. Java queries each enemy team's unit quadtree; the port
+  1332→   * iterates the unit group (no per-team trees) and skips the fog filter
+  1333→   * (no fog of war).
+  1334→   */
+  1335→  private selectedEnemyUnit(x: number, y: number): Unit | null {
+  1336→    const rad = 4;
+  1337→    let best: Unit | null = null;
+  1338→    let bestScore = 0;
+  1339→    for (const u of Groups.unit.all) {
+  1340→      if (u.team === Vars.player.team || u.dead) continue;
+  1341→      if (u.x < x - rad / 2 || u.x > x + rad / 2 || u.y < y - rad / 2 || u.y > y + rad / 2) continue;
+  1342→      const score = Mathf.dst(u.x, u.y, x, y) - u.hitSize / 2;
+  1343→      if (best === null || score < bestScore) {
+  1344→        best = u;
+  1345→        bestScore = score;
+  1346→      }
+  1347→    }
+  1348→    return best;
+  1349→  }
+  1350→
+  1351→  /** Java InputHandler.getPlan(x, y) (InputHandler.java L1634-1636). */
+  1352→  getPlan(x: number, y: number): BuildPlan | null {
+  1353→    return this.getPlanRect(x, y, 1, null);
+  1354→  }
+  1355→
+  1356→  /**
+  1357→   * Java InputHandler.getPlan(x, y, size, skip) (InputHandler.java
+  1358→   * L1638-1669): the first player plan (then selectPlan) whose block rect
+  1359→   * overlaps the size×size tile rect centered on tile (x, y).
+  1360→   * W14-M1: public — MobileInput's flushSelectPlans/confirm use it (Java
+  1361→   * InputHandler.flushSelectPlans L1798-1812).
+  1362→   */
+  1363→  getPlanRect(x: number, y: number, size: number, skip: BuildPlan | null): BuildPlan | null {
+  1364→    // Java: r2.setSize(tilesize * size); r2.setCenter(x*ts + offset, y*ts + offset)
+  1365→    const offset = ((size + 1) % 2) * tilesize / 2;
+  1366→    const cx = x * tilesize + offset;
+  1367→    const cy = y * tilesize + offset;
+  1368→    const half = (tilesize * size) / 2;
+  1369→
+  1370→    const test = (plan: BuildPlan): boolean => {
+  1371→      if (plan === skip) return false;
+  1372→      const other = plan.tile();
+  1373→      if (other === null) return false;
+  1374→
+  1375→      // Java: r1 — the plan's block rect (breaking plans use the CURRENT
+  1376→      // block on the tile).
+  1377→      let bx = 0;
+  1378→      let by = 0;
+  1379→      let bw = 0;
+  1380→      if (!plan.breaking) {
+  1381→        const b = plan.block!;
+  1382→        bw = b.size * tilesize;
+  1383→        bx = other.worldx() + b.offset - bw / 2;
+  1384→        by = other.worldy() + b.offset - bw / 2;
+  1385→      } else {
+  1386→        const b = other.block;
+  1387→        bw = b.size * tilesize;
+  1388→        bx = other.worldx() + b.offset - bw / 2;
+  1389→        by = other.worldy() + b.offset - bw / 2;
+  1390→      }
+  1391→
+  1392→      // Java: r2.overlaps(r1).
+  1393→      return cx + half > bx && cx - half < bx + bw && cy + half > by && cy - half < by + bw;
+  1394→    };
+  1395→
+  1396→    const unit = this.playerUnit();
+  1397→    if (unit !== null && !unit.dead) {
+  1398→      for (const plan of this.plans) {
+  1399→        if (test(plan)) return plan;
+  1400→      }
+  1401→    }
+  1402→
+  1403→    for (const plan of this.selectPlans) {
+  1404→      if (test(plan)) return plan;
+  1405→    }
+  1406→    return null;
+  1407→  }
+  1408→
+  1409→  // -- mouse handling (DesktopInput.pollInputPlayer subset) -------------------
+  1410→
+  1411→  private pollInputNoPlayer(): void {
+  1412→    const input = Core.input;
+  1413→    const scene = Core.scene;
+  1414→    if (input === null) return;
+  1415→    // Java DesktopInput.java:565-580 — dead player: a left tap (not over UI)
+  1416→    // starts a command drag in command mode, otherwise taps the tile's
+  1417→    // building (tileAt = world.tile(tileX, tileY), InputHandler.java L2093).
+  1418→    if (input.keyTap(KeyCode.mouseLeft) && !(scene !== null && scene.hasMouse())) {
+  1419→      // W17-A7: Java DesktopInput.java L566-567 — every select press clears
+  1420→      // tappedOne; the press position feeds the tap-rectangle test on release.
+  1421→      this.tappedOne = false;
+  1422→      this.cmdPressX = input.mouseX;
+  1423→      this.cmdPressY = input.mouseY;
+  1424→      const selected = world.tile(this.cursorTileX(), this.cursorTileY());
+  1425→      if (this.commandMode) {
+  1426→        this.commandRect = true;
+  1427→        this.commandRectX = this.mouseWorld().x;
+  1428→        this.commandRectY = this.mouseWorld().y;
+  1429→      } else if (selected !== null) {
+  1430→        this.tileTapped(selected.build);
+  1431→      }
+  1432→    }
+  1433→  }
+  1434→
+  1435→  private pollInputPlayer(cursorX: number, cursorY: number): void {
+  1436→    const input = Core.input;
+  1437→    const scene = Core.scene;
+  1438→    if (input === null) return;
+  1439→    // Java DesktopInput.java:583 — a focused text field swallows every player
+  1440→    // tap (dialogs are already handled by the update() hasField gate).
+  1441→    if (scene !== null && scene.hasField()) return;
+  1442→    const overUI = scene !== null && scene.hasMouse();
+  1443→
+  1444→    const unit = this.playerUnit();
+  1445→    // Java DesktopInput.java:588 — the RAW cursor tile (no block-offset snap;
+  1446→    // used by the schematic follow/capture branches below).
+  1447→    const rawCursorX = World.toTile(this.mouseWorld().x);
+  1448→    const rawCursorY = World.toTile(this.mouseWorld().y);
+  1449→
+  1450→    // Java DesktopInput.java:596-599 — schematic ghosts follow the raw cursor
+  1451→    // tile: the plans (and the origin) shift by the cursor delta each frame.
+  1452→    if (this.selectPlans.length > 0) {
+  1453→      const shiftX = rawCursorX - this.schematicX;
+  1454→      const shiftY = rawCursorY - this.schematicY;
+  1455→      if (shiftX !== 0 || shiftY !== 0) {
+  1456→        for (const s of this.selectPlans) {
+  1457→          s.x += shiftX;
+  1458→          s.y += shiftY;
+  1459→        }
+  1460→        this.schematicX += shiftX;
+  1461→        this.schematicY += shiftY;
+  1462→      }
+  1463→    }
+  1464→
+  1465→    // Java DesktopInput.java:653-661 — the grabbed plan (splan) follows the
+  1466→    // mouse every frame: tile = round((mouseWorld + grabOffset) / tilesize);
+  1467→    // any tile change flags movedPlan (suppresses the release move-to-front).
+  1468→    if (this.splan !== null) {
+  1469→      const sx = Math.round((this.mouseWorld().x + this.buildPlanMouseOffsetX) / tilesize);
+  1470→      const sy = Math.round((this.mouseWorld().y + this.buildPlanMouseOffsetY) / tilesize);
+  1471→      if (this.splan.x !== sx || this.splan.y !== sy) {
+  1472→        this.splan.x = sx;
+  1473→        this.splan.y = sy;
+  1474→        this.movedPlan = true;
+  1475→      }
+  1476→    }
+  1477→
+  1478→    // Java DesktopInput.java:663-665 — line plans die the moment placement
+  1479→    // ends, every frame (W12-R4 D4c: without this, a UI deselect mid-drag
+  1480→    // leaves stale line ghosts forever — only cancelPlace/begin/release
+  1481→    // cleared them before).
+  1482→    if (this.block === null || this.mode !== PlaceMode.placing) {
+  1483→      this.linePlans.length = 0;
+  1484→    }
+  1485→
+  1486→    if (this.mode === PlaceMode.placing && this.isPlacing() && this.selectX !== -1 &&
+  1487→      (cursorX !== this.lastLineX || cursorY !== this.lastLineY ||
+  1488→        input.keyTap(KeyCode.mouseLeft) ||
+  1489→        // Java DesktopInput:676 — a diagonal-placement key tap/release re-does the line
+  1490→        input.keyTap(KeyCode.controlLeft) || input.keyRelease(KeyCode.controlLeft))) {
+  1491→      this.updateLinePlans();
+  1492→      this.lastLineX = cursorX;
+  1493→      this.lastLineY = cursorY;
+  1494→    }
+  1495→
+  1496→    // Java DesktopInput.java:608-610 — right-click drops the mining target
+  1497→    // when not placing, the build queue is empty and not in command mode.
+  1498→    // (Java also requires !ui.minimapfrag.shown(); the port's minimap is a
+  1499→    // HUD element already excluded by the hasMouse gate on this handler.)
+  1500→    if (input.keyTap(KeyCode.mouseRight) && !this.isPlacing() && this.plans.length === 0 && !this.commandMode) {
+  1501→      if (unit !== null && !unit.dead) unit.mineTile = null;
+  1502→    }
+  1503→
+  1504→    // W17-A7: Java DesktopInput.java L920-929 (touchDown) — Binding.commandQueue
+  1505→    // (mouseMiddle, Binding.java L40) taps a QUEUED command while commanding.
+  1506→    // (The keyTap variant L881-883 only fires for non-mouse rebinds — default
+  1507→    // is a mouse key, so touchDown is the live path.)
+  1508→    if (input.keyTap(KeyCode.mouseMiddle) && this.commandMode && !(scene !== null && scene.hasMouse())) {
+  1509→      const m = this.mouseWorld();
+  1510→      this.commandTap(m.x, m.y, true);
+  1511→    }
+  1512→
+  1513→    // Java DesktopInput.java:613-616 — F (Binding.schematicSelect) starts a
+  1514→    // schematic drag-selection at the raw cursor (not while breaking)
+  1515→    if (input.keyTap(KeyCode.f) && !(scene !== null && scene.hasKeyboard()) && this.mode !== PlaceMode.breaking) {
+  1516→      this.schemX = rawCursorX;
+  1517→      this.schemY = rawCursorY;
+  1518→    }
+  1519→
+  1520→    // Java DesktopInput.java:618-632 — on F release (no line placement in
+  1521→    // progress): capture the dragged world area as a schematic and enter
+  1522→    // schematic placement with it (rebuildSelect, the B-key rubble-rebuild
+  1523→    // drag, is not ported). An empty capture leaves lastSchematic null.
+  1524→    if (!(scene !== null && scene.hasKeyboard()) && this.selectX === -1 && this.selectY === -1 &&
+  1525→      this.schemX !== -1 && this.schemY !== -1) {
+  1526→      if (input.keyRelease(KeyCode.f)) {
+  1527→        this.lastSchematic = createSchematicFromWorld(this.schemX, this.schemY, rawCursorX, rawCursorY);
+  1528→        this.useSchematic(this.lastSchematic);
+  1529→        if (this.selectPlans.length === 0) {
+  1530→          this.lastSchematic = null;
+  1531→        }
+  1532→        this.schemX = -1;
+  1533→        this.schemY = -1;
+  1534→      }
+  1535→    }
+  1536→
+  1537→    // left press
+  1538→    if (input.keyTap(KeyCode.mouseLeft) && !overUI) {
+  1539→      // Java DesktopInput.java:697 — the tapped plan (used by the splan/deleting
+  1540→      // branches below).
+  1541→      const tapPlan = this.getPlan(cursorX, cursorY);
+  1542→      if (input.keyDown(KeyCode.mouseRight)) {
+  1543→        // both buttons: cancel (Java DesktopInput line 699)
+  1544→        this.mode = PlaceMode.none;
+  1545→        this.overrideLineRotation = false;
+  1546→      } else if (this.selectPlans.length > 0) {
+  1547→        // Java DesktopInput.java:701-703 — click STAMPS the schematic: every
+  1548→        // valid ghost is queued (flushPlans) and the ghosts STAY active, so
+  1549→        // the schematic can be placed repeatedly until deselected. movedPlan
+  1550→        // = true keeps the release from also re-queueing a plan to the front.
+  1551→        this.flushPlans(this.selectPlans);
+  1552→        this.movedPlan = true;
+  1553→      } else if (this.isPlacing()) {
+  1554→        // begin line placement
+  1555→        this.selectX = cursorX;
+  1556→        this.selectY = cursorY;
+  1557→        this.lastLineX = cursorX;
+  1558→        this.lastLineY = cursorY;
+  1559→        this.mode = PlaceMode.placing;
+  1560→        this.updateLinePlans();
+  1561→      } else if (tapPlan !== null && !tapPlan.breaking && this.mode === PlaceMode.none &&
+  1562→        !tapPlan.initialized && tapPlan.progress <= 0) {
+  1563→        // Java DesktopInput.java:711-715 — tap an own UNSTARTED plan (mode
+  1564→        // none, not yet initialized, no progress) → grab it for dragging
+  1565→        // (splan); the grab offsets anchor the cursor where it grabbed.
+  1566→        this.splan = tapPlan;
+  1567→        this.movedPlan = false;
+  1568→        this.buildPlanMouseOffsetX = tapPlan.x * tilesize - this.mouseWorld().x;
+  1569→        this.buildPlanMouseOffsetY = tapPlan.y * tilesize - this.mouseWorld().y;
+  1570→      } else if (tapPlan !== null && tapPlan.breaking) {
+  1571→        // Java DesktopInput.java:716-717 — tapped a BREAK plan: holding the
+  1572→        // button deletes it (see the deleting hold below).
+  1573→        this.deleting = true;
+  1574→      } else if (this.commandMode) {
+  1575→        // W17-A7: Java DesktopInput.java L696 + L718-721 — the select press
+  1576→        // clears tappedOne and arms the command rect at the mouse world pos.
+  1577→        this.tappedOne = false;
+  1578→        this.cmdPressX = input.mouseX;
+  1579→        this.cmdPressY = input.mouseY;
+  1580→        this.commandRect = true;
+  1581→        this.commandRectX = this.mouseWorld().x;
+  1582→        this.commandRectY = this.mouseWorld().y;
+  1583→      } else {
+  1584→        // Java DesktopInput.java:722-730 — the FULL cursor-event tap dispatch
+  1585→        // (order 1:1): config tap → derelict repair → tap the player (item
+  1586→        // drop) → tile tap → building guard → drop guard → stop/begin mine
+  1587→        // (double-tap setting) → keyboard guard; only then begin shooting.
+  1588→        const selected = world.tile(cursorX, cursorY);
+  1589→        if (!this.checkConfigTap() && selected !== null && !this.tryRepairDerelict(selected)) {
+  1590→          const mouse = this.mouseWorld();
+  1591→          if (
+  1592→            !this.tryTapPlayer(mouse.x, mouse.y) &&
+  1593→            !this.tileTapped(selected.build) &&
+  1594→            !(unit !== null && this.playerActivelyBuilding()) &&
+  1595→            !this.droppingItem &&
+  1596→            !(
+  1597→              this.tryStopMine(selected) ||
+  1598→              ((!this.doubleTapMine() || (selected === this.prevSelected && Time.timeSinceMillis(this.selectMillis) < 500)) &&
+  1599→                this.tryBeginMine(selected))
+  1600→            ) &&
+  1601→            !(scene !== null && scene.hasKeyboard())
+  1602→          ) {
+  1603→            // only begin shooting if there's no cursor event
+  1604→            this.playerShooting = this.shouldShoot();
+  1605→          }
+  1606→        } else if (!(scene !== null && scene.hasKeyboard())) {
+  1607→          // Java DesktopInput.java:728 — out of bounds (or consumed by a
+  1608→          // config/derelict tap): shooting is just fine
+  1609→          this.playerShooting = this.shouldShoot();
+  1610→        }
+  1611→      }
+  1612→      // Java DesktopInput.java:731-732 — EVERY select tap remembers its tile
+  1613→      // + timestamp (for the double-tap-mine window), whichever branch
+  1614→      // consumed it (placing, command mode or the cursor-event chain).
+  1615→      this.selectMillis = Time.millis();
+  1616→      this.prevSelected = world.tile(cursorX, cursorY);
+  1617→    } else if (input.keyRelease(KeyCode.mouseLeft)) {
+  1618→      // Java DesktopInput.java:682-693 — on select release (not over UI), a
+  1619→      // TAPPED (not dragged) own plan under the cursor moves to the FRONT of
+  1620→      // the build queue (movedPlan is set by splan drags and schematic
+  1621→      // stamps). Runs before the flush below, like Java's standalone block.
+  1622→      if (!overUI) {
+  1623→        const frontPlan = this.getPlan(cursorX, cursorY);
+  1624→        if (frontPlan !== null && !this.movedPlan) {
+  1625→          const fi = this.plans.indexOf(frontPlan);
+  1626→          if (fi !== -1) {
+  1627→            this.plans.splice(fi, 1);
+  1628→            this.plans.unshift(frontPlan);
+  1629→          }
+  1630→        }
+  1631→      }
+  1632→      // shooting state is cleared in update() (DesktopInput.java:512-514);
+  1633→      // updateMovement pushes it into the weapons every frame
+  1634→      if (this.mode === PlaceMode.placing && this.isPlacing()) {
+  1635→        // place everything in the line
+  1636→        this.flushLinePlans();
+  1637→        this.linePlans.length = 0;
+  1638→        Events.fire(new LineConfirmEvent());
+  1639→      }
+  1640→      this.selectX = -1;
+  1641→      this.selectY = -1;
+  1642→      this.overrideLineRotation = false;
+  1643→
+  1644→      // W17-A7: GestureDetector tap emulation — arc GestureDetector.java
+  1645→      // L173-198 (tap rectangle half-size 20px, count interval 0.5s; detector
+  1646→      // params from InputHandler.java L2242) + Java DesktopInput.tap
+  1647→      // (L901-917): a select press+release inside the tap rectangle and not
+  1648→      // over UI is a TAP — tappedOne is set (selectUnitsRect then skips the
+  1649→      // box select), a second tap within the window double-selects the type,
+  1650→      // a single tap toggles the tapped unit / building.
+  1651→      if (this.commandMode && this.commandRect) {
+  1652→        const tapX = input.mouseX;
+  1653→        const tapY = input.mouseY;
+  1654→        if (Math.abs(tapX - this.cmdPressX) < 20 && Math.abs(tapY - this.cmdPressY) < 20
+  1655→          && !(scene !== null && scene.hasMouse())) {
+  1656→          this.tappedOne = true;
+  1657→          if (Time.millis() - this.cmdLastTapMillis > 500
+  1658→            || Math.abs(tapX - this.cmdLastTapX) >= 20 || Math.abs(tapY - this.cmdLastTapY) >= 20) {
+  1659→            this.cmdTapCount = 0;
+  1660→          }
+  1661→          this.cmdTapCount++;
+  1662→          this.cmdLastTapMillis = Time.millis();
+  1663→          this.cmdLastTapX = tapX;
+  1664→          this.cmdLastTapY = tapY;
+  1665→          if (this.cmdTapCount >= 2) {
+  1666→            this.selectTypedUnits();
+  1667→          } else {
+  1668→            this.tapCommandUnit();
+  1669→          }
+  1670→        }
+  1671→      }
+  1672→
+  1673→      if (this.commandRect) {
+  1674→        this.selectUnitsRect();
+  1675→      }
+  1676→      this.mode = PlaceMode.none;
+  1677→
+  1678→      // Java DesktopInput.java:794 — select-release deposits/drops the
+  1679→      // carried stack after tapping the player unit
+  1680→      const selTile = world.tile(cursorX, cursorY);
+  1681→      const dropMouse = this.mouseWorld();
+  1682→      this.tryDropItems(selTile !== null ? selTile.build : null, dropMouse.x, dropMouse.y);
+  1683→
+  1684→      // Java DesktopInput.java:796-810 (the select half of the combined
+  1685→      // L773 release block) — finalizing a dragged plan (splan): dropped
+  1686→      // onto another plan → the dragged one is REMOVED from the queue (the
+  1687→      // red brackets in the draw pass preview exactly this).
+  1688→      this.finalizeSplan();
+  1689→    }
+  1690→
+  1691→    // Java DesktopInput.java:749-756 — holding select after tapping a BREAK
+  1692→    // plan (deleting armed by the tap) removes that break plan from the
+  1693→    // queue; any other state disarms deleting for the next frame.
+  1694→    if (input.keyDown(KeyCode.mouseLeft) && this.mode === PlaceMode.none && !this.isPlacing() && this.deleting) {
+  1695→      const delPlan = this.getPlan(cursorX, cursorY);
+  1696→      if (delPlan !== null && delPlan.breaking) {
+  1697→        const di = this.plans.indexOf(delPlan);
+  1698→        if (di !== -1) this.plans.splice(di, 1);
+  1699→      }
+  1700→    } else {
+  1701→      this.deleting = false;
+  1702→    }
+  1703→
+  1704→    // right press: cancel placement OR begin breaking / command order
+  1705→    if (input.keyTap(KeyCode.mouseRight) && !overUI) {
+  1706→      if (this.isPlacing()) {
+  1707→        this.cancelPlace();
+  1708→      } else if (this.selectPlans.length > 0) {
+  1709→        // Java DesktopInput.java:736-738 — deselect clears the schematic
+  1710→        // ghosts AND lastSchematic (a later plain right-drag break must not
+  1711→        // re-enter placement with the STALE schematic)
+  1712→        this.selectPlans.length = 0;
+  1713→        this.lastSchematic = null;
+  1714→      } else if (this.commandMode) {
+  1715→        this.commandTap(this.mouseWorld().x, this.mouseWorld().y);
+  1716→      } else {
+  1717→        this.mode = PlaceMode.breaking;
+  1718→        this.breakX = cursorX;
+  1719→        this.breakY = cursorY;
+  1720→        // Java DesktopInput.java:740-744 — the break-drag origin doubles as
+  1721→        // the schematic origin when F (schematicSelect) is held on release
+  1722→        this.schemX = cursorX;
+  1723→        this.schemY = cursorY;
+  1724→      }
+  1725→    }
+  1726→
+  1727→    if (input.keyRelease(KeyCode.mouseRight)) {
+  1728→      // Java DesktopInput.java:773/789 — EITHER release (select OR breakBlock)
+  1729→      // deposits/drops the carried stack after a tap on the player unit
+  1730→      // (W12-R4 D17: the port only handled the left release).
+  1731→      {
+  1732→        const selTile = world.tile(cursorX, cursorY);
+  1733→        const dropMouse = this.mouseWorld();
+  1734→        this.tryDropItems(selTile !== null ? selTile.build : null, dropMouse.x, dropMouse.y);
+  1735→      }
+  1736→
+  1737→      // Java DesktopInput.java:779-783 — releasing the break drag with F held
+  1738→      // captures the dragged area as a schematic before anything breaks
+  1739→      if (this.mode === PlaceMode.breaking && input.keyDown(KeyCode.f)) {
+  1740→        this.lastSchematic = createSchematicFromWorld(this.schemX, this.schemY, rawCursorX, rawCursorY);
+  1741→        this.schemX = -1;
+  1742→        this.schemY = -1;
+  1743→      }
+  1744→      if (this.mode === PlaceMode.breaking) {
+  1745→        // Java DesktopInput.java:785 — break everything in the selection,
+  1746→        // clamped to maxSchematicSize (64) instead of maxLength while F is held
+  1747→        this.removeSelection(this.breakX, this.breakY, cursorX, cursorY,
+  1748→          input.keyDown(KeyCode.f) ? 64 : InputHandlerImpl.maxLength);
+  1749→        // Java DesktopInput.java:787-791 — then enter placement with the
+  1750→        // captured schematic (a copy-drag: break + re-place elsewhere)
+  1751→        if (this.lastSchematic !== null) {
+  1752→          this.useSchematic(this.lastSchematic);
+  1753→          this.lastSchematic = null;
+  1754→        }
+  1755→        this.mode = PlaceMode.none;
+  1756→      }
+  1757→      this.breakX = -1;
+  1758→      this.breakY = -1;
+  1759→
+  1760→      // Java DesktopInput.java:796-810 (the breakBlock half of the combined
+  1761→      // L773 release block) — finalizing a dragged plan (splan) on the
+  1762→      // right-button release too.
+  1763→      this.finalizeSplan();
+  1764→    }
+  1765→
+  1766→    // (Middle-click PICK is owned by the build bar: Java routes the
+  1767→    // eyedropper through PlacementFragment.updatePick, called from the
+  1768→    // fragment's per-frame gridUpdate (PlacementFragment.java L180-182/
+  1769→    // L744-748, ported in ui/hud.ts W12-A8) — it re-selects the block AND
+  1770→    // its config, and switches the bar to the picked block's category.
+  1771→    // Middle-click DRAG stays here (camera pan, port deviation.)
+  1772→    if (input.keyRelease(KeyCode.mouseMiddle)) {
+  1773→      this.panDrag = false;
+  1774→      this.midMoved = false;
+  1775→    }
+  1776→
+  1777→    // Java DesktopInput.java:821-823 — `player.shooting && !canShoot()`
+  1778→    // clears the shooting state. canShoot() here is the INPUT-HANDLER chain
+  1779→    // (InputHandler.java L2267-2270: no shooting while placing / dropping
+  1780→    // items / actively building / MINING / in command mode; onConfigurable()
+  1781→    // is false on desktop, L2272-2274) plus the port's unit-disarm check.
+  1782→    if (this.playerShooting && (!this.canShoot() || (unit !== null && !unit.canShoot()))) {
+  1783→      this.playerShooting = false;
+  1784→    }
+  1785→  }
+  1786→
+  1787→  /**
+  1788→   * Java DesktopInput.java:796-810 — the splan finalize half of the combined
+  1789→   * L773 release block (fires on select OR breakBlock release): a dragged
+  1790→   * plan dropped onto another plan (getPlan with itself skipped) is REMOVED
+  1791→   * from the queue (delete-on-collision); ctrl+drop opens the PLAN config
+  1792→   * table (PlanConfigFragment.showConfig — W18-A13 port in ui/blockconfig.ts;
+  1793→   * Java L803-805 inv.hide + config.hideConfig + planConfig.showConfig);
+  1794→   * without ctrl the plan config hides. splan is cleared either way.
+  1795→   * Seq.remove(splan, true) = identity remove (indexOf).
+  1796→   */
+  1797→  private finalizeSplan(): void {
+  1798→    if (this.splan === null) return;
+  1799→    if (this.splan.block !== null &&
+  1800→      this.getPlanRect(this.splan.x, this.splan.y, this.splan.block.size, this.splan) !== null) {
+  1801→      const si = this.plans.indexOf(this.splan);
+  1802→      if (si !== -1) this.plans.splice(si, 1);
+  1803→    }
+  1804→    const input = Core.input;
+  1805→    if (input !== null && input.ctrl()) {
+  1806→      // Java L803-805: ctrl+drop → configure the UNPLACED plan pre-placement.
+  1807→      blockInv.hide();
+  1808→      blockConfig.hideConfig();
+  1809→      planConfig.showConfig(this.splan);
+  1810→    } else {
+  1811→      // Java L806-807.
+  1812→      planConfig.hide();
+  1813→    }
+  1814→    this.splan = null;
+  1815→  }
+  1816→
+  1817→  /**
+  1818→   * Java InputHandler.canShoot (L2267-2270): shooting is suppressed while a
+  1819→   * block is selected for placement, an item drop is in progress, the player
+  1820→   * is actively building, the unit is MINING, or command mode is on.
+  1821→   * (Java also excludes flying Mechc units — none exist in this port — and
+  1822→   * onConfigurable(), which only MobileInput overrides to true.)
+  1823→   */
+  1824→  private canShoot(): boolean {
+  1825→    const unit = this.playerUnit();
+  1826→    return this.block === null &&
+  1827→      !this.droppingItem &&
+  1828→      !(unit !== null && this.playerActivelyBuilding()) &&
+  1829→      !(unit !== null && unit.mining()) &&
+  1830→      !this.commandMode;
+  1831→  }
+  1832→
+  1833→  /**
+  1834→   * Java DesktopInput.java:298 — `shouldShoot = !scene.hasMouse() && !locked
+  1835→   * && !state.isEditor()` (W12-R9b N1: the locked() half landed with R10-D1's
+  1836→   * inputLocks — cutscenes must not start shooting).
+  1837→   */
+  1838→  private shouldShoot(): boolean {
+  1839→    const scene = Core.scene;
+  1840→    // W21-A4: !this.suppressShootTap — the possession frame's shouldShoot =
+  1841→    // false (Java DesktopInput.java L429).
+  1842→    return !(scene !== null && scene.hasMouse()) && !this.locked() && !state.isEditor && !this.suppressShootTap;
+  1843→  }
+  1844→
+  1845→  /**
+  1846→   * Java UnitComp.prefRotation (L194-202) — preferred facing when not aiming
+  1847→   * at the cursor: the plan being built (rotateToBuilding types, e.g. mechs —
+  1848→   * W12-R4 D15: the port's builders faced their movement instead of the
+  1849→   * site), else mining target, else movement heading (omni), else keep.
+  1850→   */
+  1851→  prefRotation(unit: Unit): number {
+  1852→    if (this.playerActivelyBuilding() && unit.type.rotateToBuilding) {
+  1853→      // Java angleTo(buildPlan()) — the plan under construction: the ACTIVE
+  1854→      // SITE, else the queue head (plan drawx = x·ts + block.offset).
+  1855→      if (this.activeSite !== null) {
+  1856→        return unit.angleTo(this.activeSite.x, this.activeSite.y);
+  1857→      }
+  1858→      const plan = this.plans[0];
+  1859→      if (plan != null) {
+  1860→        const off = plan.block !== null ? plan.block.offset : 0;
+  1861→        return unit.angleTo(plan.x * tilesize + off, plan.y * tilesize + off);
+  1862→      }
+  1863→    }
+  1864→    if (unit.mineTile != null) {
+  1865→      return unit.angleTo(unit.mineTile.worldx(), unit.mineTile.worldy());
+  1866→    }
+  1867→    if (unit.vel.len() > 0.01 && unit.type.omniMovement) {
+  1868→      return unit.vel.angle();
+  1869→    }
+  1870→    return unit.rotation;
+  1871→  }
+  1872→
+  1873→  /** DesktopInput.updateMovement (L971-1012) — WASD steering + aim to cursor. */
+  1874→  updateMovement(unit: Unit): void {
+  1875→    const input = Core.input;
+  1876→    if (input === null) return;
+  1877→
+  1878→    const omni = unit.type.omniMovement;
+  1879→    const speed = unit.speed();
+  1880→    let xa = 0;
+  1881→    let ya = 0;
+  1882→    if (input.keyDown(KeyCode.a)) xa -= 1;
+  1883→    if (input.keyDown(KeyCode.d)) xa += 1;
+  1884→    if (input.keyDown(KeyCode.s)) ya -= 1;
+  1885→    if (input.keyDown(KeyCode.w)) ya += 1;
+  1886→
+  1887→    this.movement.set(xa, ya);
+  1888→    if (!this.movement.isZero()) {
+  1889→      this.movement.nor().scl(speed);
+  1890→    }
+  1891→    // Java DesktopInput.java:990-992 — Binding.mouseMove (mouseBack) steers
+  1892→    // toward the cursor while held: movement += (mouse − player)·(speed/25),
+  1893→    // capped at speed (arc Vec2.limit, W12-R4 D17).
+  1894→    if (input.keyDown(KeyCode.mouseBack)) {
+  1895→      const m = this.mouseWorld();
+  1896→      this.movement.x += (m.x - unit.x) * (speed / 25);
+  1897→      this.movement.y += (m.y - unit.y) * (speed / 25);
+  1898→      const ml = this.movement.len();
+  1899→      if (ml > speed) {
+  1900→        this.movement.x = (this.movement.x / ml) * speed;
+  1901→        this.movement.y = (this.movement.y / ml) * speed;
+  1902→      }
+  1903→    }
+  1904→
+  1905→    const mouse = this.mouseWorld();
+  1906→    const mouseAngle = Angles2.angle(unit.x, unit.y, mouse.x, mouse.y);
+  1907→    // Java: aimCursor = omni && player.shooting && hasWeapons && faceTarget
+  1908→    // && !boosted (no boosting player units in this port). While NOT shooting,
+  1909→    // omni units face their movement/mining heading instead of the cursor.
+  1910→    const aimCursor = omni && this.playerShooting && unit.hasWeapons() && unit.type.faceTarget;
+  1911→
+  1912→    if (aimCursor) {
+  1913→      unit.lookAt(mouseAngle);
+  1914→    } else {
+  1915→      unit.lookAt(this.prefRotation(unit));
+  1916→    }
+  1917→
+  1918→    unit.movePref(this.movement);
+  1919→
+  1920→    unit.aim(mouse.x, mouse.y);
+  1921→    // shooting is STATE (PlayerComp.shooting), not keyDown — see playerShooting
+  1922→    unit.controlWeapons(true, this.playerShooting);
+  1923→  }
+  1924→
+  1925→  // -- placement API (Control contract) ---------------------------------------
+  1926→
+  1927→  /** Selects a block for placement (InputHandler.block = block). */
+  1928→  pickBlock(block: Block | null): void {
+  1929→    this.block = block;
+  1930→    this.mode = block === null ? PlaceMode.none : PlaceMode.placing;
+  1931→    if (block !== null) {
+  1932→      this.commandMode = false;
+  1933→      // Java DesktopInput.java:610-612 (clearBuilding || isPlacing()) — picking
+  1934→      // a block clears the schematic ghosts + lastSchematic
+  1935→      this.selectPlans.length = 0;
+  1936→      this.lastSchematic = null;
+  1937→    }
+  1938→  }
+  1939→
+  1940→  isPlacing(): boolean {
+  1941→    return this.block !== null;
+  1942→  }
+  1943→
+  1944→  cancelPlace(): void {
+  1945→    this.block = null;
+  1946→    this.mode = PlaceMode.none;
+  1947→    this.linePlans.length = 0;
+  1948→    this.selectPlans.length = 0;
+  1949→    this.selectX = this.selectY = -1;
+  1950→  }
+  1951→
+  1952→  // -- schematic placement (InputHandler.useSchematic + Schematics.toPlans) ----
+  1953→
+  1954→  /**
+  1955→   * Java DesktopInput.useSchematic (DesktopInput.java L529-537): enter
+  1956→   * schematic placing mode — `block` is cleared and every schematic tile
+  1957→   * becomes a ghost plan (selectPlans) centered on the cursor tile. Click
+  1958→   * stamps (flushPlans), right-click/ESC clears (DesktopInput L736-738),
+  1959→   * scroll rotates and Z/X flips the ghosts (DesktopInput L643-649/L841-842).
+  1960→   * (Java tileX(mouseX) vs rawCursorX are the same here: the port has no
+  1961→   * build-plan cursor snapping, so cursorTile == rawCursor.)
+  1962→   */
+  1963→  useSchematic(schem: Schematic, checkHidden = true): void {
+  1964→    this.block = null;
+  1965→    this.schematicX = this.cursorTileX();
+  1966→    this.schematicY = this.cursorTileY();
+  1967→    this.selectPlans.length = 0;
+  1968→    this.selectPlans.push(...this.toPlans(schem, this.schematicX, this.schematicY, checkHidden));
+  1969→    this.mode = PlaceMode.none;
+  1970→  }
+  1971→
+  1972→  /** Java InputHandler.isUsingSchematic (InputHandler.java L910-912). */
+  1973→  isUsingSchematic(): boolean {
+  1974→    return this.selectPlans.length > 0;
+  1975→  }
+  1976→
+  1977→  /**
+  1978→   * Java Schematics.toPlans (Schematics.java L294-302): the schematic's tiles
+  1979→   * as BuildPlans centered on (x, y) — `t.x + x - width/2` (int division) —
+  1980→   * dropping invisible blocks (cores excepted: a schematic's core always
+  1981→   * places) and locked ones (unlockedNow), sorted by descending
+  1982→   * block.schematicPriority (cores first). The tagged .msch config is
+  1983→   * converted to the runtime config value (what the plan's playerPlaced/
+  1984→   * configure chain expects) via dialogs-schematics' schemConfigValue — the
+  1985→   * TypeIO.readObject equivalent of the Java SchematicTile.config.
+  1986→   */
+  1987→  private toPlans(schem: Schematic, x: number, y: number, checkHidden: boolean): BuildPlan[] {
+  1988→    const out: BuildPlan[] = [];
+  1989→    for (const t of schem.tiles) {
+  1990→      out.push(new BuildPlan(
+  1991→        t.x + x - Math.trunc(schem.width / 2),
+  1992→        t.y + y - Math.trunc(schem.height / 2),
+  1993→        t.rotation,
+  1994→        t.block,
+  1995→        schemConfigValue(t.config),
+  1996→      ));
+  1997→    }
+  1998→    return out
+  1999→      .filter((plan) => {
+  2000→        const b = plan.block!;
+
+[showing lines 1-2000 of 6256; use offset=2001 with limit to continue reading]

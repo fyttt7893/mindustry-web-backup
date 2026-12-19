@@ -11,6 +11,9 @@
  * - Doors chain-link groups and toggle solidity via config.
  * - MendProjector/OverdriveProjector iterate world.builds() for targets
  *   (Java uses the block indexer; equivalent while the map is small).
+ *   eachBlockIn follows BlockIndexer.eachBlock semantics (W11-F1): circle
+ *   filter within(range + hitSize/2), privileged skipped, SELF included
+ *   (vanilla menders self-heal).
  *
  * W10-C1 additions (shields & defense turrets):
  *   world/blocks/defense/ForceProjector.java   (force-projector)
@@ -30,22 +33,28 @@ import { Draw, Fill, Lines } from '@/game/arc/graphics/batch';
 import type { TextureRegion } from '@/game/arc/graphics/region';
 import { Vars } from '@/game/mindustry/core/vars';
 import { state } from '@/game/mindustry/core/state';
+import { fogControl } from '@/game/mindustry/game/fogcontrol';
 import { rgbaPacked } from '@/game/mindustry/core/teams';
 import type { BlockPlan, Team } from '@/game/mindustry/core/teams';
 import { Events, Trigger, BlockDestroyEvent, BlockBuildEndEvent } from '@/game/mindustry/core/events';
 import { Layer, drawZ } from '@/game/mindustry/graphics/layer';
+import { queueZDraw } from '@/game/mindustry/graphics/blockrenderer'; // W21-B1: RepairPoint/BuildTurret turret-layer queues
+import { Drawf } from '@/game/mindustry/graphics/drawf';
 import { Angles2, Groups } from '@/game/mindustry/entities/groups';
 import { Effect, Fx, FxFlags, Pal } from '@/game/mindustry/entities/effects';
+import { LAccess, LAccessE, ContentLike } from '../../logic/logic';
+import { writeObject, readObject } from '../../io/typeio';
+import { content, ContentType } from '@/game/mindustry/core/content';
 import { control } from '@/game/mindustry/input/inputhandler';
 import { Building } from '../building';
 import type { Block } from '../block';
-import { ConsumeItems, ConsumeLiquidBase } from '../block';
+import { ConsumeItems, ConsumeLiquidBase, BlockStatus } from '../block';
 import { world } from '../world';
 import type { Tile } from '../tile';
+import { Point2 } from '../tile';
 import type { Bullet } from '../../entities/bullets';
 import { TurretBuild } from './turrets';
 import {
-  BehaviorBuild,
   Timers,
   UnitRef,
   angleTo,
@@ -61,6 +70,7 @@ import {
   st,
   trnsx,
   trnsy,
+  BehaviorBuild,
 } from './behavior-bridge';
 
 const tilesize = Vars.tilesize;
@@ -76,8 +86,9 @@ export interface MendProjectorStats {
   phaseBoost?: number;
   phaseRangeBoost?: number;
   useTime?: number;
-  baseColor?: number;
-  phaseColor?: number;
+  /** MendProjector.java L27-28 — Color (blocks-def MendProjectorBlock field). */
+  baseColor?: Color;
+  phaseColor?: Color;
   mendSound?: string;
 }
 
@@ -89,8 +100,9 @@ export interface OverdriveProjectorStats {
   phaseRangeBoost?: number;
   useTime?: number;
   hasBoost?: boolean;
-  baseColor?: number;
-  phaseColor?: number;
+  /** OverdriveProjector.java L30-31 — Color (blocks-def OverdriveProjectorBlock field). */
+  baseColor?: Color;
+  phaseColor?: Color;
 }
 
 export interface RepairTowerStats {
@@ -138,6 +150,31 @@ export class DoorBuild extends BehaviorBuild {
 
   origin(): DoorBuild {
     return this.chained.length === 0 ? this : this.chained[0];
+  }
+
+  override sense(sensor: LAccessE): number {
+    // Java: DoorBuild.sense (Door.java L88-91) — `enabled` reads the OPEN
+    // state, not the Building.enabled flag (logic `sensor door@enabled`).
+    if (sensor === LAccess.enabled) return this.open ? 1 : 0;
+    return super.sense(sensor);
+  }
+
+  override control(type: LAccessE, p1: number | unknown, _p2: number, _p3: number, _p4: number): void {
+    // Java: DoorBuild.control (Door.java L94-104) — `control door@enabled 0/1`
+    // OPENS/CLOSES the door (chain-toggles via configureAny); it must NOT
+    // fall through to Building.control, which would set the enabled flag
+    // instead and permanently disable the door. Guards: same-state no-op +
+    // origin toggle-timer 80f (the Units.anyEntities "don't close on a unit"
+    // check is a known entities-wave limitation, see doorConfig).
+    if (type === LAccess.enabled && typeof p1 === 'number') {
+      const shouldOpen = !Mathf.zero(p1);
+      if (this.open === shouldOpen || !this.origin().timer(Timers.toggle, 80)) {
+        return;
+      }
+      this.configureAny(shouldOpen);
+      return;
+    }
+    super.control(type, p1, _p2, _p3, _p4);
   }
 
   updateChained(): void {
@@ -206,6 +243,9 @@ export function doorConfig(build: Building, value: unknown): void {
 // MendProjector (mender, mend-projector)
 // ===========================================================================
 
+/** Java MendProjector.baseColor default (L23) — 84f491. */
+const mendBaseColor = new Color().setHex('84f491');
+
 export class MendProjectorBuild extends BehaviorBuild {
   heat = 0;
   /** -1 = not yet randomized (Java field init: Mathf.random(reload)). */
@@ -245,10 +285,13 @@ export class MendProjectorBuild extends BehaviorBuild {
       this.charge = 0;
 
       let any = false;
+      const baseColor = stats.baseColor ?? mendBaseColor;
 
       this.eachBlockIn(realRange, (other) => other.damaged() && !other.isHealSuppressed(), (other) => {
         other.heal((other.maxHealth * ((stats.healPercent ?? 1) + this.phaseHeat * (stats.phaseBoost ?? 0))) / 100 * this.efficiency);
         other.recentlyHealed();
+        // Java L117: per-block heal pulse FX (round-5 complaint #3 "effects missing").
+        Fx.healBlockFull.at(other.x, other.y, other.block!.size, baseColor, other.block!);
         any = true;
       });
 
@@ -258,11 +301,33 @@ export class MendProjectorBuild extends BehaviorBuild {
     }
   }
 
-  /** indexer.eachBlock stand-in: scan world builds within range. */
+  override sense(sensor: LAccessE): number {
+    // Java sense(LAccess.progress) (L122-125)
+    if (sensor === LAccess.progress) return Mathf.clamp(this.charge / this.reload);
+    return super.sense(sensor);
+  }
+
+  drawSelect(): void {
+    // Java: MendProjector.java L132-138 — corner-select every block in range
+    // (baseColor 84f491, pulsing alpha) + dashed range circle.
+    const stats = st<MendProjectorStats>(this.block);
+    const baseColor = stats.baseColor ?? mendBaseColor;
+    const realRange = this.range + this.phaseHeat * (stats.phaseRangeBoost ?? 0);
+    this.eachBlockIn(realRange, () => true, (other) => {
+      Drawf.selected(other.tileX, other.tileY, other.block!, selTmpColor.setc(baseColor).aof(Mathf.absin(4, 1)));
+    });
+    Drawf.dashCircle(this.x, this.y, realRange, baseColor);
+  }
+
+  /** indexer.eachBlock stand-in: scan world builds within range.
+   * Java BlockIndexer.eachBlock (L328-358): circle filter
+   * `within(wx, wy, range + b.hitSize()/2)`, skips privileged builds, and does
+   * NOT exclude self — vanilla menders/overdrives self-heal/boost (W11-F1). */
   protected eachBlockIn(range: number, pred: (b: Building) => boolean, cons: (b: Building) => void): void {
     for (const other of world.builds()) {
-      if (other === this || other.team !== this.team) continue;
-      if (other.dst2(this.x, this.y) <= range * range && pred(other)) {
+      if (other.team !== this.team) continue;
+      const reach = range + other.hitSize() / 2;
+      if (other.dst2(this.x, this.y) <= reach * reach && !other.block!.privileged && pred(other)) {
         cons(other);
       }
     }
@@ -272,13 +337,24 @@ export class MendProjectorBuild extends BehaviorBuild {
     if (!canDraw()) return;
     const base = findRegion(this.block.name);
     if (base !== null) Draw.rect(base, this.x, this.y);
-    if (this.heat > 0.01) {
-      const top = findRegion(`${this.block.name}-top`);
-      if (top !== null) {
-        Draw.color('#84f491');
-        Draw.rect(top, this.x, this.y);
-        Draw.color();
-      }
+
+    // Java draw (L131-145): phase-lerped top + pulsing square outline
+    // (base region above = drawCached/super.draw stand-in; Lod.l2/alpha2 are
+    // desktop-true so both halves draw).
+    const top = findRegion(`${this.block.name}-top`);
+    if (top !== null) {
+      const stats = st<MendProjectorStats>(this.block);
+      const f = 1 - (Time.time / 100) % 1;
+      const baseColor = stats.baseColor ?? mendBaseColor;
+      const phaseColor = stats.phaseColor ?? baseColor;
+
+      Draw.colorLerp(baseColor, phaseColor, this.phaseHeat);
+      Draw.alpha(this.heat * Mathf.absin(Time.time, 50 / Mathf.PI2, 1) * 0.5);
+      Draw.rect(top, this.x, this.y);
+      Draw.alpha(1);
+      Lines.stroke((2 * f + 0.2) * this.heat);
+      Lines.square(this.x, this.y, Math.min(1 + (1 - f) * this.block.size * tilesize / 2, this.block.size * tilesize / 2));
+      Draw.reset();
     }
   }
 
@@ -296,6 +372,25 @@ export class MendProjectorBuild extends BehaviorBuild {
 // ===========================================================================
 // OverdriveProjector (overdrive-projector, overdrive-dome)
 // ===========================================================================
+
+/** arc Geometry.d4 (Geometry.java L9-14): cardinal directions CCW from +x. */
+const d4dirs = [
+  { x: 1, y: 0 },
+  { x: 0, y: 1 },
+  { x: -1, y: 0 },
+  { x: 0, y: -1 },
+];
+
+/** Scratch for drawSelect colors (Java Tmp.c1). */
+const selTmpColor = new Color();
+
+/** Java OverdriveProjector baseColor/phaseColor defaults (L30-31). */
+const overdriveBaseColor = new Color().setHex('feb380');
+const overdrivePhaseColor = new Color().setHex('ffd59e');
+
+/** Java RepairTower.glowColor default (RepairTower.java L23):
+ *  Pal.heal.cpy().a(0.5f) — heal = 98ffa9 (Pal.java L77). */
+const healHalfAlpha = new Color().setHex('98ffa9').aof(0.5);
 
 export class OverdriveProjectorBuild extends BehaviorBuild {
   heat = 0;
@@ -333,9 +428,13 @@ export class OverdriveProjectorBuild extends BehaviorBuild {
       const realRange = this.range + this.phaseHeat * (stats.phaseRangeBoost ?? 0);
 
       this.charge = 0;
+      // Java L110: indexer.eachBlock(this, realRange, other -> other.block.canOverdrive, …)
+      // — includes SELF (eachBlockIn semantics; overdrive blocks opt out via
+      // canOverdrive=false, not a self-skip) (W11-F1).
       for (const other of world.builds()) {
-        if (other === this || other.team !== this.team) continue;
-        if (other.dst2(this.x, this.y) <= realRange * realRange && other.block!.canOverdrive) {
+        if (other.team !== this.team) continue;
+        const reach = realRange + other.hitSize() / 2;
+        if (other.dst2(this.x, this.y) <= reach * reach && !other.block!.privileged && other.block!.canOverdrive) {
           other.applyBoost(this.realBoost(), this.reload + 1);
         }
       }
@@ -356,17 +455,63 @@ export class OverdriveProjectorBuild extends BehaviorBuild {
     return ((stats.speedBoost ?? 1.5) + this.phaseHeat * (stats.speedBoostPhase ?? 0.75)) * this.efficiency;
   }
 
+  /** indexer.eachBlock stand-in (same semantics as MendProjector's —
+   * BlockIndexer.eachBlock L328-358: circle filter within(range + hitSize/2),
+   * privileged skipped, SELF included; W11-F1). */
+  protected eachBlockIn(range: number, pred: (b: Building) => boolean, cons: (b: Building) => void): void {
+    for (const other of world.builds()) {
+      if (other.team !== this.team) continue;
+      const reach = range + other.hitSize() / 2;
+      if (other.dst2(this.x, this.y) <= reach * reach && !other.block!.privileged && pred(other)) {
+        cons(other);
+      }
+    }
+  }
+
+  drawSelect(): void {
+    // Java: OverdriveProjector.java L128-134 — corner-select every overdrivable
+    // block in range (baseColor, pulsing alpha) + dashed range circle.
+    const stats = st<OverdriveProjectorStats>(this.block);
+    const baseColor = stats.baseColor ?? overdriveBaseColor;
+    const realRange = this.range + this.phaseHeat * (stats.phaseRangeBoost ?? 0);
+    this.eachBlockIn(realRange, (other) => other.block!.canOverdrive, (other) => {
+      Drawf.selected(other.tileX, other.tileY, other.block!, selTmpColor.setc(baseColor).aof(Mathf.absin(4, 1)));
+    });
+    Drawf.dashCircle(this.x, this.y, realRange, baseColor);
+  }
+
   draw(): void {
     if (!canDraw()) return;
+    const stats = st<OverdriveProjectorStats>(this.block);
+    // Java: OverdriveProjector.java L137-159 (Lod.l2 desktop-true, alpha2 = 1).
     const base = findRegion(this.block.name);
     if (base !== null) Draw.rect(base, this.x, this.y);
-    if (this.heat > 0.01) {
-      const top = findRegion(`${this.block.name}-top`);
-      if (top !== null) {
-        Draw.color('#ffb98c');
-        Draw.rect(top, this.x, this.y);
-        Draw.color();
+
+    const top = findRegion(`${this.block.name}-top`);
+    if (top !== null) {
+      const f = 1 - (Time.time / 100) % 1;
+
+      // Java L143-144: Draw.color(baseColor, phaseColor, phaseHeat) — feb380
+      // → ffd59e by phase boost (blocks-def OverdriveProjectorBlock fields).
+      Draw.colorLerp(stats.baseColor ?? overdriveBaseColor, stats.phaseColor ?? overdrivePhaseColor, this.phaseHeat);
+      Draw.alpha(this.heat * Mathf.absin(Time.time, 50 / Mathf.PI2, 1) * 0.5);
+      Draw.rect(top, this.x, this.y);
+      Draw.alpha(1);
+
+      // Java L146-157: animated corner brackets collapsing onto the block.
+      Lines.stroke((2 * f + 0.1) * this.heat);
+      const r = Math.max(0, Mathf.clamp(2 - f * 2) * (this.block.size * tilesize) / 2 - f - 0.2);
+      const w = Mathf.clamp(0.5 - f) * this.block.size * tilesize;
+      Lines.beginLine();
+      for (let i = 0; i < 4; i++) {
+        const d = d4dirs[i];
+        Lines.linePoint(this.x + d.x * r + d.y * w, this.y + d.y * r - d.x * w);
+        if (f < 0.5) {
+          Lines.linePoint(this.x + d.x * r - d.y * w, this.y + d.y * r + d.x * w);
+        }
       }
+      Lines.endLineWrap(true);
+      Draw.reset();
     }
   }
 
@@ -430,15 +575,39 @@ export class RepairTowerBuild extends BehaviorBuild {
   }
 
   draw(): void {
+    // Java: RepairTowerBuild.draw (RepairTower.java L95-108).
     if (!canDraw()) return;
     const base = findRegion(this.block.name);
     if (base !== null) Draw.rect(base, this.x, this.y);
-    if (this.warmupv > 0.001) {
-      const mod = this.totalProgressv % 1;
-      Draw.color('#8df8ff');
-      Lines.stroke(3 * (1 - mod) * this.warmupv);
-      Lines.circle(this.x, this.y, this.range * mod);
-      Draw.color();
+    if (this.warmupv <= 0.001) return;
+
+    // Java L99-106: circle + spinning square at Draw.z(Layer.effect) = 110 —
+    // ABOVE all blocks/ground units/bullets, under flying units. W21-B1:
+    // queued via drawZ (the renderer flushes <115 after the bullets pass);
+    // was drawn inline during the block pass (under everything).
+    // Vanilla colors: circleColor = Pal.heal (98ffa9, Pal.java L77);
+    // circleStroke 3 / squareRad 3 / squareSpinScl 0.8 (RepairTower.java L24).
+    const mod = this.totalProgressv % 1;
+    const x = this.x, y = this.y;
+    const warmup = this.warmupv;
+    const range = this.range;
+    drawZ(Layer.effect, () => {
+      Draw.z(Layer.effect);
+      Draw.color(Pal.heal);
+      Lines.stroke(3 * (1 - mod) * warmup);
+      Lines.circle(x, y, range * mod);
+      Draw.color(Pal.heal);
+      // Fill.square 4-arg rotated overload — ported as Fill.squareRot (arc
+      // Fill.java L74-83)
+      Fill.squareRot(x, y, 3 * warmup, Time.time / 0.8);
+      Draw.reset();
+    });
+
+    // Java L108: Drawf.additive(glow, glowColor, ...) at Layer.blockAdditive
+    // — glowColor = Pal.heal.cpy().a(0.5f) (L23), glowMag 0.5 / glowScl 8 (L24).
+    const glowRegion = findRegion(`${this.block.name}-glow`);
+    if (glowRegion !== null) {
+      drawfAdditive(glowRegion, healHalfAlpha, warmup * (1 - 0.5 + Mathf.absin(Time.time, 8, 0.5)), this.x, this.y, 0, Layer.blockAdditive);
     }
   }
 
@@ -539,21 +708,64 @@ export class RepairPointBuild extends BehaviorBuild {
     return this.target != null;
   }
 
+  /** Java RepairTurretBuild.status (RepairTurret.java L226-227):
+   *  `Mathf.equal(potentialEfficiency, 0f, 0.01f) ? BlockStatus.noInput :
+   *  super.status()` — a repair point with no power shows noInput instead of
+   *  the generic blink. */
+  status(): BlockStatus {
+    if (Mathf.equal(this.potentialEfficiency, 0, 0.01)) return BlockStatus.noInput;
+    return super.status();
+  }
+
   shouldAmbientSound(): boolean {
     return this.target != null && this.efficiency > 0;
   }
 
   draw(): void {
+    // Java: RepairTurret.RepairPointBuild.draw (RepairTurret.java L164-171)
+    // + drawBeam (L110-151).
     if (!canDraw()) return;
     const base = findRegion(this.block.name);
     if (base !== null) Draw.rect(base, this.x, this.y);
+
+    // Java L167-169: barrel at Draw.z(Layer.turret) = 50 — above every
+    // block, under ground units — with its drop shadow. W21-B1: queued via
+    // queueZDraw (the old inline draw ran during the block pass, in tile
+    // order); the shadow (Java: Drawf.shadow(region, x - size/2, y - size/2,
+    // rotation - 90)) was missing entirely.
     const turret = findRegion(`${this.block.name}-preview`) ?? findRegion(this.block.name);
-    if (turret !== null) Draw.rect(turret, this.x, this.y, this.repairRotation - 90);
+    if (turret !== null) {
+      const x = this.x, y = this.y;
+      const rotation = this.repairRotation - 90;
+      const half = this.block.size / 2;
+      queueZDraw(Layer.turret, () => {
+        Draw.z(Layer.turret);
+        Drawf.shadow(turret, x - half, y - half, rotation);
+        Draw.rect(turret, x, y, rotation);
+      });
+    }
+
+    // Java drawBeam L137-151: the beam at Draw.z(Layer.flyingUnit + 1) = 116
+    // — ABOVE ALL units (RepairTurret.java L134 comment) — laserColor
+    // default 98ffa9 (L53, = Pal.heal), laser top at +1.1. W21-B1: queued
+    // via drawZ (was drawn inline during the block pass, under ground
+    // units). Residual: Java's laser-white textured beam + rand-wobbled end
+    // (L110-135); the port keeps the straight line approximation.
     if (this.strength > 0.01 && this.target != null) {
-      Draw.color('#8df8ff');
-      Lines.stroke(1);
-      Lines.line(this.x, this.y, this.target.x + this.offsetX, this.target.y + this.offsetY);
-      Draw.color();
+      const x = this.x, y = this.y;
+      const tx = this.target.x + this.offsetX, ty = this.target.y + this.offsetY;
+      drawZ(Layer.flyingUnit + 1, () => {
+        Draw.z(Layer.flyingUnit + 1);
+        Draw.color(Pal.heal);
+        Lines.stroke(1);
+        Lines.line(x, y, tx, ty);
+        Draw.color();
+        Draw.z(Layer.flyingUnit + 1.1);
+        Draw.color(Color.white);
+        Lines.stroke(0.5);
+        Lines.line(x, y, tx, ty);
+        Draw.color();
+      });
     }
   }
 }
@@ -653,7 +865,10 @@ function drawfAdditive(region: TextureRegion, color: Color, alpha: number, x: nu
   const pz = Draw.z();
   Draw.z(layer);
   Draw.color(color, alpha * color.a);
-  Draw.batch.setBlendFunc(0x0302, 0x0001);
+  // arc Blending.additive (Blending.java L8) — all four factors:
+  // (SRC_ALPHA, ONE, ONE, ONE_MINUS_SRC_ALPHA); alpha-channel pair keeps
+  // destination alpha sane in FBOs (effect buffer), matching drawf.ts Drawf.additive.
+  Draw.batch.setBlendFunc(0x0302, 0x0001, 0x0001, 0x0303);
   Draw.rect(region, x, y, rotation);
   Draw.batch.blend();
   Draw.color();
@@ -818,6 +1033,17 @@ export class ForceProjectorBuild extends BehaviorBuild {
     return this.realRadius();
   }
 
+  setProp(prop: LAccessE | ContentLike, value: number | unknown): void {
+    // Java setProp (L168-175): `shield` charges/discharges by inverting the
+    // remaining-health formula (higher shield value → lower buildup).
+    if (prop === LAccess.shield && typeof value === 'number') {
+      const s = this.fpStats;
+      this.buildup = Math.max((s.shieldHealth ?? 700) + (s.phaseShieldBoost ?? 400) * this.phaseHeat - value, 0);
+      return;
+    }
+    super.setProp(prop as LAccessE, value as number);
+  }
+
   shouldAmbientSound(): boolean {
     // Java ForceBuild.shouldAmbientSound (L183-185)
     return !this.broken && this.realRadius() > 1;
@@ -837,6 +1063,12 @@ export class ForceProjectorBuild extends BehaviorBuild {
     super.pickedUp();
     this.radscl = 0;
     this.warmupv = 0;
+  }
+
+  override inFogTo(_viewer: Team | null): boolean {
+    // Java: ForceBuild.inFogTo (ForceProjector.java L201-203) — force
+    // projectors are always visible (their shield reaches past the fog).
+    return false;
   }
 
   updateTile(): void {
@@ -948,6 +1180,18 @@ export class ForceProjectorBuild extends BehaviorBuild {
     return ((s.radius ?? 101.7) + this.phaseHeat * (s.phaseRadiusBoost ?? 80)) * this.radscl;
   }
 
+  override sense(sensor: LAccessE): number {
+    // Java sense (L283-289): heat → buildup (damage taken); shield → remaining
+    // shield health (0 while broken). LExecutor only calls sense() — this is
+    // what makes `sensor x@shield` / `x@heat` work (W11-F1).
+    if (sensor === LAccess.heat) return this.buildup;
+    if (sensor === LAccess.shield) {
+      const s = this.fpStats;
+      return this.broken ? 0 : Math.max((s.shieldHealth ?? 700) + (s.phaseShieldBoost ?? 400) * this.phaseHeat - this.buildup, 0);
+    }
+    return super.sense(sensor);
+  }
+
   override warmup(): number {
     return this.warmupv;
   }
@@ -1053,6 +1297,12 @@ export class BaseShieldBuild extends BehaviorBuild {
     return this.smoothRadius;
   }
 
+  override inFogTo(_viewer: Team | null): boolean {
+    // Java: BaseShieldBuild.inFogTo (BaseShield.java L120-123) — "always
+    // visible due to their shield nature".
+    return false;
+  }
+
   updateTile(): void {
     // Java BaseShieldBuild.updateTile (L88-99)
     const radius = this.bsStats.radius ?? 200;
@@ -1069,8 +1319,13 @@ export class BaseShieldBuild extends BehaviorBuild {
         }
       }
 
-      // unitConsumer (Java L38-57): repel/instakill enemy units
-      Groups.unit.nearbyEnemies(this.team, this.x, this.y, rad + 10, (unit) => {
+      // unitConsumer (Java L38-57): repel/instakill enemy units.
+      // Java Units.nearbyEnemies(team, x, y, radius, cons) (Units.java L482-488)
+      // scans x±radius (the TS group helper takes a full SIDE length → ×2)
+      // and filters to the circle within(x, y, radius + hitSize/2) (W11-F1 —
+      // was x±(rad+10)/2, a halved extent).
+      Groups.unit.nearbyEnemies(this.team, this.x, this.y, (rad + 10) * 2, (unit) => {
+        if (!Angles2.within(unit.x, unit.y, this.x, this.y, rad + 10 + unit.hitSize / 2)) return;
         const overlapDst = unit.hitSize / 2 + rad - Angles2.dst(unit.x, unit.y, this.x, this.y);
 
         if (overlapDst > 0) {
@@ -1225,8 +1480,17 @@ export class ShockwaveTowerBuild extends BehaviorBuild {
     this.heat = Mathf.clamp(this.heat - (Time.delta / reload) * (s.cooldownMultiplier ?? 1), 0, 1);
   }
 
+  override sense(sensor: LAccessE): number {
+    // Java sense (L109-115): progress → reload counter fraction, heat → heat.
+    // The pre-existing progress() override is NOT called by the LExecutor
+    // (lexecutor.ts SensorI → sense()), so @progress read null before (W11-F1).
+    if (sensor === LAccess.progress) return this.reloadCounter / (this.swStats.reload ?? 90);
+    if (sensor === LAccess.heat) return this.heat;
+    return super.sense(sensor);
+  }
+
   override progress(): number {
-    // Java sense(LAccess.progress) (L111)
+    // Java sense(LAccess.progress) (L111) — same value, method form (UI parity)
     return this.reloadCounter / (this.swStats.reload ?? 90);
   }
 
@@ -1293,9 +1557,11 @@ export class RadarBuild extends BehaviorBuild {
     // Java RadarBuild.updateTile (L60-72)
     this.smoothEfficiency = lerpDelta(this.smoothEfficiency, this.efficiency, 0.05);
 
-    // Java L63-66: fogControl.forceUpdate(team, this) when the radius changed.
-    // TODO(G10 fog-of-war): fog control is not ported; radar reveal is a stub.
+    // Java L63-66: when the smoothed reveal radius changed by >= 0.5, the
+    // team's fog buffers must be re-rendered (forceUpdate marks the team's
+    // dynamicUpdated + pushes a static event).
     if (Math.abs(this.fogRadius() - this.lastRadius) >= 0.5) {
+      fogControl.forceUpdate(this.team, this);
       this.lastRadius = this.fogRadius();
     }
 
@@ -1368,11 +1634,20 @@ export class RadarBuild extends BehaviorBuild {
 export class PointDefenseTurretBuild extends TurretBuild {
   /** Java PointDefenseBuild.target (renamed: TurretBuild.target is TargetPos). */
   bulletTarget: Bullet | null = null;
-  /** Java BaseTurretBuild.rotation = 90 (the port's shared TurretBuild defaults to 0). */
-  override turRotation = 90;
 
   private get pdStats(): PointDefenseTurretStats {
     return st<PointDefenseTurretStats>(this.block);
+  }
+
+  status(): BlockStatus {
+    // Java: PointDefenseTurret extends ReloadTurret extends BaseTurret — NOT
+    // Turret — so its status is BaseTurretBuild.status only (BaseTurret.java
+    // L143-144): `(activationTimer <= 0) ? super.status() :
+    // BlockStatus.inactive`; the Turret hasAmmo branch (Turret.java L369-371)
+    // does NOT apply. The port's TurretBuild folds both branches, so
+    // Building.status (BuildingComp.java L638-652) is reached directly
+    // (TS has no super.super).
+    return this.activationTimer <= 0 ? Building.prototype.status.call(this) : BlockStatus.inactive;
   }
 
   updateTile(): void {
@@ -1494,6 +1769,67 @@ interface BuildTowerPlan {
   itemsLeft: number[];
 }
 
+/**
+ * TypeIO.writePlans + writePlan (TypeIO.java L536-583) — s(count), then per
+ * plan: b(breaking), i(packed pos), s(block id), b(rotation), b(hasConfig=1),
+ * writeObject(config). File-local: io/typeio.ts has no plan IO (W11-F1).
+ */
+function writeTowerPlans(write: Writes, plans: BuildTowerPlan[]): void {
+  write.s(plans.length);
+  for (const plan of plans) {
+    write.b(0); // breaking — the port's build turret only holds place plans
+    write.i(Point2.pack(plan.x, plan.y));
+    write.s(plan.block.id);
+    write.b(plan.rotation);
+    write.b(1); // always has config
+    writeObject(write, plan.config ?? null);
+  }
+}
+
+/**
+ * TypeIO.readPlans + readPlan (TypeIO.java L547-600). Returns null on a -1
+ * count. Break plans are consumed byte-exactly (only b + i — the block bytes
+ * are inside writePlan's `if(!breaking)`) but dropped: the port's turret
+ * cannot deconstruct. Progress/acc state is NOT in the Java plan format — it
+ * lives in ConstructBuild on the map in vanilla; here construction restarts
+ * from 0 after a load (ConstructBuild integration belongs to buildblock.ts).
+ */
+function readTowerPlans(read: Reads): BuildTowerPlan[] | null {
+  const count = read.s();
+  if (count === -1) return null;
+
+  const out: BuildTowerPlan[] = [];
+  for (let i = 0; i < count; i++) {
+    const type = read.b();
+    const position = read.i();
+
+    if (world.tile(position) === null) continue; // Java readPlan L553-555
+    if (type === 1) continue; // break plan — consumed above, nothing follows
+
+    const blockId = read.s();
+    const rotation = read.b();
+    const hasConfig = read.b() === 1;
+    const config = readObject(read);
+
+    const block = content.get<Block>(ContentType.block, blockId) ?? null;
+    if (block === null || block.isAir()) continue;
+
+    const reqs = block.requirements;
+    out.push({
+      x: Point2.x(position),
+      y: Point2.y(position),
+      rotation,
+      block,
+      config: hasConfig ? config : null,
+      progress: 0,
+      acc: new Array<number>(reqs.length).fill(0),
+      totalAcc: new Array<number>(reqs.length).fill(0),
+      itemsLeft: reqs.map((r) => Math.round(r.amount * state.rules.buildCostMultiplier)),
+    });
+  }
+  return out;
+}
+
 /** Java: world/blocks/defense/BuildTurret.java — BuildTurretBuild. */
 export class BuildTurretBuild extends TurretBuild {
   /** Java BuildTurretBuild.unit.rotation (the hidden BlockUnitUnit, init 90). */
@@ -1512,6 +1848,17 @@ export class BuildTurretBuild extends TurretBuild {
 
   private get btStats(): BuildTurretStats {
     return st<BuildTurretStats>(this.block);
+  }
+
+  status(): BlockStatus {
+    // Java: BuildTurret extends BaseTurret — NOT Turret (BuildTurret.java
+    // L27) — so its status is BaseTurretBuild.status only (BaseTurret.java
+    // L143-144): `(activationTimer <= 0) ? super.status() :
+    // BlockStatus.inactive`; the Turret hasAmmo branch (Turret.java L369-371)
+    // does NOT apply. The port's TurretBuild folds both branches, so
+    // Building.status (BuildingComp.java L638-652) is reached directly
+    // (TS has no super.super).
+    return this.activationTimer <= 0 ? Building.prototype.status.call(this) : BlockStatus.inactive;
   }
 
   updateTile(): void {
@@ -1544,7 +1891,7 @@ export class BuildTurretBuild extends TurretBuild {
       const plan = this.current;
       const valid =
         !(this.lastPlan !== null && this.lastPlan.removed) &&
-        control.input.validPlace(plan.x, plan.y, plan.block, plan.rotation);
+        control.input.buildValidPlace(plan.x, plan.y, plan.block, plan.rotation); // W12-F2: BuildTurret uses STATIC Build.validPlace (BuildTurret.java L163/L209)
       if (!valid) {
         this.current = null;
         this.lastPlan = null;
@@ -1595,7 +1942,7 @@ export class BuildTurretBuild extends TurretBuild {
 
       if (this.within(this.range, block.x * tilesize, block.y * tilesize)) {
         if (
-          control.input.validPlace(block.x, block.y, btype, block.rotation) &&
+          control.input.buildValidPlace(block.x, block.y, btype, block.rotation) && // W12-F2
           (infinite ||
             (core !== null && core.items !== null && core.items.hasStacksScaled(btype.requirements, state.rules.buildCostMultiplier)))
         ) {
@@ -1655,7 +2002,9 @@ export class BuildTurretBuild extends TurretBuild {
     // Java L308: progress >= 1f || state.rules.infiniteResources (team-infinite
     // still builds up progress over time — it only skips item accounting).
     if (plan.progress >= 1 || state.rules.infiniteResources) {
-      let canFinish = true;
+      // Java L309: canFinish = !current.isOverPlacementLimit(team) — block
+      // count limits (map rules) stall completion (W11-F1, was missing).
+      let canFinish = !plan.block.isOverPlacementLimit(this.team);
 
       if (!infinite) {
         for (let i = 0; i < plan.itemsLeft.length; i++) {
@@ -1758,17 +2107,35 @@ export class BuildTurretBuild extends TurretBuild {
     if (base !== null) Draw.rect(base, this.x, this.y);
     Draw.color();
 
-    Draw.z(Layer.turret);
+    // Java L237-243: shadow + barrel at Draw.z(Layer.turret) = 50 — above
+    // every block, under ground units (the same layer DrawTurret submits
+    // regular turret barrels to; turrets.ts queues there too). W21-B1:
+    // queued via queueZDraw (was drawn inline during the block pass, in
+    // tile order — a later-drawn neighbor block could clip the barrel).
     const elevation = s.elevation != null && s.elevation >= 0 ? s.elevation : this.block.size / 2;
     const region = findRegion(this.block.name);
     if (region !== null) {
-      drawfShadowRegion(region, this.x - elevation, this.y - elevation, this.turRotation - 90);
-      Draw.rect(region, this.x, this.y, this.turRotation - 90);
+      const x = this.x, y = this.y;
+      const sx = x - elevation, sy = y - elevation;
+      const rotation = this.turRotation - 90;
+      queueZDraw(Layer.turret, () => {
+        Draw.z(Layer.turret);
+        drawfShadowRegion(region, sx, sy, rotation);
+        Draw.rect(region, x, y, rotation);
+      });
     }
 
+    // Java L244-246: glow via Drawf.additive(..., Layer.turretHeat = 50.1) —
+    // queued as a SIBLING (not nested inside the 50 callback: nested entries
+    // would wait for the next flush, past the ground-unit pass).
     const glow = findRegion(`${this.block.name}-glow`);
     if (glow !== null) {
-      drawfAdditive(glow, s.heatColor ?? Pal.accent, this.warmupv, this.x, this.y, this.turRotation - 90, Layer.turretHeat);
+      const x = this.x, y = this.y;
+      const rotation = this.turRotation - 90;
+      const warmup = this.warmupv;
+      queueZDraw(Layer.turretHeat, () => {
+        drawfAdditive(glow, s.heatColor ?? Pal.accent, warmup, x, y, rotation, Layer.turretHeat);
+      });
     }
 
     if (this.efficiency > 0) {
@@ -1808,15 +2175,53 @@ export class BuildTurretBuild extends TurretBuild {
   }
 
   write(write: Writes): void {
-    // Java BuildTurretBuild.write (L259-264): super + f(rotation) + plan queue
-    // (plan queue persistence not ported — save keeps only the rotation).
+    // Java BuildTurretBuild.write (L259-264): super + f(unit rotation) + the
+    // hidden unit's plan queue via TypeIO.writePlans (W11-F1 — the queue was
+    // dropped before; the port persists the single active `current` plan).
     super.write(write);
     write.f(this.unitRotation);
+    writeTowerPlans(write, this.current !== null ? [this.current] : []);
+  }
+
+  /** TurretBuild.version() is 1; +1 for the plan-queue bytes (W11-F1). */
+  override version(): number {
+    return 2;
   }
 
   read(read: Reads, revision: number): void {
+    // Java read (L266-277) + TypeIO.readPlans (L585-600)/readPlan (L547-572).
     super.read(read, revision);
     this.unitRotation = read.f();
+    this.current = null;
+    this.lastPlan = null;
+    // revision 1 (pre-W11-F1) saves stop after the rotation float — the plan
+    // queue bytes only exist from revision 2 (Java-style version gating).
+    if (revision >= 2) {
+      const plans = readTowerPlans(read);
+      if (plans !== null && plans.length > 0) {
+        this.current = plans[0];
+      }
+    }
+  }
+
+  override sense(sensor: LAccessE): number {
+    // Java sense (L281-286) → unit.sense → UnitComp.sense (L291-292):
+    // buildX/buildY = active plan tile, -1 when idle.
+    if (sensor === LAccess.buildX) return this.current !== null ? this.current.x : -1;
+    if (sensor === LAccess.buildY) return this.current !== null ? this.current.y : -1;
+    return super.sense(sensor);
+  }
+
+  override senseObject(sensor: LAccessE): unknown {
+    // Java senseObject (L288-294) → unit.senseObject → UnitComp (L324-325):
+    // building = the tile build at the active (non-breaking) plan.
+    if (sensor === LAccess.building) {
+      return this.current !== null ? world.build(this.current.x, this.current.y) : null;
+    }
+    if (sensor === LAccess.breaking) {
+      return null; // the port's turret never holds break plans
+    }
+    return super.senseObject(sensor);
   }
 }
 

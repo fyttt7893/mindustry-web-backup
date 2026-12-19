@@ -7,11 +7,15 @@
  * WEB-PORT NOTES:
  *  - Java `target instanceof ConstructBuild` (construct ghosts) is detected via
  *    the port's ConstructBlockDef block class ('build1'...'build16').
- *  - hasStance(UnitStance.holdPosition) requires CommandAI (batch 2) — always
- *    false here, matching the AIController default.
+ *  - W21-A4: hasStance(UnitStance.holdPosition) now resolves through the
+ *    ai/index.ts stanceDelegate → the unit's CommandAI (AIController.java
+ *    L58-63 delegation) — previously a plain STRING was passed here, which
+ *    never matched a UnitStanceDef (`.name` of a string is undefined), so the
+ *    holdPosition stance was ignored by repair command units.
  */
 import { Time } from '@/game/arc/util/time';
 import { AIController, type Teamc, findDamagedTile, isUnitTarget } from '@/game/mindustry/ai/aicontroller';
+import { UnitStances } from '@/game/mindustry/ai/types/command-ai'; // W21-A4: holdPosition stance
 import type { Building } from '@/game/mindustry/world/building';
 import { ConstructBlockDef } from '@/game/mindustry/content/blocks-def';
 
@@ -46,7 +50,7 @@ export class RepairAI extends AIController {
       unit.controlWeapons(false, false); // Java controlWeapons(false)
     }
 
-    const hold = this.hasStance('holdPosition'); // CommandAI not ported
+    const hold = this.hasStance(UnitStances.holdPosition); // Java L32 — W21-A4: real stance lookup
 
     if (targetIsBuilding && (this.target as Building).team === unit.team) {
       const t = this.target as Building;

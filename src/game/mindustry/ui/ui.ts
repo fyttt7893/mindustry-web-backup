@@ -31,25 +31,39 @@ import { Draw, Fill } from '@/game/arc/graphics/batch';
 import type { SpriteBatch } from '@/game/arc/graphics/batch';
 import { KeyCode } from '@/game/arc/input/input';
 import { Time } from '@/game/arc/util/time';
+import { Cursor, SystemCursor, newCursor, restoreCursor } from '@/game/arc/graphics/cursor';
 import { getSound } from '@/game/arc/audio/audio';
 import { state, State } from '@/game/mindustry/core/state';
 import { Events, ResizeEvent } from '@/game/mindustry/core/events';
 import { Vars, Version } from '@/game/mindustry/core/vars';
 import { Styles, Pal } from './styles';
+import { formatAmount } from './format'; // W12-R9 C2: canonical UI.formatAmount (shared with dialogs-info/techtree)
 import { Icon, registerContentIcons } from './icons';
 import { hudfrag, chatfrag, minimapfrag } from './hud';
+// W23-DR — Java UI.java L47/L196/L246 listfrag (PlayerListFragment).
+import { playerlist } from './dialogs-players';
+// W23-A1R: the real ConsoleFragment (Java ConsoleFragment.java L23-278) —
+// built topmost among the HUD fragments (UI.java L247).
+import { consolefrag } from './console';
 import { menufrag } from './mainmenu';
 import {
   settingsDialog, languageDialog, customGameDialog, loadDialog,
-  pausedDialog, gameOverDialog, joinDialog,
+  pausedDialog, gameOverDialog, joinDialog, hostDialog,
 } from './dialogs';
 import { databaseDialog } from './dialogs-info';
 import { campaignDialog } from './dialogs-campaign';
 import { researchDialog } from './dialogs-techtree';
 import { schematicsDialog } from './dialogs-schematics';
 import { aboutDialog } from './dialogs-about';
-import { modsDialog } from './dialogs-mods';
-import { editorDialog } from './dialogs-editor';
+// W21-A9b: the real mod-loading ModsDialog (IndexedDB store + JSON content
+// registration). The W8-I1a stub (ui/dialogs-mods.ts) stays on disk for its
+// mod-browser/GitHub-import flows — see agent-ctx/W21-A9.md 移交.
+import { modsDialog } from '@/game/mods/loader/mods-dialog';
+import { editorDialog, editorMapsDialog } from './dialogs-editor';
+import { fullTextDialog } from './dialogs-fulltext';
+// W19-B3 R4: safe-inset scene margins (leaf module — see safemargins.ts for
+// why this is not in mobileui.ts).
+import { updateSceneMargins } from './safemargins';
 
 // ---------------------------------------------------------------------------
 // Fonts (mindustry.ui.Fonts)
@@ -89,15 +103,42 @@ export const Fonts = {
   iconLarge: null as Font | null,
   tech: null as Font | null,
   monospace: null as Font | null,
+
+  /** Java Fonts.cursorScale (Fonts.java L60-62). */
+  cursorScale(): number {
+    return 1;
+  },
+
+  /**
+   * Java Fonts.loadSystemCursors (Fonts.java L51-58): all three system
+   * cursors become custom sprites from cursors/{cursor,hand,ibeam}.png, then
+   * restoreCursor() applies the (new) arrow immediately. Called from a static
+   * context so the cursor appears right upon startup (ClientLauncher.java
+   * L154 — the launcher calls this during boot).
+   */
+  loadSystemCursors(): void {
+    SystemCursor.arrow.set(newCursor('cursor', this.cursorScale(), 'default'));
+    SystemCursor.hand.set(newCursor('hand', this.cursorScale(), 'pointer'));
+    SystemCursor.ibeam.set(newCursor('ibeam', this.cursorScale(), 'text'));
+
+    restoreCursor();
+  },
 };
 
 /**
  * Fonts.loadFonts + loadDefaultFont: builds every Font with the exact
  * parameters from Fonts.java:
  *   def:        18px, shadow darkGray offsetY 2, incremental
- *   outline:    18px, border darkGray width Scl.scl(2)=2
+ *   outline:    18px, border darkGray width Scl.scl(2) (physical px — W17-A3)
  *   icon:       30px
- *   iconLarge:  48px, border darkGray width 5
+ *   iconLarge:  48px, border darkGray width 5 (unscaled)
+ *
+ * W17-A3: every parameter below is the RAW Java value; font.ts's ctor applies
+ * the Scl scaling in Java's PHYSICAL-pixel space (rasterSize = (int)(size ×
+ * Scl.scl × dpr), border = Scl.scl(2) physical, shadowOffsetY unscaled —
+ * Fonts.java L248-256/L358-364) and rasterizes the glyph atlas at the device
+ * raster size with integer box math, storing layout metrics in CSS px.
+ * Desktop (dpr 1, Scl 1) is byte-identical to the previous behavior.
  */
 export async function loadFonts(): Promise<void> {
   if (Fonts.def != null) return; // idempotent
@@ -115,7 +156,10 @@ export async function loadFonts(): Promise<void> {
 
   await loadFace('icon');
   const icon = new Font(FONT_ASSETS.icon.family, 30, {});
-  const iconLarge = new Font(FONT_ASSETS.icon.family, 48, { outline: 5, outlineColor: '#3f3f3f' });
+  // W15-M2b: unscaled — Java Fonts.java L31 `unscaled = {"iconLarge", "logic"}`
+  // (the loader's Scl size scaling L253-256 skips it; its borderWidth 5f is
+  // fixed too, L84-90).
+  const iconLarge = new Font(FONT_ASSETS.icon.family, 48, { outline: 5, outlineColor: '#3f3f3f', unscaled: true });
 
   let tech: Font;
   let monospace: Font;
@@ -137,6 +181,11 @@ export async function loadFonts(): Promise<void> {
 
   Fonts.def = def;
   Fonts.outline = outline;
+  // Java UI.loadSync L115-116: markup enabled ONLY for def + outline (arc
+  // FontData defaults to false — icon/tech/monospace keep it disabled so '['
+  // in their strings stays literal; C2 T5).
+  def.data.markupEnabled = true;
+  outline.data.markupEnabled = true;
   Fonts.icon = icon;
   Fonts.iconLarge = iconLarge;
   Fonts.tech = tech;
@@ -217,25 +266,17 @@ export function labelStyle(cell: { get(): Element | null }, style: LabelStyle): 
 // UI singleton (mindustry.core.UI)
 // ---------------------------------------------------------------------------
 
-/** arc Strings.fixed(value, 1) — one decimal place, trailing zeros kept. */
-function fixed1(value: number): string {
-  const negative = value < 0;
-  const d = Math.abs(value);
-  const dec = String(Math.trunc(d * 10 + 0.0001));
-  const decimalPosition = dec.length - 1;
-  const result = decimalPosition > 0
-    ? `${dec.substring(0, decimalPosition)}.${dec.substring(decimalPosition)}`
-    : `0.${dec}`;
-  return negative ? `-${result}` : result;
-}
-
 class UIImpl {
   menuGroup: WidgetGroup | null = null;
   hudGroup: WidgetGroup | null = null;
 
   hudfrag: typeof hudfrag | null = null;
   chatfrag: typeof chatfrag | null = null;
+  /** Java ui.listfrag (UI.java L47) — the Tab player list. */
+  listfrag: typeof playerlist | null = null;
   menufrag: typeof menufrag | null = null;
+  /** Java ui.consolefrag (UI.java L45) — the F8 developer console. */
+  consolefrag: typeof consolefrag | null = null;
 
   settings!: BaseDialog;
   language!: BaseDialog;
@@ -245,6 +286,9 @@ class UIImpl {
   /** LoadDialog (Java `ui.load`; renamed — TS cannot have a `load` field + `load()` method). */
   loadGame!: BaseDialog;
   paused!: BaseDialog;
+  /** Java ui.host (UI.java L61 — the Esc menu "@hostserver" button opens it;
+   * W24-5, HostDialog 1:1 with the honest no-NetServer footer). */
+  host!: BaseDialog;
   restart!: BaseDialog;
   join!: BaseDialog;
   /** Java ui.campaign (PlanetDialog). Placeholder until dialogs-campaign lands. */
@@ -257,12 +301,23 @@ class UIImpl {
   about!: BaseDialog;
   /** Java ui.editor (MapEditorDialog). Placeholder until dialogs-editor lands. */
   editor!: BaseDialog;
+  /** Java ui.maps (EditorMapsDialog — UI.java L58) — the main-menu Editor
+   * entry opens the maps list, not the editor body (W15-F9 + W15-M2). */
+  maps!: BaseDialog;
   /** Java ui.mods (ModsDialog). Placeholder until dialogs-mods lands. */
   mods!: BaseDialog;
+  /** Java ui.fullText (FullTextDialog — dialogs-fulltext, W14-A5). */
+  fullText!: BaseDialog;
 
   billions = '';
   millions = '';
   thousands = '';
+
+  /** Java UI.java L86 — the four custom sprite game cursors (loadSync L151-154). */
+  drillCursor: Cursor | null = null;
+  unloadCursor: Cursor | null = null;
+  targetCursor: Cursor | null = null;
+  repairCursor: Cursor | null = null;
 
   /** UI.loadColors + loadSync: fonts -> styles -> icons + click sound. */
   async load(): Promise<void> {
@@ -283,10 +338,21 @@ class UIImpl {
     // Java BaseDialog.addCloseButton uses Icon.left on the Back button —
     // assigned into the arc-layer static hook here (icons are loaded above).
     BaseDialog.backIcon = Icon.left;
+
+    // Java UI.loadSync (UI.java L151-154): the four game cursors.
+    this.drillCursor = newCursor('drill', Fonts.cursorScale());
+    this.unloadCursor = newCursor('unload', Fonts.cursorScale());
+    this.targetCursor = newCursor('target', Fonts.cursorScale());
+    this.repairCursor = newCursor('repair', Fonts.cursorScale());
   }
 
   /** UI.init() — build the scene groups, fragments and dialogs. */
   init(scene: Scene): void {
+    // W19-B3 R4 — Java UI.loadSync (UI.java L122-127) runs updateMargins()
+    // right after Core.scene is created and made the input processor
+    // (launcher.ts does both before UI.init); refresh the safe-inset margins
+    // at the same point so every fill-parent layout lands inside the notch.
+    updateSceneMargins();
     // W8-R4: Styles.load() first ran during UI.load() when Core.scene was
     // still null — its scene-registry install block was skipped, leaving
     // implicit-style widgets (TextField etc.) frameless. Re-run it now that
@@ -311,12 +377,29 @@ class UIImpl {
 
     this.hudfrag = hudfrag;
     this.chatfrag = chatfrag;
+    this.listfrag = playerlist; // Java UI.java L196
     this.menufrag = menufrag;
+    this.consolefrag = consolefrag;
 
     hudfrag.build(this.hudGroup);
     menufrag.build(this.menuGroup);
     chatfrag.build(this.hudGroup);
     minimapfrag.build(this.hudGroup); // Java UI.java L249 (fullscreen map view)
+    // W23-DR — Java UI.java L246: listfrag.build(hudGroup) — the Tab player
+    // list sits ABOVE the console layer (Java build order hudfrag →
+    // chatfrag → minimapfrag → listfrag → consolefrag; consolefrag goes to
+    // the scene ROOT, so it is added after — see below); its own visible()
+    // gate (PlayerListFragment.java L36-38) keeps it hidden unless
+    // net.active() && state.isGame().
+    playerlist.build(this.hudGroup);
+    // Java UI.java L247 passes hudGroup, but ConsoleFragment.build IGNORES
+    // its parent and attaches to the SCENE ROOT (ConsoleFragment.java
+    // L87-89 `scene.add(this)`) — the root Group.act visibility poll then
+    // evaluates the fragment's visible() supplier (F8 gate, L43-58) once
+    // per frame in EVERY app state, which is what makes the console usable
+    // at the MAIN MENU too (W24-1). The hudGroup argument is kept 1:1 with
+    // Java's (discarded) call shape.
+    consolefrag.build(this.hudGroup);
 
     this.settings = settingsDialog();
     this.language = languageDialog();
@@ -324,6 +407,10 @@ class UIImpl {
     this.database = databaseDialog();
     this.loadGame = loadDialog();
     this.paused = pausedDialog();
+    // W24-5 — Java UI.java L213: host = new HostDialog() (lazy singleton —
+    // Java constructs it eagerly in init; the lazy getter is this port's
+    // dialog convention throughout).
+    this.host = hostDialog();
     this.restart = gameOverDialog();
     this.join = joinDialog();
 
@@ -333,7 +420,13 @@ class UIImpl {
     this.about = aboutDialog();
     // Java ui.editor (MapEditorDialog) — dialogs-editor wave (W7-12).
     this.editor = editorDialog();
+    // Java UI.java L222: maps = new EditorMapsDialog() (W15-F9 patch).
+    this.maps = editorMapsDialog();
     this.mods = modsDialog();
+    // Java ui.fullText — sole in-game caller is PausedDialog's @objective
+    // (PausedDialog.java L75; dialogs.ts already works via showFullText(),
+    // this registers the ui.fullText handle for 1:1 parity).
+    this.fullText = fullTextDialog();
   }
 
   /** UI.update(): act + draw the scene (called from the game loop). */
@@ -343,6 +436,9 @@ class UIImpl {
   }
 
   resize(scene: Scene, width: number, height: number): void {
+    // W19-B3 R4 — Java UI.resize (UI.java L275-281): updateMargins() runs
+    // BEFORE scene.resize so rotation re-reads env(safe-area-inset-*) first.
+    updateSceneMargins();
     scene.resize(width, height);
     Events.fire(new ResizeEvent());
   }
@@ -469,16 +565,11 @@ class UIImpl {
     Core.scene?.add(table);
   }
 
-  /** UI.formatAmount — 1:1 port (Strings.fixed(x, 1) keeps one decimal; the thousands tier is an int division). */
+  /** UI.formatAmount — canonical shared port (./format.ts, W12-R9 C2): the
+   *  Java tier list incl. the ≥1000 tier (UI.java L804-805) — 2500 → "2.5k",
+   *  1000 → "1.0k" (Strings.fixed keeps the trailing .0). */
   formatAmount(number: number): string {
-    // prevent bars displaying erroneous representations of casted infinities
-    if (!Number.isFinite(number)) return number > 0 ? '∞' : '-∞';
-    const mag = Math.abs(number);
-    const sign = number < 0 ? '-' : '';
-    if (mag >= 1_000_000_000) return `${sign}${fixed1(mag / 1_000_000_000)}[gray]${this.billions}[]`;
-    if (mag >= 1_000_000) return `${sign}${fixed1(mag / 1_000_000)}[gray]${this.millions}[]`;
-    if (mag >= 10_000) return `${Math.trunc(number / 1000)}[gray]${this.thousands}[]`;
-    return `${Math.trunc(number)}`;
+    return formatAmount(number);
   }
 
   /** UI.formatTime — ticks to mm:ss / h:mm:ss. */
