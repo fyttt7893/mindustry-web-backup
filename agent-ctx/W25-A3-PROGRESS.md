@@ -33,4 +33,6 @@
 - [T5] 查证 W4-a-menubg.md / W2-f-blockrenderer.md / W24-6-PROGRESS.md / vlm-blacksq.json
   交叉确认历史结论（W24: 黑块≠水渲染缺陷，= staticFog；但本轮发现真实存在的算法级
   边缘缺陷 = 转置索引）。
-- [T6] 产出 SPEC：`/home/z/my-project/agent-ctx/W25-A3-SPEC.md`。任务完成，报告待发。
+- [T6] 产出 SPEC：`/home/z/my-project/agent-ctx/W25-A3-SPEC.md`（含 §8.2 转置缺陷、
+  §8.4 黑块候选排序、§9 修复建议）。
+- [T7] 任务完成，最终报告已发出（中文，含 Java 精确算法 + JS 差异 + 黑块机制结论）。
