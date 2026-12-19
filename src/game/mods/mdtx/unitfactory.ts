@@ -65,13 +65,14 @@
  */
 import { Table } from '@/game/arc/scene/table';
 import { BaseDialog } from '@/game/arc/scene/dialog';
-import { Scaling } from '@/game/arc/scene/widgets';
+import { Scaling, Image, Label } from '@/game/arc/scene/widgets';
 import { TextureRegionDrawable } from '@/game/arc/scene/drawable';
 import { Element, Align, ClickListener, InputEvent } from '@/game/arc/scene/element';
 import { Color } from '@/game/arc/graphics/color';
 import { Draw, Lines, Fill } from '@/game/arc/graphics/batch';
 import { Time } from '@/game/arc/util/time';
 import { Log } from '@/game/arc/util/struct';
+import { Mathf } from '@/game/arc/util/math';
 import { Core } from '@/game/core';
 import { Team, colorHex } from '@/game/mindustry/core/teams';
 import { content, ContentType } from '@/game/mindustry/core/content';
@@ -102,6 +103,9 @@ const MAX_COUNT = 50;
 const iconMed = 8 * 4;
 const iconSmall = 8 * 3;
 
+/** Java Pal.java L58 lightishGray = "a2a2a2" (the port's Pal subset lacks it). */
+const lightishGray = new Color().setHex('#a2a2a2');
+
 // ---------------------------------------------------------------------------
 // ContentSelectDialog — ContentSelectDialog.java L21-97
 // ---------------------------------------------------------------------------
@@ -131,12 +135,14 @@ function contentSelectOnce<T extends { name: string; localizedName: string }>(
         table.table((info) => {
           info.add(c.localizedName).ellipsis(true).labelAlign(Align.right);
           info.row();
-          info.add(c.name).ellipsis(true).labelAlign(Align.right).color(Pal.lightishGray);
+          info.add(c.name).ellipsis(true).labelAlign(Align.right).color(lightishGray);
         }).fillX();
       }, () => {
         consumer(c);
         dialog.hide();
       }).pad(8).width(300).get();
+      // Java addContents L81: .setChecked(content == current)
+      btn.setChecked(c === current);
       btn.setVisible(visible);
     }
   };
@@ -160,8 +166,8 @@ function contentSelectOnce<T extends { name: string; localizedName: string }>(
 }
 
 /** ContentType prefix for a content object's icon region. */
-function contentTypePrefix(c: { constructor?: unknown }): string {
-  const name = (c as unknown as { type?: { name?: string } }).type?.name;
+function contentTypePrefix(c: unknown): string {
+  const name = (c as { type?: { name?: string } }).type?.name;
   if (typeof name === 'string') {
     const idx = ['item', 'liquid', 'status', 'unit', 'block'].indexOf(name);
     if (idx >= 0) return name;
@@ -238,6 +244,12 @@ function setSpawnUnitType(unitType: UnitType): void {
   rebuildTables();
 }
 
+/** Java Position.set(x, y) — the port's Unit exposes plain x/y fields. */
+function setUnitPos(unit: Unit, x: number, y: number): void {
+  unit.x = x;
+  unit.y = y;
+}
+
 /** L115-125 spawn(). */
 function spawn(): void {
   if (spawnUnit == null) return;
@@ -246,7 +258,7 @@ function spawn(): void {
     const unit = cloneUnit(spawnUnit);
     const angle = Math.random() * Math.PI * 2;
     const dist = Math.random() * unitRandDst * tilesize;
-    unit.set(unit.x + Math.cos(angle) * dist, unit.y + Math.sin(angle) * dist);
+    setUnitPos(unit, unit.x + Math.cos(angle) * dist, unit.y + Math.sin(angle) * dist);
     unit.add();
   }
 }
@@ -256,7 +268,7 @@ function runSafely(runnable: () => void): void {
   try {
     runnable();
   } catch (e) {
-    Log.err(e instanceof Error ? e.message : String(e));
+    Log.err('UnitFactoryDialog', e instanceof Error ? e.message : String(e));
     UI.showInfoFade(String(e instanceof Error ? e.message : e));
   }
 }
@@ -338,8 +350,7 @@ function rebuildUnitSelection(): void {
   let i = 0;
   const rows = 6;
   for (const unit of vanillaUnits()) {
-    const region = contentUiIconRegion('unit', unit.name);
-    unitSelect.button(region, Styles.clearTogglei, 32, () => runSafely(() => setSpawnUnitType(unit)))
+    unitSelect.button(drawableIcon('unit', unit.name), Styles.clearTogglei, 32, () => runSafely(() => setSpawnUnitType(unit)))
       .margin(3).size(64).pad(4).tooltip(unit.localizedName)
       .checked(() => spawnUnit?.type === unit);
     if (++i % rows === 0) unitSelect.row();
@@ -365,7 +376,7 @@ function setupPosTable(): void {
     dialog.hide();
     hitter(() => {
       const pos = mouseWorld();
-      spawnUnit?.set(pos.x, pos.y);
+      if (spawnUnit != null) setUnitPos(spawnUnit, pos.x, pos.y);
       Time.run(30, () => { // 0.5s reaction time (L272-275)
         dialog?.show();
         lookingLocation = false;
@@ -389,9 +400,9 @@ function setupPosTable(): void {
   }).padLeft(4);
 
   // gamma — the player's position
-  posTable.button(contentUiIconRegion('unit', 'gamma'), Styles.clearNonei, 24, () => {
+  posTable.button(drawableIcon('unit', 'gamma'), Styles.clearNonei, 24, () => {
     const unit = Vars.player.unit as Unit | null;
-    if (unit != null) spawnUnit?.set(unit.x, unit.y);
+    if (unit != null && spawnUnit != null) setUnitPos(spawnUnit, unit.x, unit.y);
   }).padLeft(4);
 }
 
@@ -424,12 +435,13 @@ function rebuildInfoTable(unit: Unit, table: Table): void {
       const name = type.name;
       const localizedName = type.localizedName;
       const text = localizedName + (name !== localizedName ? `(${name})` : '') + `[${type.id}]`;
-      const label = labelTable.add(text).labelAlign(Align.left).left().expandX().get();
+      const label = labelTable.add(text).labelAlign(Align.left).left().expandX().get() as Label;
 
       labelTable.table(null, (buttons) => {
         buttons.button(Icon.copySmall, Styles.clearNonei, 16, () => {
           void navigator.clipboard?.writeText(label.getText());
-          UI.showInfoFade(mdt('mdtx.factory.copied'));
+          // Java L334: ui.announce(VarsX.bundle.copiedSuccessfully(label.getText()), 3)
+          UI.announce(mdt('mdtx.factory.copied', label.getText()), 3);
         }).size(28);
         buttons.button('i', () => showContentInfo(type)).size(28).padLeft(4);
       }).right();
@@ -493,8 +505,15 @@ function rebuildItemTable(unit: Unit, table: Table): void {
 
   table.add(mdt('mdtx.factory.items'));
   table.button((b) => {
-    b.image(() => (unit.item() != null ? contentUiIconRegion('item', unit.item()!.name) : null))
-      .size(48).scaling(Scaling.fit).padLeft(8);
+    // Java L384 image(() -> unit.hasItem() ? item.uiIcon : Icon.noneSmall) —
+    // the port has no supplier image() overload: Image + update() (hud.ts L2690 pattern).
+    const img = new Image(null, 'fit');
+    img.update(() => {
+      const it = unit.item();
+      const region = it != null ? contentUiIconRegion('item', it.name) : null;
+      img.setDrawable(region != null ? new TextureRegionDrawable(region) : Icon.none);
+    });
+    b.add(img).size(48).padLeft(8);
   }, Styles.clearNonei, () => {
     const items = content.byType(ContentType.item) as Item[];
     contentSelectOnce(items, unit.item(), (item) => {
@@ -582,7 +601,7 @@ function rebuildEffectsTable(unit: Unit, table: Table): void {
     effectInfo.add(mdt('mdtx.factory.stat.health')).color(Color.red).expandX().left();
     effectInfo.add(fmtStat(status[1])).expandX().right();
     effectInfo.row();
-    effectInfo.add(mdt('mdtx.factory.stat.hp')).padLeft(12).color(Pal.heal).expandX();
+    effectInfo.add(mdt('mdtx.factory.stat.hp')).padLeft(12).expandX();
     effectInfo.add(fmtStat(status[1])).expandX().right();
     effectInfo.row();
     // 伤害 row: the effect's damageMultiplier only (header deviation)
@@ -595,7 +614,7 @@ function rebuildEffectsTable(unit: Unit, table: Table): void {
     effectInfo.add(fmtStat(status[2])).expandX().right();
     effectInfo.row();
     if (status[6] >= 0) {
-      effectInfo.add(mdt('mdtx.factory.stat.armor')).color(Color.teal).expandX().left();
+      effectInfo.add(mdt('mdtx.factory.stat.armor')).expandX().left();
       effectInfo.add(fmtStat(status[6])).expandX().right();
       effectInfo.row();
     }
@@ -622,7 +641,7 @@ function rebuildEffectsTable(unit: Unit, table: Table): void {
     leftTable.row();
     leftTable.table((palette) => {
       for (const effect of content.byType(ContentType.status) as StatusEffect[]) {
-        const cell = palette.button(contentUiIconRegion('status', effect.name), Styles.cleari, 32, () => {
+        const cell = palette.button(drawableIcon('status', effect.name), Styles.cleari, 32, () => {
           const time = unitStatus.length === 0 ? 600 * 60 : unitStatus[unitStatus.length - 1]!.time;
           unitStatus.push(new StatusEntry().set(effect, time));
           rebuildInfo();
@@ -691,34 +710,34 @@ function rebuildEffectSettingTable(unitStatus: StatusEntry[], table: Table, onCh
     if (effect.dynamic) {
       table.table(Styles.grayPanel, (t) => {
         t.defaults().pad(4).padLeft(8).left();
-        t.add(mdt('mdtx.factory.stat.hp')).style(Styles.outlineLabel as LabelStyle);
+        outlineLabelled(t, mdt('mdtx.factory.stat.hp'));
         t.field(String(entry.healthMultiplier), (text) => {
           const v = parseFloat(text);
           if (Number.isFinite(v) && v > 0) entry.healthMultiplier = v;
         }).width(88);
-        t.add(mdt('mdtx.factory.stat.speed')).style(Styles.outlineLabel as LabelStyle);
+        outlineLabelled(t, mdt('mdtx.factory.stat.speed'));
         t.field(String(entry.speedMultiplier), (text) => {
           const v = parseFloat(text);
           if (Number.isFinite(v) && v > 0) entry.speedMultiplier = v;
         }).width(88);
         t.row();
-        t.add(mdt('mdtx.factory.stat.reload')).style(Styles.outlineLabel as LabelStyle);
+        outlineLabelled(t, mdt('mdtx.factory.stat.reload'));
         t.field(String(entry.reloadMultiplier), (text) => {
           const v = parseFloat(text);
           if (Number.isFinite(v) && v > 0) entry.reloadMultiplier = v;
         }).width(88);
-        t.add(mdt('mdtx.factory.stat.build')).style(Styles.outlineLabel as LabelStyle);
+        outlineLabelled(t, mdt('mdtx.factory.stat.build'));
         t.field(String(entry.buildSpeedMultiplier), (text) => {
           const v = parseFloat(text);
           if (Number.isFinite(v) && v > 0) entry.buildSpeedMultiplier = v;
         }).width(88);
         t.row();
-        t.add(mdt('mdtx.factory.stat.drag')).style(Styles.outlineLabel as LabelStyle);
+        outlineLabelled(t, mdt('mdtx.factory.stat.drag'));
         t.field(String(entry.dragMultiplier), (text) => {
           const v = parseFloat(text);
           if (Number.isFinite(v) && v > 0) entry.dragMultiplier = v;
         }).width(88);
-        t.add(mdt('mdtx.factory.stat.armor')).style(Styles.outlineLabel as LabelStyle);
+        outlineLabelled(t, mdt('mdtx.factory.stat.armor'));
         t.field(String(entry.armorOverride), (text) => {
           const v = parseFloat(text);
           if (Number.isFinite(v)) entry.armorOverride = v;
@@ -727,6 +746,12 @@ function rebuildEffectSettingTable(unitStatus: StatusEntry[], table: Table, onCh
       table.row();
     }
   }
+}
+
+/** Java Cell.style(Styles.outlineLabel) — the port's Cell has no style();
+ * set it on the Label itself (controlgroups.ts L287 pattern). */
+function outlineLabelled(table: Table, text: string): void {
+  (table.add(text).get() as Label).setStyle(Styles.outlineLabel);
 }
 
 /** L770-790 cloneUnit. */
@@ -738,7 +763,7 @@ function cloneUnit(unit: Unit): Unit {
   cloned.stack.amount = unit.stack.amount;
   cloned.elevation = unit.elevation;
   cloned.rotation = unit.rotation;
-  cloned.set(unit.x, unit.y);
+  setUnitPos(cloned, unit.x, unit.y);
 
   // statuses deep copy (L786-788)
   cloned.statuses.length = 0;
@@ -748,10 +773,10 @@ function cloneUnit(unit: Unit): Unit {
   return cloned;
 }
 
-/** L792-799 resetUnit. */
+/** L792-799 resetUnit — Java Mathf.num(bool) = 1/0. */
 function resetUnit(unit: Unit): void {
   unit.setType(unit.type);
-  unit.elevation = Mathf.num(unit.type.flying);
+  unit.elevation = unit.type.flying ? 1 : 0;
   unit.statuses.length = 0;
 }
 
@@ -795,7 +820,7 @@ function drawLookingLocation(): void {
   Draw.reset();
 
   const mouse = mouseWorld();
-  const tile = world.tileAt(Math.trunc(mouse.x / Vars.tilesize), Math.trunc(mouse.y / Vars.tilesize));
+  const tile = world.tile(Math.trunc(mouse.x / Vars.tilesize), Math.trunc(mouse.y / Vars.tilesize));
   if (tile != null) {
     // Drawf.dashRect(Pal.accent, tile box)
     Draw.z(overlayZ);
