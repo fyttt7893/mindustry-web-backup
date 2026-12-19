@@ -8,3 +8,4 @@
 - [2026-12-19 14:55] 源码拷贝完成 /tmp/w25/a5/MindustryX-snapshot/（commit fab0ce88，3.2M）。全部设置项定义点已核对（VarsX 13 项 + RenderExt 21 项 + LogicExt 7 项 + DamagePopup 4 项 + AutoFill 4 项 + ArcRadar 2 项 + GithubAcceleration 5 项 + AutoUpdate 4 项 + LogicSupport 4 项 + coreItems 4 项 + overlayButton + 13 个 WindowSetting + MetricCollector/replayRecord + ArcOld 旧 API 29 项）；读取点（RenderExt.init/LogicExt Trigger.update 每帧轮询、patch 引用）已确认
 - [2026-12-19 14:58] 关键发现：JS 端 dialogs.ts 主设置菜单 rebuildMenu（L1366-1389）只有 7 个原版分类按钮，无 settings.category.settingV2 MindustryX 分类，也无 @settings.arc 分类——用户报告的"设置面板缺失"根因即此（上游 UIExt.init→Settings.addSettings 在 UIExt.java L37 接线，JS 端 handover 未完成）
 - [2026-12-19 15:00] 开始撰写 W25-A5-SPEC.md（设置系统 1:1 规格 + 差异矩阵）
+- [2026-12-19 15:05] SPEC 完成：/home/z/my-project/agent-ctx/W25-A5-SPEC.md（6 章：UI 入口/89 项 V2 全集表/ArcOld 29 项/持久化与实时生效/JS 差异矩阵/实现要点）。任务完成，待最终报告
