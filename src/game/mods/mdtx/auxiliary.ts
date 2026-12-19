@@ -114,11 +114,14 @@ function playerUnit(): Unit | null {
 /** AutoFill.kt L20 `var enable = false` (not persisted upstream). */
 let autoFillEnable = false;
 
-/** AutoFill.kt L22-26 — the settings (cooldown/minFill sliders + filters). */
-const autoFillCooldown = new IntPref('mdtx.autoFill.cooldown', 300);
-const autoFillMinFill = new IntPref('mdtx.autoFill.minFill', 5);
-const autoFillFillStorageBlock = new CheckPref('mdtx.autoFill.fillStorageBlock', false);
-const autoFillFillDistribution = new CheckPref('mdtx.autoFill.fillDistribution', false);
+/** AutoFill.kt L22-26 — the settings (cooldown/minFill sliders + filters).
+ * Exported (W25-B3): these are registered into SettingsV2.ALL upstream
+ * (the V2 settings dialog shows them under the 快速装填 category,
+ * SettingsV2 category autoFill — bundle settingV2.autoFill.*). */
+export const autoFillCooldown = new IntPref('mdtx.autoFill.cooldown', 300);
+export const autoFillMinFill = new IntPref('mdtx.autoFill.minFill', 5);
+export const autoFillFillStorageBlock = new CheckPref('mdtx.autoFill.fillStorageBlock', false);
+export const autoFillFillDistribution = new CheckPref('mdtx.autoFill.fillDistribution', false);
 
 /** AutoFill.kt L21 transferredThisTick. */
 const transferredThisTick = new Set<Building>();
