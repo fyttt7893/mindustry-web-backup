@@ -1453,7 +1453,14 @@ export function parseMapObjectives(raw: JsonValue[]): MapObjectives {
       obj.count = asNum(o.count, 1);
     } else if (obj instanceof TimerObjective) {
       obj.timerText = asStr(o.text);
-      obj.duration = asNum(o.duration, 60 * 30);
+      // W25-B1: Java's `@Second float duration` (MapObjectives.java L518) is
+      // serialized as SECONDS and read back ×60 — the runtime value is TICKS
+      // (Java field default 60f*30f ticks; TimerObjective.text() L544 divides
+      // (duration×mult - countup)/60f to get display seconds). The old parse
+      // used the raw JSON seconds as ticks, making every timer 60× too short
+      // (Ground Zero's 5-minute zone1 finished in 5 seconds). When the field is
+      // absent, the class default 60*30 (ticks) already stands — no multiply.
+      if (o.duration !== undefined) obj.duration = asNum(o.duration, 60 * 30) * 60;
       obj.countup = asNum(o.countup, 0);
     } else if (obj instanceof DestroyBlockObjective) {
       const pos = asObj(o.pos);
