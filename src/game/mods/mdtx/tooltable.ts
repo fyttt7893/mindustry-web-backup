@@ -69,7 +69,8 @@ import { renderer } from '@/game/mindustry/graphics/renderer';
 import * as blockrenderer from '@/game/mindustry/graphics/blockrenderer';
 import { Styles, Pal } from '@/game/mindustry/ui/styles';
 import { Icon, getUnicodeStr } from '@/game/mindustry/ui/icons';
-import { UI } from '@/game/mindustry/ui/ui';
+import { UI, labelStyle } from '@/game/mindustry/ui/ui';
+import { SettingsTable } from '@/game/mindustry/ui/dialogs';
 import { mdt } from './mdtx-bundle';
 import { GridTable, overlayButtonPref } from './overlayui';
 import { showUnitFactoryDialog } from './unitfactory';
@@ -81,7 +82,8 @@ import {
   unitHidePref, noBulletShowPref, blockRenderLevelPref,
   damagePopupPref, healPopupPref, spawnerShowPref, mouseInfoPref,
   unitHideExcludePlayersPref, drawBarsPref, drawBarsMendPref,
-  unitHealthBarPref, radarPref, type CheckPref, type IntPref,
+  unitHealthBarPref, radarPref, unitHideMinHealthPref,
+  healthBarMinHealthPref, type CheckPref, type IntPref,
 } from './settings';
 import {
   damagePopupPlayerOnlyPref, damagePopupMinHealthPref, payloadPreviewPref,
@@ -258,7 +260,7 @@ function sliderRow(
  * the value NAMES (block.renderLevel's 隐藏全部建筑/只显示建筑状态/全部显示). */
 function chooseRow(
   name: string, category: string, titleKey: string, pref: IntPref,
-  values: [string, number][], valueKey: (v: number) => string,
+  values: string[], valueKey: (v: number) => string,
 ): SettingRow {
   const title = mdt(titleKey);
   return {
@@ -306,7 +308,7 @@ function settingRows(): SettingRow[] {
     checkRow('entityRender.unitHide', 'entityRender', 'mdtx.settings.entityRender.unitHide', unitHidePref),
     checkRow('entityRender.unitHideExcludePlayers', 'entityRender', 'mdtx.settings.entityRender.unitHideExcludePlayers', unitHideExcludePlayersPref),
     sliderRow('entityRender.unitHideMinHealth', 'entityRender', 'mdtx.settings.entityRender.unitHideMinHealth',
-      unitHideMinHealthPref0, 0, 4000, 50, hpRaw),
+      unitHideMinHealthPref, 0, 4000, 50, hpRaw),
     // RenderExt.java L67-72 + OverlayUI.kt L451 (gameUI)
     checkRow('gameUI.spawnerWaveDisplay', 'gameUI', 'mdtx.settings.gameUI.spawnerWaveDisplay', spawnerShowPref),
     checkRow('gameUI.transportScan', 'gameUI', 'mdtx.settings.gameUI.transportScan', transportScanPref),
@@ -327,9 +329,9 @@ function settingRows(): SettingRow[] {
     sliderRow('block.mendZoneTransparency', 'block', 'mdtx.settings.block.mendZoneTransparency',
       mendZoneTransparencyPref, 0, 100, 2, percentOrOff),
     sliderRow('block.healthBarMinHealth', 'block', 'mdtx.settings.block.healthBarMinHealth',
-      healthBarMinHealthPref0, 0, 4000, 50, hpOrAll),
+      healthBarMinHealthPref, 0, 4000, 50, hpOrAll),
     chooseRow('block.renderLevel', 'block', 'mdtx.settings.block.renderLevel', blockRenderLevelPref,
-      [mdt('mdtx.blockLevel.0'), mdt('mdtx.blockLevel.1'), mdt('mdtx.blockLevel.2')],
+      [mdt('mdtx.blockLevel.0'), mdt('mdtx.blockLevel.1'), mdt('mdtx.blockLevel.2')] as string[],
       (v) => mdt(`mdtx.blockLevel.${v}`)),
     checkRow('block.showOtherTeamState', 'block', 'mdtx.settings.block.showOtherTeamState', showOtherTeamStatePref),
     checkRow('block.logicDisplayNoBorder', 'block', 'mdtx.settings.block.logicDisplayNoBorder', logicDisplayNoBorderPref),

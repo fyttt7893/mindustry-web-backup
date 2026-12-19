@@ -492,11 +492,15 @@ export class SettingsTable extends Table {
     this.rebuild();
   }
 
-  checkPref(name: string, def: boolean, changed?: (v: boolean) => void): void {
+  /** Java checkPref(name, def[, changed]) — the row is SettingsMenuDialog.java
+   * L838-848 (CheckSetting.add): the gray-panel checkbox row. `titleKey`
+   * (W25-B3, port addition — mirrors textPref's) overrides the row title for
+   * mod rows whose names are not vanilla setting.* keys. */
+  checkPref(name: string, def: boolean, changed?: (v: boolean) => void, titleKey?: string): void {
     this.list.push({
       name,
       add: (table) => {
-        const title = settingTitle(name);
+        const title = settingTitle(name, titleKey);
         const description = settingDescription(name);
         const box = new Button(Styles.grayt);
         box.background(Styles.grayPanel);
@@ -1351,14 +1355,44 @@ export function settingsDialog(): BaseDialog {
   const menu = new Table(Styles.button);
   const data = dataDialog();
 
+  // W25-B3 (Issue 3) — the MindustryX settings-menu categories (upstream
+  // Settings.java L12-27 addSettings + patches/client/0022-HC-Settings): when
+  // the page is loaded with ?mdtx=true, the menu gains two category buttons
+  // between the vanilla ones and language — [gold]MindustryX (Icon.box,
+  // SettingsV2.buildSettingsTable) and 学术功能 (Icon.star, ArcOld subset).
+  // The mdtx layer is a DYNAMIC import (launcher.ts W20-A3 contract: without
+  // the flag none of the mod code is fetched), so the category tables load
+  // through a dynamic import too; the buttons appear once it resolves (the
+  // module is already in the ESM cache when activate() ran).
+  const mdtxTables: { labels: [string, string]; buildV2: () => Table; buildArc: () => Table } | null
+    = mdtxEnabled
+      ? { labels: ['MindustryX', '学术功能'], buildV2: () => new Table(), buildArc: () => new Table() }
+      : null;
+  if (mdtxEnabled) {
+    void import('@/game/mods/mdtx/tooltable').then((m) => {
+      mdtxTables!.labels = m.mindustryXCategoryTitles();
+      mdtxTables!.buildV2 = m.buildMindustryXSettingsTable;
+      mdtxTables!.buildArc = m.buildArcOldSettingsTable;
+      rebuildMenu(); // append the two category buttons to the visible menu
+    }).catch(() => { /* mod module failed — categories stay hidden */ });
+  }
+
   const back = (): void => {
     rebuildMenu();
     prefs.clearChildren();
     prefs.add(menu);
   };
 
+  // Java visible(index) (patch 0022): tables.get(index).build() — the vanilla
+  // SettingsTables return themselves; the MindustryX category's build()
+  // rebuilds the SettingsV2 content per show (Settings.java L15-19), the
+  // ArcOld table builds once (its SettingsTable list is fixed).
   const visible = (index: number): void => {
     prefs.clearChildren();
+    if (index >= 4 && mdtxTables != null) {
+      prefs.add(index === 4 ? mdtxTables.buildV2() : mdtxTables.buildArc());
+      return;
+    }
     const tables = [game, graphics, sound, dev];
     prefs.add(tables[index] ?? game);
   };
