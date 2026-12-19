@@ -112,12 +112,16 @@ const radarGlyph = '\uF6ED';
 // the settings dialog (SettingsV2.buildSettingsTable, NewToolTable.kt L82-99)
 // ---------------------------------------------------------------------------
 
-/** One SettingsV2 row: category + title + buildUI + modified (SettingsV2.Data). */
+/** One SettingsV2 row: name/category/title + buildUI + modified (SettingsV2.Data). */
 interface SettingRow {
-  /** SettingsV2 Data.category — the name up to the first dot (kt L161). */
+  /** SettingsV2.Data.name — the upstream setting key (search field, kt L362-364). */
+  name: string;
+  /** SettingsV2 Data.category — the name up to the first dot (kt L161); '' = no header. */
   category: string;
   /** Data.title — bundle settingV2.<name>.name (kt L162). */
   title: string;
+  /** Data.description — bundle settingV2.<name>.description (kt L163), null = none. */
+  description: string | null;
   /** Data.buildUI() — the row element. */
   build(table: Table): void;
   /** Data.modified — `get() != default` (the onlyModified filter, kt L180). */
@@ -132,11 +136,74 @@ function resetButton(t: Table, reset: () => void, disabled: () => boolean): void
   cell.get().setDisabled(disabled);
 }
 
+/** SettingsV2.addHelpButton (SettingsV2.kt L106-109): Icon.info →
+ * showInfo(description) + tooltip. */
+function helpButton(t: Table, help: string): void {
+  t.button(Icon.info, Styles.clearNonei, () => UI.showInfo(help))
+    .fillY().padLeft(8).tooltip(help);
+}
+
+/** Data.addTools (SettingsV2.kt L175-180): help (when a description exists)
+ * + the reset button. */
+function addTools(t: Table, description: string | null, reset: () => void, atDefault: () => boolean): void {
+  if (description != null) helpButton(t, description);
+  resetButton(t, reset, atDefault);
+}
+
+/** Strings.autoFixed (arc Strings.kt — max 1 decimal, trailing zeros dropped). */
+function autoFixed(value: number, maxDecimals: number): string {
+  const fixed = value.toFixed(maxDecimals);
+  return fixed.replace(/\.?0+$/, '') || '0';
+}
+
+// -- SliderPref value label maps (VarsX.bundle UiTextBundle.kt L114-141) ------
+
+/** VarsX.bundle.hpOrAll: "{v}[red]HP" / 全部显示 (block.healthBarMinHealth). */
+function hpOrAll(v: number): string {
+  return v > 0 ? mdt('mdtx.label.hp', v) : mdt('mdtx.label.showAll');
+}
+
+/** DamagePopup.java L45 label: `v + "[red]HP"` (no "all" alias — raw number). */
+function hpRaw(v: number): string {
+  return mdt('mdtx.label.hp', v);
+}
+
+/** VarsX.bundle.percentOrOff: "{v}%" / 关闭 (the three transparency sliders). */
+function percentOrOff(v: number): string {
+  return v > 0 ? mdt('mdtx.label.percent', v) : mdt('mdtx.label.off');
+}
+
+/** VarsX.bundle.radarSpeedMode (ArcRadar.java L79 labelMap): 30 → 瞬间完成,
+ * else "x{v*0.2}倍搜索速度". */
+function radarSpeedMode(v: number): string {
+  if (v === 30) return mdt('mdtx.label.radarSpeedInstant');
+  return mdt('mdtx.label.radarSpeed', autoFixed(v * 0.2, 1));
+}
+
+/** VarsX.bundle.radarSizeMode (ArcRadar.java L80 labelMap): 0 → 固定大小,
+ * else "x{v*0.1}倍". */
+function radarSizeMode(v: number): string {
+  if (v === 0) return mdt('mdtx.label.radarSizeFixed');
+  return mdt('mdtx.label.radarSize', autoFixed(v * 0.1, 1));
+}
+
+/** The plain Int labelMap (SettingsV2.SliderPref default `{ it.toString() }`). */
+function plainNumber(v: number): string {
+  return String(v);
+}
+
 /** SettingsV2.CheckPref.UI (SettingsV2.kt L231-246): a CheckBox row. */
-function checkRow(category: string, title: string, pref: CheckPref): SettingRow {
+function checkRow(
+  name: string, category: string, titleKey: string, pref: CheckPref,
+  descriptionKey?: string,
+): SettingRow {
+  const title = mdt(titleKey);
+  const description = descriptionKey != null ? mdt(descriptionKey) : null;
   return {
+    name,
     category,
     title,
+    description,
     modified: () => pref.get() !== pref.getDefault(),
     build(t: Table): void {
       const box = new CheckBox(title);
@@ -144,59 +211,154 @@ function checkRow(category: string, title: string, pref: CheckPref): SettingRow 
       box.update(() => box.setChecked(pref.get()));
       t.add(box);
       t.add().expandX();
+      addTools(t, description, () => pref.set(pref.getDefault()), () => pref.get() === pref.getDefault());
+    },
+  };
+}
+
+/**
+ * SettingsV2.SliderPref.UI (SettingsV2.kt L262-281): Stack(slider, content)
+ * where content = title (outlineLabel, left, growX, wrap) + the labelMap value
+ * (outlineLabel, padLeft 10, right) laid over the slider band; the row adds
+ * the stack minWidth 220 growX + addTools. set() coerces into [min, max].
+ */
+function sliderRow(
+  name: string, category: string, titleKey: string, pref: IntPref,
+  min: number, max: number, step: number,
+  labelMap: (v: number) => string, descriptionKey?: string,
+): SettingRow {
+  const title = mdt(titleKey);
+  const description = descriptionKey != null ? mdt(descriptionKey) : null;
+  return {
+    name,
+    category,
+    title,
+    description,
+    modified: () => pref.get() !== pref.getDefault(),
+    build(t: Table): void {
+      const slider = new Slider(min, max, step, false);
+      slider.setValue(pref.get(), false);
+      slider.moved((v) => pref.set(Math.max(min, Math.min(max, Math.trunc(v)))));
+      slider.update(() => slider.setValue(pref.get(), false));
+
+      const content = new Table();
+      content.touchable = 'disabled';
+      labelStyle(content.add(title).left().growX().wrap(), Styles.outlineLabel);
+      const valueCell = content.label(() => labelMap(pref.get()));
+      labelStyle(valueCell, Styles.outlineLabel);
+      valueCell.padLeft(10).right();
+
+      t.stack(slider, content).minWidth(220).growX();
+      addTools(t, description, () => pref.set(pref.getDefault()), () => pref.get() === pref.getDefault());
+    },
+  };
+}
+
+/** SettingsV2.ChoosePref (kt L283-289): a SliderPref whose labelMap returns
+ * the value NAMES (block.renderLevel's 隐藏全部建筑/只显示建筑状态/全部显示). */
+function chooseRow(
+  name: string, category: string, titleKey: string, pref: IntPref,
+  values: [string, number][], valueKey: (v: number) => string,
+): SettingRow {
+  const title = mdt(titleKey);
+  return {
+    name,
+    category,
+    title,
+    description: null,
+    modified: () => pref.get() !== pref.getDefault(),
+    build(t: Table): void {
+      const slider = new Slider(0, values.length - 1, 1, false);
+      slider.setValue(pref.get(), false);
+      slider.moved((v) => pref.set(Math.trunc(v)));
+      slider.update(() => slider.setValue(pref.get(), false));
+
+      const content = new Table();
+      content.touchable = 'disabled';
+      labelStyle(content.add(title).left().growX().wrap(), Styles.outlineLabel);
+      const valueCell = content.label(() => valueKey(pref.get()));
+      labelStyle(valueCell, Styles.outlineLabel);
+      valueCell.padLeft(10).right();
+
+      t.stack(slider, content).minWidth(220).growX();
       resetButton(t, () => pref.set(pref.getDefault()), () => pref.get() === pref.getDefault());
     },
   };
 }
 
-/** The ported SettingsV2.ALL subset (upstream key per row in the comments). */
+/** The ported SettingsV2.ALL subset (upstream key per row in the comments,
+ * per-file declaration order; grouped by category + sorted by key in
+ * buildSettingsTable, kt L370-374). */
 function settingRows(): SettingRow[] {
   return [
-    // damagePopup.* (DamagePopup.java L41-44)
-    checkRow('damagePopup', mdt('mdtx.settings.damagePopup.enable'), damagePopupPref),
-    checkRow('damagePopup', mdt('mdtx.settings.damagePopup.showHeal'), healPopupPref),
-    // entityRender.* (RenderExt.java L61-66)
-    checkRow('entityRender', mdt('mdtx.settings.entityRender.unitHide'), unitHidePref),
-    checkRow('entityRender', mdt('mdtx.settings.entityRender.unitHideExcludePlayers'), unitHideExcludePlayersPref),
-    checkRow('entityRender', mdt('mdtx.settings.entityRender.noBulletShow'), noBulletShowPref),
-    // gameUI.* (RenderExt.java L68-70 + OverlayUI.kt L451)
-    checkRow('gameUI', mdt('mdtx.settings.gameUI.spawnerWaveDisplay'), spawnerShowPref),
-    checkRow('gameUI', mdt('mdtx.settings.gameUI.mouseInfo'), mouseInfoPref),
-    // gameUI.overlayButton (OverlayUI.kt L451 CheckPref("gameUI.overlayButton",
-    // true) — registered into SettingsV2.ALL, so it shows in this dialog)
-    checkRow('gameUI', mdt('mdtx.settings.gameUI.overlayButton'), overlayButtonPref),
-    // block.renderLevel — ChoosePref (RenderExt.java L80 + SettingsV2.kt L285-289)
-    {
-      category: 'block',
-      title: mdt('mdtx.settings.block.renderLevel'),
-      modified: () => blockRenderLevelPref.get() !== blockRenderLevelPref.getDefault(),
-      build(t: Table): void {
-        // ChoosePref = SliderPref over the value names (SettingsV2.kt L262-281):
-        // Stack(slider, title+value label), minWidth 220, growX
-        const slider = new Slider(0, 2, 1, false);
-        slider.setValue(blockRenderLevelPref.get(), false);
-        slider.moved((v) => blockRenderLevelPref.set(Math.trunc(v)));
-        slider.update(() => slider.setValue(blockRenderLevelPref.get(), false));
-
-        const content = new Table();
-        content.touchable = 'disabled';
-        content.add(mdt('mdtx.settings.block.renderLevel')).left().growX();
-        content.label(() => mdt(`mdtx.blockLevel.${blockRenderLevelPref.get()}`))
-          .padLeft(10).right();
-
-        t.stack(slider, content).minWidth(220).growX();
-        resetButton(t, () => blockRenderLevelPref.set(2),
-          () => blockRenderLevelPref.get() === 2);
-      },
-    },
-    // old ARC settings MindustryX surfaces (bundle setting.*.name)
-    checkRow('arc', mdt('mdtx.settings.blockBars'), drawBarsPref),
-    checkRow('arc', mdt('mdtx.settings.blockBarsMend'), drawBarsMendPref),
-    checkRow('arc', mdt('mdtx.settings.unitHealthBar'), unitHealthBarPref),
+    // VarsX.kt L64 minimapSize — dot-less name → category "" (no header, kt L335-336)
+    sliderRow('minimapSize', '', 'mdtx.settings.minimapSize', minimapSizePref,
+      40, 400, 10, plainNumber),
+    // DamagePopup.java L41-45
+    checkRow('damagePopup.enable', 'damagePopup', 'mdtx.settings.damagePopup.enable', damagePopupPref),
+    checkRow('damagePopup.playerOnly', 'damagePopup', 'mdtx.settings.damagePopup.playerOnly', damagePopupPlayerOnlyPref),
+    checkRow('damagePopup.showHeal', 'damagePopup', 'mdtx.settings.damagePopup.showHeal', healPopupPref),
+    sliderRow('damagePopup.minHealth', 'damagePopup', 'mdtx.settings.damagePopup.minHealth',
+      damagePopupMinHealthPref, 0, 4000, 50, hpRaw),
+    // RenderExt.java L61-66
+    checkRow('entityRender.noBulletShow', 'entityRender', 'mdtx.settings.entityRender.noBulletShow', noBulletShowPref),
+    checkRow('entityRender.payloadPreview', 'entityRender', 'mdtx.settings.entityRender.payloadPreview', payloadPreviewPref),
+    checkRow('entityRender.unitHide', 'entityRender', 'mdtx.settings.entityRender.unitHide', unitHidePref),
+    checkRow('entityRender.unitHideExcludePlayers', 'entityRender', 'mdtx.settings.entityRender.unitHideExcludePlayers', unitHideExcludePlayersPref),
+    sliderRow('entityRender.unitHideMinHealth', 'entityRender', 'mdtx.settings.entityRender.unitHideMinHealth',
+      unitHideMinHealthPref0, 0, 4000, 50, hpRaw),
+    // RenderExt.java L67-72 + OverlayUI.kt L451 (gameUI)
+    checkRow('gameUI.spawnerWaveDisplay', 'gameUI', 'mdtx.settings.gameUI.spawnerWaveDisplay', spawnerShowPref),
+    checkRow('gameUI.transportScan', 'gameUI', 'mdtx.settings.gameUI.transportScan', transportScanPref),
+    checkRow('gameUI.mouseInfo', 'gameUI', 'mdtx.settings.gameUI.mouseInfo', mouseInfoPref),
+    checkRow('gameUI.menuFloatText', 'gameUI', 'mdtx.settings.gameUI.menuFloatText', menuFloatTextPref),
+    checkRow('gameUI.announceRtsTake', 'gameUI', 'mdtx.settings.gameUI.announceRtsTake', announceRtsTakePref),
+    checkRow('gameUI.deadOverlay', 'gameUI', 'mdtx.settings.gameUI.deadOverlay', deadOverlayPref,
+      'mdtx.settings.gameUI.deadOverlay.description'),
+    checkRow('gameUI.invertMapClick', 'gameUI', 'mdtx.settings.gameUI.invertMapClick', invertMapClickPref,
+      'mdtx.settings.gameUI.invertMapClick.description'),
+    checkRow('gameUI.overlayButton', 'gameUI', 'mdtx.settings.gameUI.overlayButton', overlayButtonPref),
+    // RenderExt.java L73-83 (block)
+    checkRow('block.arcChoiceUiIcon', 'block', 'mdtx.settings.block.arcChoiceUiIcon', arcChoiceUiIconPref),
+    sliderRow('block.hiddenItemTransparency', 'block', 'mdtx.settings.block.hiddenItemTransparency',
+      hiddenItemTransparencyPref, 0, 100, 2, percentOrOff),
+    sliderRow('block.overdriveZoneTransparency', 'block', 'mdtx.settings.block.overdriveZoneTransparency',
+      overdriveZoneTransparencyPref, 0, 100, 2, percentOrOff),
+    sliderRow('block.mendZoneTransparency', 'block', 'mdtx.settings.block.mendZoneTransparency',
+      mendZoneTransparencyPref, 0, 100, 2, percentOrOff),
+    sliderRow('block.healthBarMinHealth', 'block', 'mdtx.settings.block.healthBarMinHealth',
+      healthBarMinHealthPref0, 0, 4000, 50, hpOrAll),
+    chooseRow('block.renderLevel', 'block', 'mdtx.settings.block.renderLevel', blockRenderLevelPref,
+      [mdt('mdtx.blockLevel.0'), mdt('mdtx.blockLevel.1'), mdt('mdtx.blockLevel.2')],
+      (v) => mdt(`mdtx.blockLevel.${v}`)),
+    checkRow('block.showOtherTeamState', 'block', 'mdtx.settings.block.showOtherTeamState', showOtherTeamStatePref),
+    checkRow('block.logicDisplayNoBorder', 'block', 'mdtx.settings.block.logicDisplayNoBorder', logicDisplayNoBorderPref),
+    // RenderExt.java L73 (debug)
+    checkRow('debug.renderSort', 'debug', 'mdtx.settings.debug.renderSort', renderSortPref,
+      'mdtx.settings.debug.renderSort.description'),
+    // NewCoreItemsDisplay.java L53-56 (coreItems)
+    checkRow('coreItems.showItem', 'coreItems', 'mdtx.coreItems.showItem', coreItemsShowItemPref),
+    checkRow('coreItems.showUnit', 'coreItems', 'mdtx.coreItems.showUnit', coreItemsShowUnitPref),
+    checkRow('coreItems.showPlan', 'coreItems', 'mdtx.coreItems.showPlan', coreItemsShowPlanPref),
+    checkRow('coreItems.showPower', 'coreItems', 'mdtx.coreItems.showPower', coreItemsShowPowerPref),
+    // AutoFill.kt L22-25 (autoFill)
+    sliderRow('autoFill.cooldown', 'autoFill', 'mdtx.autoFill.cooldown', autoFillCooldown,
+      0, 3000, 100, plainNumber, 'mdtx.autoFill.cooldown.description'),
+    sliderRow('autoFill.minFill', 'autoFill', 'mdtx.autoFill.minFill', autoFillMinFill,
+      1, 20, 1, plainNumber),
+    checkRow('autoFill.fillStorageBlock', 'autoFill', 'mdtx.autoFill.fillStorageBlock', autoFillFillStorageBlock),
+    checkRow('autoFill.fillDistribution', 'autoFill', 'mdtx.autoFill.fillDistribution', autoFillFillDistribution),
+    // ArcRadar.java L79-80 (arcExtra)
+    sliderRow('arcExtra.radarMode', 'arcExtra', 'mdtx.settings.arcExtra.radarMode', radarModePref,
+      1, 30, 1, radarSpeedMode),
+    sliderRow('arcExtra.radarSize', 'arcExtra', 'mdtx.settings.arcExtra.radarSize', radarSizePref,
+      0, 50, 1, radarSizeMode),
   ];
 }
 
-/** The category header (SettingsV2.CategoryUI.buildUI, SettingsV2.kt L335-343). */
+/** The category header (SettingsV2.CategoryUI.buildUI, SettingsV2.kt L335-343):
+ * accent title + a 3px accent underline — skipped for the '' category
+ * (dot-less names like minimapSize, kt L336 `key.isNotEmpty()`). */
 function categoryHeader(t: Table, title: string): void {
   t.add(title).color(Pal.accent).padTop(10).padBottom(5).center().row();
   t.image(Styles.accentDrawable, Pal.accent).growX().height(3).padBottom(10).row();
@@ -205,10 +367,13 @@ function categoryHeader(t: Table, title: string): void {
 /**
  * SettingsV2.buildSettingsTable (SettingsV2.kt L348-386): a search row
  * (Icon.zoom + field + the Icon.filter onlyModified toggle) above the
- * categorized setting rows, rebuilt on every search/filter change.
+ * categorized setting rows, rebuilt on every search/filter change. Builds
+ * into `target` when given (the settings-menu category passes its own table,
+ * Settings.java L15-18), else into a fresh Table (the quickTool gear dialog).
  */
-function buildSettingsTable(): Table {
-  const root = new Table();
+export function buildSettingsTable(target?: Table): Table {
+  const root = target ?? new Table();
+  root.clearChildren();
   const searchTable = root.table().growX().get();
   root.row();
   const contentTable = root.table().growX().get();
@@ -220,20 +385,21 @@ function buildSettingsTable(): Table {
     contentTable.clearChildren();
     const categories = new Map<string, SettingRow[]>();
     for (const row of settingRows()) {
-      if (onlyModified && !row.modified()) continue;
-      if (settingSearch.length > 0) {
-        // SettingsV2.kt L362-364 — match against the category + setting name
-        const q = settingSearch.toLowerCase();
-        const rowText = `${row.category} ${row.title}`.toLowerCase();
-        if (!rowText.includes(q)) continue;
-      }
+      const match = (!onlyModified || row.modified()) && (
+        settingSearch.length === 0
+        || row.name.toLowerCase().includes(settingSearch.toLowerCase())
+        || row.title.toLowerCase().includes(settingSearch.toLowerCase())
+        || row.category.toLowerCase().includes(settingSearch.toLowerCase())
+        || mdt(`mdtx.settings.cat.${row.category}`).toLowerCase().includes(settingSearch.toLowerCase())
+      );
+      if (!match) continue;
       const list = categories.get(row.category) ?? [];
       list.push(row);
       categories.set(row.category, list);
     }
     for (const [key, rows] of [...categories.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
       contentTable.table((cat) => {
-        categoryHeader(cat, mdt(`mdtx.settings.cat.${key}`));
+        if (key.length > 0) categoryHeader(cat, mdt(`mdtx.settings.cat.${key}`));
         for (const row of rows) {
           cat.table((r) => row.build(r)).growX().padBottom(4).row();
         }
@@ -273,6 +439,70 @@ export function showMindustryXSettings(): void {
     dialog.setWidth(Math.min(scene.getWidth(), 600));
     dialog.setHeight(Math.min(scene.getHeight(), 800));
   });
+}
+
+// ---------------------------------------------------------------------------
+// the settings-menu categories (Settings.java L12-27 + patch 0022)
+// ---------------------------------------------------------------------------
+
+/**
+ * The vanilla settings-menu "MindustryX" category table (Settings.java
+ * L15-19): `SettingsV2.buildSettingsTable(this); add().width(500).row()` —
+ * the V2 content built into the category's own table plus the 500-wide
+ * spacer row that keeps the settings pane width stable. Rebuilt per call
+ * (upstream visible(index) → tables.get(index).build()).
+ */
+export function buildMindustryXSettingsTable(): Table {
+  const table = new Table();
+  table.left(); // SettingsTable() ctor — the vanilla category tables are left()
+  buildSettingsTable(table);
+  table.add().width(500).row();
+  return table;
+}
+
+/**
+ * The settings-menu category button labels (Settings.java L13
+ * "@settings.category.settingV2" = [gold]MindustryX + ArcOld.addSettings'
+ * "@settings.arc" = 学术功能; bundle-mdtx.properties L63/L279) — consumed by
+ * dialogs.ts settingsDialog (patch 0022's categories loop).
+ */
+export function mindustryXCategoryTitles(): [string, string] {
+  return [mdt('mdtx.settings.category.settingV2'), mdt('mdtx.settings.category.arc')];
+}
+
+/** The ArcOld subcategory divider (patch 0022 SettingsMenuDialog.Divider):
+ * accent title + a 3px accent fillX line. */
+function arcDivider(t: Table, titleKey: string): void {
+  t.add(mdt(titleKey)).color(Pal.accent).pad(10).padTop(15).padBottom(4).row();
+  t.image(Styles.accentDrawable, Pal.accent).fillX().height(3).padTop(0).padBottom(10).row();
+}
+
+/**
+ * The "学术功能" settings-menu category content (ArcOld.addSettings,
+ * ArcOld.java L90-118 — the ported subset): vanilla SettingsTable rows
+ * (blockBars / blockBars_mend under 建筑显示, unitHealthBar under 更多单位属性),
+ * driven through the shared settings keys so the V2-style toggles and these
+ * rows stay in sync. The remaining 26 ArcOld items' behavior modules are not
+ * ported (A5 §3) — omitted this round, recorded in the B3 report.
+ */
+export function buildArcOldSettingsTable(): Table {
+  const root = new Table();
+  root.left();
+
+  // ArcOld.java L100-103 — c.addCategory("arcCDisplayBlock") + blockBars(×2)
+  arcDivider(root, 'mdtx.arc.category.arcCDisplayBlock');
+  const displayBlock = new SettingsTable();
+  displayBlock.checkPref('mdtx.drawBars', false, undefined, 'mdtx.settings.blockBars');
+  displayBlock.checkPref('mdtx.drawBarsMend', false, undefined, 'mdtx.settings.blockBarsMend');
+  root.add(displayBlock).growX().row();
+
+  // ArcOld.java L117-119 — c.addCategory("arcAddUnitInfo") + unitHealthBar
+  arcDivider(root, 'mdtx.arc.category.arcAddUnitInfo');
+  const unitInfo = new SettingsTable();
+  unitInfo.checkPref('mdtx.unitHealthBar', false, undefined, 'mdtx.settings.unitHealthBar');
+  root.add(unitInfo).growX().row();
+
+  return root;
 }
 
 // ---------------------------------------------------------------------------
