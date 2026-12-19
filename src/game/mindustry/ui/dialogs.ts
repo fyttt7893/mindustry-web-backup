@@ -1363,19 +1363,9 @@ export function settingsDialog(): BaseDialog {
   // The mdtx layer is a DYNAMIC import (launcher.ts W20-A3 contract: without
   // the flag none of the mod code is fetched), so the category tables load
   // through a dynamic import too; the buttons appear once it resolves (the
-  // module is already in the ESM cache when activate() ran).
-  const mdtxTables: { labels: [string, string]; buildV2: () => Table; buildArc: () => Table } | null
-    = mdtxEnabled
-      ? { labels: ['MindustryX', '学术功能'], buildV2: () => new Table(), buildArc: () => new Table() }
-      : null;
-  if (mdtxEnabled) {
-    void import('@/game/mods/mdtx/tooltable').then((m) => {
-      mdtxTables!.labels = m.mindustryXCategoryTitles();
-      mdtxTables!.buildV2 = m.buildMindustryXSettingsTable;
-      mdtxTables!.buildArc = m.buildArcOldSettingsTable;
-      rebuildMenu(); // append the two category buttons to the visible menu
-    }).catch(() => { /* mod module failed — categories stay hidden */ });
-  }
+  // module is already in the ESM cache when activate() ran — resolves on the
+  // first microtask after settingsDialog() itself returned).
+  let mdtxTables: { labels: [string, string]; buildV2: () => Table; buildArc: () => Table } | null = null;
 
   const back = (): void => {
     rebuildMenu();
@@ -1411,6 +1401,16 @@ export function settingsDialog(): BaseDialog {
     menu.add(buttonOf(bundleGet('settings.game'), Icon.settings, style, isize, () => visible(0))).marginLeft(marg).row();
     menu.add(buttonOf(bundleGet('settings.graphics'), Icon.image, style, isize, () => visible(1))).marginLeft(marg).row();
     menu.add(buttonOf(bundleGet('settings.sound'), Icon.volumeUp, style, isize, () => visible(2))).marginLeft(marg).row();
+    // W25-B3 — patch 0022 rebuildMenu: the mod's custom categories (loop at
+    // `int i = 4`) sit between the vanilla buttons and language/controls/
+    // data/dev; Settings.java L13's button = "@settings.category.settingV2"
+    // ([gold]MindustryX, Icon.box → SettingsV2) and ArcOld.addSettings'
+    // = "@settings.arc" (学术功能, Icon.star). Only when ?mdtx=true loaded the
+    // tables (see the dynamic import above).
+    if (mdtxTables != null) {
+      menu.add(buttonOf(mdtxTables.labels[0], Icon.box, style, isize, () => visible(4))).marginLeft(marg).row();
+      menu.add(buttonOf(mdtxTables.labels[1], Icon.star, style, isize, () => visible(5))).marginLeft(marg).row();
+    }
     menu.add(buttonOf(bundleGet('settings.language'), Icon.chat, style, isize, () => UI.language.show())).marginLeft(marg).row();
     // Java L350-352: "@settings.controls" (ui.controls::show) — shown when
     // !mobile || settings "keyboard" (always on desktop). Opens the
