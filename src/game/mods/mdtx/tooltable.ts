@@ -386,13 +386,18 @@ export function buildSettingsTable(target?: Table): Table {
   const rebuildContent = (): void => {
     contentTable.clearChildren();
     const categories = new Map<string, SettingRow[]>();
+    const q = settingSearch.toLowerCase();
     for (const row of settingRows()) {
+      // SettingsV2.kt L362-364 — the four match fields: category.key /
+      // category.title / setting.name / setting.title (contains, ignoreCase).
+      // The '' category (dot-less names) has no localized title.
+      const categoryTitle = row.category.length > 0 ? mdt(`mdtx.settings.cat.${row.category}`) : '';
       const match = (!onlyModified || row.modified()) && (
-        settingSearch.length === 0
-        || row.name.toLowerCase().includes(settingSearch.toLowerCase())
-        || row.title.toLowerCase().includes(settingSearch.toLowerCase())
-        || row.category.toLowerCase().includes(settingSearch.toLowerCase())
-        || mdt(`mdtx.settings.cat.${row.category}`).toLowerCase().includes(settingSearch.toLowerCase())
+        q.length === 0
+        || row.name.toLowerCase().includes(q)
+        || row.title.toLowerCase().includes(q)
+        || row.category.toLowerCase().includes(q)
+        || categoryTitle.toLowerCase().includes(q)
       );
       if (!match) continue;
       const list = categories.get(row.category) ?? [];
