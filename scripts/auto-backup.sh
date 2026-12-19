@@ -7,11 +7,11 @@
 #   绝对禁止推送到主仓库 fyttt7893/mindustry-web —— 主仓库只接受人工审查后的手动提交。
 #   下方 push 前有 URL 护栏：远端 URL 必须包含 "mindustry-web-backup" 才允许 push。
 #   （W19 版本的第 6 步 `git push origin main` 污染了主仓库 387 个垃圾提交，W20 已清理并切断。）
-LOG=/home/z/my-project/agent-ctx/backup.log
+LOG=/tmp/w24-ops/backup.log
 cd /home/z/my-project || exit 1
 
 # 心跳：每轮运行即 touch，供 watchdog 检测备份循环存活
-touch /home/z/my-project/agent-ctx/backup.heartbeat
+touch /tmp/w24-ops/backup.heartbeat
 
 ts() { date '+%m-%d %H:%M:%S'; }
 

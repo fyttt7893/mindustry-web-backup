@@ -11,8 +11,8 @@
 # 说明：package.json 的 dev script 自带 `| tee dev.log`，故本脚本重启 dev server 后 dev.log
 #   会被 tee 重建并随访问/编译输出持续更新 —— dev.log 的 mtime 即「最近一次访问」时间戳（空闲判据），
 #   重启后 boot 横幅会立刻刷新 mtime，因此不会出现重复重启循环。
-LOG=/home/z/my-project/agent-ctx/watchdog.log
-HB=/home/z/my-project/agent-ctx/backup.heartbeat
+LOG=/tmp/w24-ops/watchdog.log
+HB=/tmp/w24-ops/backup.heartbeat
 CTX=/home/z/my-project/agent-ctx
 DEVLOG=/home/z/my-project/dev.log
 MEM_LIMIT=400    # 真临界：available <400MB 才杀浏览器
