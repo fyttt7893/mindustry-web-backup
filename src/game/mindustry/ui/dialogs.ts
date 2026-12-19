@@ -1364,8 +1364,9 @@ export function settingsDialog(): BaseDialog {
   // the flag none of the mod code is fetched), so the category tables load
   // through a dynamic import too; the buttons appear once it resolves (the
   // module is already in the ESM cache when activate() ran — resolves on the
-  // first microtask after settingsDialog() itself returned).
-  let mdtxTables: { labels: [string, string]; buildV2: () => Table; buildArc: () => Table } | null = null;
+  // first microtask after settingsDialog() itself returned). The module
+  // handle is kept so rebuildMenu re-resolves the labels on locale reload.
+  let mdtxSettingsModule: typeof import('@/game/mods/mdtx/tooltable') | null = null;
 
   const back = (): void => {
     rebuildMenu();
@@ -1379,8 +1380,10 @@ export function settingsDialog(): BaseDialog {
   // ArcOld table builds once (its SettingsTable list is fixed).
   const visible = (index: number): void => {
     prefs.clearChildren();
-    if (index >= 4 && mdtxTables != null) {
-      prefs.add(index === 4 ? mdtxTables.buildV2() : mdtxTables.buildArc());
+    if (index >= 4 && mdtxSettingsModule != null) {
+      prefs.add(index === 4
+        ? mdtxSettingsModule.buildMindustryXSettingsTable()
+        : mdtxSettingsModule.buildArcOldSettingsTable());
       return;
     }
     const tables = [game, graphics, sound, dev];
@@ -1407,9 +1410,10 @@ export function settingsDialog(): BaseDialog {
     // ([gold]MindustryX, Icon.box → SettingsV2) and ArcOld.addSettings'
     // = "@settings.arc" (学术功能, Icon.star). Only when ?mdtx=true loaded the
     // tables (see the dynamic import above).
-    if (mdtxTables != null) {
-      menu.add(buttonOf(mdtxTables.labels[0], Icon.box, style, isize, () => visible(4))).marginLeft(marg).row();
-      menu.add(buttonOf(mdtxTables.labels[1], Icon.star, style, isize, () => visible(5))).marginLeft(marg).row();
+    if (mdtxSettingsModule != null) {
+      const [mdtxLabel, arcLabel] = mdtxSettingsModule.mindustryXCategoryTitles();
+      menu.add(buttonOf(mdtxLabel, Icon.box, style, isize, () => visible(4))).marginLeft(marg).row();
+      menu.add(buttonOf(arcLabel, Icon.star, style, isize, () => visible(5))).marginLeft(marg).row();
     }
     menu.add(buttonOf(bundleGet('settings.language'), Icon.chat, style, isize, () => UI.language.show())).marginLeft(marg).row();
     // Java L350-352: "@settings.controls" (ui.controls::show) — shown when
@@ -1422,16 +1426,12 @@ export function settingsDialog(): BaseDialog {
     menu.add(buttonOf(bundleGet('settings.dev'), Icon.fileCode, style, isize, () => visible(3))).marginLeft(marg).row();
   };
 
-  // W25-B3 — kick the mdtx category-table import (see mdtxTables above); the
-  // promise resolves after settingsDialog() returned, then the two category
-  // buttons appear through rebuildMenu().
+  // W25-B3 — kick the mdtx category-table import (see mdtxSettingsModule
+  // above); the promise resolves after settingsDialog() returned, then the
+  // two category buttons appear through rebuildMenu().
   if (mdtxEnabled) {
     void import('@/game/mods/mdtx/tooltable').then((m) => {
-      mdtxTables = {
-        labels: m.mindustryXCategoryTitles(),
-        buildV2: m.buildMindustryXSettingsTable,
-        buildArc: m.buildArcOldSettingsTable,
-      };
+      mdtxSettingsModule = m;
       rebuildMenu();
     }).catch(() => { /* mod module failed to load — categories stay hidden */ });
   }
