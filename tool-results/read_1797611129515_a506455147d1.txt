@@ -1,0 +1,628 @@
+     1→/**
+     2→ * ConsoleFragment — the F8 developer console, 1:1 port of
+     3→ * mindustry.ui.fragments.ConsoleFragment (ConsoleFragment.java L23-278) plus
+     4→ * the JS bridge mindustry.mod.Scripts.runConsole (Scripts.java L44-70).
+     5→ *
+     6→ * Java anatomy mirrored here (mindustry v160.8):
+     7→ *  - state: `open` (input line accepts text) vs `shown` (fragment visible)
+     8→ *    (L26); `messages` newest-first (L25, insert(0) L276); `history` with
+     9→ *    slot 0 = live input (L34/L83); `historyPos` (L35); `scrollPos` (L36).
+    10→ *  - layout: bottom-left `>` label (L28/L107) + chatfield (L137, height 28,
+    11→ *    background nulled L103, white font L104) with a black-0.7 backdrop
+    12→ *    (L32 shadowColor, L152-153); message log above it, per-message black
+    13→ *    0.7 rects, white font, wrap at `graphics.width - 8` (L148), window
+    14→ *    [scrollPos, scrollPos+30) with the newest at the bottom (L166-189).
+    15→ *  - behavior: the F8 keyTap state machine lives INSIDE the visible()
+    16→ *    supplier (L43-58), evaluated by the scene ROOT's Group.act
+    17→ *    visibility poll once per frame in EVERY app state (menu + in-game —
+    18→ *    see the constructor note; W24-1 moved it out of inputhandler.ts,
+    19→ *    whose update() early-returns on !state.isGame and starved the menu);
+    20→ *    Enter (Binding.chat, Binding.java L102) toggles the input
+    21→ *    line (L64-66); up/down history navigation (L69-77, chatHistoryPrev/
+    22→ *    Next = up/down, Binding.java L103-104); wheel scroll (L80, chatScroll
+    23→ *    axis, Binding.java L105).
+    24→ *  - attachment: build() IGNORES its parent and adds the fragment to the
+    25→ *    SCENE ROOT (Java L87-89 `scene.add(this)`), even though UI.java L247
+    26→ *    passes hudGroup — that is what keeps the fragment polled (and the
+    27→ *    console usable) at the main menu.
+    28→ *  - script bridge: sendMessage (L194-210) echoes `[lightgray]> ` + the
+    29→ *    command and appends runConsole(injectConsoleVariables() + command)
+    30→ *    (L209 + L212-223), both `[`-escaped (`[[`, L208-209).
+    31→ *
+    32→ * Port deltas (documented in agent-ctx/W23-A1R-PROGRESS.md):
+    33→ *  - vars.ts structure: `Vars.player.unit` is a FIELD (Java `player.unit()`
+    34→ *    is a method) — injected vars follow the port's actual shape; core/items/
+    35→ *    cursorUnit have no port equivalents → null. `world` comes from
+    36→ *    world/world.ts (not `Vars.world`).
+    37→ *  - window.eval replaces the Rhino script scope; the injected globals are
+    38→ *    reachable through the `__consoleScope` bridge (globals re-declared as
+    39→ *    `var` per run — the same fresh-per-send semantics as Java L209).
+    40→ *  - Errors print [scarlet] (task spec); Java prints them plain
+    41→ *    (Scripts.java L69). Result stringification extends Java's
+    42→ *    toString()-chain (Scripts.java L44-70) with a compact JSON-like form
+    43→ *    for plain objects — see stringifyResult ("[object Object]" otherwise).
+    44→ *  - `console` dev setting (SettingsMenuDialog.java L566-570) defaults TRUE
+    45→ *    in this web port (Java: false) so the F8 → input → execute flow works
+    46→ *    out of the box; the dev-settings checkbox (dialogs.ts) still overrides.
+    47→ *  - Rendering uses the chatfrag Table-row pattern (hud.ts L3377-3383 /
+    48→ *    L3485-3511) instead of Java's manual GlyphLayout cache draw.
+    49→ */
+    50→import { Core } from '@/game/core';
+    51→import type { Group } from '@/game/arc/scene/element';
+    52→import { Table } from '@/game/arc/scene/table';
+    53→import { Label, TextField, TextFieldStyle, openOsTextInput } from '@/game/arc/scene/widgets';
+    54→import { Color } from '@/game/arc/graphics/color';
+    55→import { KeyCode } from '@/game/arc/input/input';
+    56→import { Mathf } from '@/game/arc/util/math';
+    57→import { appSettings, Vars } from '@/game/mindustry/core/vars';
+    58→import { Events, Trigger } from '@/game/mindustry/core/events';
+    59→import { state } from '@/game/mindustry/core/state';
+    60→import { renderer } from '@/game/mindustry/graphics/renderer';
+    61→import { world } from '@/game/mindustry/world/world';
+    62→import { Styles } from './styles';
+    63→import { Icon } from './icons';
+    64→// W24-1 — Java ConsoleFragment.java L43 polls `!ui.chatfrag.shown()`
+    65→// inside its own visible() supplier. chatfrag lives in hud.ts, which
+    66→// already imports this module (hud.ts L77) — the cycle console ↔ hud exists
+    67→// either way (console → world → blocks → inputhandler → hud → console);
+    68→// chatfrag is read ONLY inside the supplier closure (runtime), never at
+    69→// module init, so both module-evaluation orders stay TDZ-safe (the same
+    70→// discipline as the world/state imports below).
+    71→import { chatfrag } from './hud';
+    72→
+    73→// ---------------------------------------------------------------------------
+    74→// JS bridge (Scripts.java L44-70 + ConsoleFragment.java L212-223)
+    75→// ---------------------------------------------------------------------------
+    76→
+    77→/** Core.input.mouseWorld (Java) — world coords of the cursor (hud.ts L3311 pattern). */
+    78→function mouseWorld(): { x: number; y: number } {
+    79→  const input = Core.input;
+    80→  if (input == null) return { x: 0, y: 0 };
+    81→  const cam = renderer.camera;
+    82→  const mx = input.mouseX ?? 0;
+    83→  const my = input.mouseY ?? 0;
+    84→  // screen (y-down) → world (y-up): flip around the camera viewport
+    85→  return {
+    86→    x: cam.position.x - cam.width / 2 + mx * (cam.width / (Core.graphics?.width ?? cam.width)),
+    87→    y: cam.position.y + cam.height / 2 - my * (cam.height / (Core.graphics?.height ?? cam.height)),
+    88→  };
+    89→}
+    90→
+    91→/**
+    92→ * ConsoleFragment.java L212-223 — the `var` declarations prepended to every
+    93→ * submitted script so `player`, `unit`, … resolve alongside the user's code.
+    94→ * Port deltas: player.unit is a property (Java: method call), core/items/
+    95→ * cursorUnit are unported → null, world is the world.ts singleton, and
+    96→ * mouseWorld goes through renderer.camera (the port's Core.input has no
+    97→ * mouseWorldX/Y). Vars/Core/state/world are injected too — the web analog of
+    98→ * Java's script scope imports.
+    99→ */
+   100→export function injectConsoleVariables(): string {
+   101→  return (
+   102→    'var Vars = __consoleScope.Vars;' +
+   103→    'var Core = __consoleScope.Core;' +
+   104→    'var state = __consoleScope.state;' +
+   105→    'var world = __consoleScope.world;' +
+   106→    'var unit = Vars.player.unit;' +
+   107→    'var player = Vars.player;' +
+   108→    'var team = Vars.player.team;' +
+   109→    'var core = null;' + // gap: Java Vars.player.core()
+   110→    'var items = null;' + // gap: Java Vars.player.team().items()
+   111→    'var build = world.buildWorld(__consoleScope.mouseWorld().x, __consoleScope.mouseWorld().y);' +
+   112→    'var cursor = world.tileWorld(__consoleScope.mouseWorld().x, __consoleScope.mouseWorld().y);' +
+   113→    'var cursorUnit = null;' + // gap: Java Units.closestEnemy(...)
+   114→    '\n'
+   115→  );
+   116→}
+   117→
+   118→/** Scripts.runConsole result: printed text + whether it was an error. */
+   119→export interface ConsoleResult {
+   120→  text: string;
+   121→  error: boolean;
+   122→}
+   123→
+   124→/**
+   125→ * Scripts.runConsole (Scripts.java L44-70): evaluate, stringify, never throw.
+   126→ * L48 null → "null"; L49 undefined → "undefined"; L50-58 arrays →
+   127→ * "[a, b]" (Java Arrays.toString); L60 otherwise toString(); L62-64 catch →
+   128→ * L69 `SimpleName(: message)`. window.eval = indirect eval → the persistent
+   129→ * global scope, the web analog of the Rhino `scope`.
+   130→ */
+   131→export function runConsole(script: string): ConsoleResult {
+   132→  try {
+   133→    // window.eval = indirect eval → the persistent global scope, the web
+   134→    // analog of the Rhino script scope (the console IS a JS bridge).
+   135→    const value = window.eval(injectConsoleVariables() + script) as unknown;
+   136→    return { text: stringifyResult(value), error: false };
+   137→  } catch (err: unknown) {
+   138→    const name = err instanceof Error ? err.name : String(err);
+   139→    const message = err instanceof Error ? err.message : String(err);
+   140→    return { text: name + (message.length > 0 ? ': ' + message : ''), error: true };
+   141→  }
+   142→}
+   143→
+   144→// -- result stringification --------------------------------------------------
+   145→
+   146→/**
+   147→ * Port-side readability improvement over Java Scripts.runConsole
+   148→ * (Scripts.java L44-70), W24-1: Java stringifies L48 null / L49 undefined /
+   149→ * L50-58 primitive arrays (Arrays.toString) and otherwise `o.toString()`
+   150→ * (L60) — Java objects virtually all override toString() usefully, but plain
+   151→ * JS objects print "[object Object]" through the same chain. Rules, keeping
+   152→ * Java 1:1 wherever the web has a Java analog:
+   153→ *  - null/undefined/primitives → String() (Java L48-49/L60);
+   154→ *  - arrays → "[a, b]" (Java Arrays.toString L50-58), recursing into
+   155→ *    object elements instead of "[object Object]";
+   156→ *  - objects WITH a meaningful custom toString() (Element, Group, …) →
+   157→ *    String() (Java L60);
+   158→ *  - plain objects → a compact JSON-like "{k: v, …}" form with cycle,
+   159→ *    depth, item and length caps (never throws — getter failures fall back
+   160→ *    to the plain "[object X]" tag) so `Vars.player` & friends print
+   161→ *    something usable.
+   162→ */
+   163→const STRINGIFY_MAX_DEPTH = 3;
+   164→const STRINGIFY_MAX_ITEMS = 10;
+   165→const STRINGIFY_MAX_CHARS = 600;
+   166→
+   167→/** Top-level entry (Java L48-49 null/undefined, then the chain). */
+   168→function stringifyResult(value: unknown): string {
+   169→  if (value === null) return 'null'; // Java L48
+   170→  if (value === undefined) return 'undefined'; // Java L49
+   171→  return stringifyValue(value, 0, new Set());
+   172→}
+   173→
+   174→/**
+   175→ * Compact recursive renderer — see stringifyResult. `inObject` keeps array
+   176→ * elements raw (Java Arrays.toString prints them via toString) but quotes
+   177→ * strings inside object braces for readability.
+   178→ */
+   179→function stringifyValue(v: unknown, depth: number, seen: Set<object>, inObject = false): string {
+   180→  if (v === null) return 'null';
+   181→  if (v === undefined) return 'undefined';
+   182→  const t = typeof v;
+   183→  if (t === 'string') return inObject ? JSON.stringify(v as string) : (v as string);
+   184→  if (t === 'number' || t === 'boolean' || t === 'bigint' || t === 'function') return String(v);
+   185→  if (t !== 'object') return String(v); // symbol
+   186→  const obj = v as object;
+   187→  if (seen.has(obj)) return '<cycle>'; // JSON.stringify would throw — capped instead
+   188→  if (depth >= STRINGIFY_MAX_DEPTH) return Array.isArray(obj) ? '[…]' : '{…}';
+   189→  seen.add(obj);
+   190→  try {
+   191→    if (Array.isArray(obj)) {
+   192→      const arr = obj as unknown[];
+   193→      const items = arr.slice(0, STRINGIFY_MAX_ITEMS).map((x) => stringifyValue(x, depth + 1, seen));
+   194→      if (arr.length > STRINGIFY_MAX_ITEMS) items.push('…+' + (arr.length - STRINGIFY_MAX_ITEMS));
+   195→      return capString('[' + items.join(', ') + ']');
+   196→    }
+   197→    // Java L60 chain: honor a custom toString() unless it is the useless
+   198→    // default "[object Object]"/"[object Array]" tag.
+   199→    let str = '[object Object]';
+   200→    try { str = String(obj); } catch { /* throwing toString() — fall through */ }
+   201→    if (!/^\[object (Object|Array)\]$/.test(str)) return capString(str);
+   202→    // Plain object: compact {k: v, …} form. Object.entries invokes getters —
+   203→    // a throwing getter must not corrupt the whole render.
+   204→    let entries: [string, unknown][] = [];
+   205→    try { entries = Object.entries(obj as Record<string, unknown>); } catch { /* keep [] */ }
+   206→    const shown = entries.slice(0, STRINGIFY_MAX_ITEMS)
+   207→      .map(([k, x]) => {
+   208→        try { return k + ': ' + stringifyValue(x, depth + 1, seen, true); }
+   209→        catch { return k + ': <?>'; }
+   210→      });
+   211→    if (entries.length > STRINGIFY_MAX_ITEMS) shown.push('…+' + (entries.length - STRINGIFY_MAX_ITEMS));
+   212→    return capString('{' + shown.join(', ') + '}');
+   213→  } finally {
+   214→    seen.delete(obj); // allow siblings to repeat the same reference
+   215→  }
+   216→}
+   217→
+   218→/** Length cap so a huge structure cannot flood the message log. */
+   219→function capString(text: string): string {
+   220→  return text.length > STRINGIFY_MAX_CHARS ? text.slice(0, STRINGIFY_MAX_CHARS) + '…' : text;
+   221→}
+   222→
+   223→// ---------------------------------------------------------------------------
+   224→// ConsoleFragment (ConsoleFragment.java L23-278)
+   225→// ---------------------------------------------------------------------------
+   226→
+   227→/** Java L24: private static final int messagesShown = 30. */
+   228→const messagesShown = 30;
+   229→
+   230→class ConsoleFragmentImpl extends Table {
+   231→  /** Java L25: newest-first (L276 messages.insert(0, message)). */
+   232→  private readonly messages: string[] = [];
+   233→  /** Java L26: open (input line) + shown (fragment). */
+   234→  private openFlag = false;
+   235→  private shownFlag = false;
+   236→  /** Java L27: TextField chatfield. */
+   237→  private chatfield: TextField | null = null;
+   238→  /** Java L28: Label fieldlabel = new Label(">"). */
+   239→  private readonly fieldlabel = new Label('>');
+   240→  /** Message log rows (port rendering; Java L146-192 manual draw). */
+   241→  private readonly logTable = new Table();
+   242→  /** Java L34: history Seq; slot 0 = live input (L83 history.insert(0, "")). */
+   243→  private readonly history: string[] = [''];
+   244→  /** Java L35-36. */
+   245→  private historyPos = 0;
+   246→  private scrollPos = 0;
+   247→  /** Java L31: chatspace = mobile ? 60 : 50 — log sits this far above the bottom.
+   248→   * Resolved at buildWidgets() time (NOT construction — the singleton is built
+   249→   * at module scope and the Vars/world import chain may still be initializing
+   250→   * when console.ts evaluates: console → world → blocks → inputhandler →
+   251→   * hud → console is a cycle; lazy reads keep it TDZ-safe). */
+   252→  private chatspace = 50;
+   253→
+   254→  constructor() {
+   255→    super();
+   256→    this.setFillParent(true); // Java L39
+   257→    // Java L42-61 — the ENTIRE F8 state machine lives inside the visible()
+   258→    // supplier (not in any input dispatcher). arc Group.act calls
+   259→    // child.updateVisibility() for EVERY child every frame regardless of the
+   260→    // child's CURRENT visibility (verified against the v160.8 Mindustry.jar
+   261→    // arc/scene/Group.act bytecode: `child.updateVisibility(); if (child
+   262→    // visible) child.act(delta)` — mirrored 1:1 by the port's Group.act,
+   263→    // element.ts L1104-1110), so this supplier evaluates once per frame in
+   264→    // EVERY app state. Combined with the scene-ROOT attachment in build()
+   265→    // below (Java L87-89), the fragment is polled at the MAIN MENU too — the
+   266→    // W24-1 root cause was the old split: inputhandler.ts dispatched F8
+   267→    // behind an early `if (!state.isGame) return`, starving the menu.
+   268→    // Exactly ONE F8 handler per frame lives here (the inputhandler
+   269→    // dispatch was removed with this change).
+   270→    this.setVisible(() => {
+   271→      // Java L43 — the full gate chain, in Java order:
+   272→      //   input.keyTap(Binding.console)
+   273→      //   && (settings.getBool("console") || shown)
+   274→      //   && (scene.getKeyboardFocus() == chatfield
+   275→      //       || !(scene.getKeyboardFocus() instanceof TextField))
+   276→      //   && !ui.chatfrag.shown()
+   277→      // (port hardening: null guards for pre-build Core.input/chatfield —
+   278→      // the supplier only starts running once build() attaches the
+   279→      // fragment, so chatfield is normally already built)
+   280→      if (this.chatfield != null) {
+   281→        const input = Core.input;
+   282→        if (input != null
+   283→          && input.keyTap(KeyCode.f8)
+   284→          && (consoleSetting() || this.shownFlag)
+   285→          && this.focusGate()
+   286→          && !chatfrag.shown()) {
+   287→          this.consoleTap();
+   288→        }
+   289→      }
+   290→
+   291→      // Java L58: if(mobile) open = false (every frame — mobile never keeps
+   292→      // the input line open; the fragment toggle goes through shown only).
+   293→      if (Vars.mobile) this.openFlag = false;
+   294→
+   295→      return this.shownFlag; // Java L60
+   296→    });
+   297→  }
+   298→
+   299→  /**
+   300→   * Widget construction happens on the first build() (after UI.load() — the
+   301→   * module-scope singleton must not capture pre-load styles/fonts).
+   302→   */
+   303→  private buildWidgets(): void {
+   304→    if (this.chatfield != null) return;
+   305→    this.chatspace = Vars.mobile ? 60 : 50; // Java L31
+   306→
+   307→    // Java L102-105: chatfield with a COPIED style — background = null,
+   308→    // fontColor = white. Copy first: mutating the shared Styles.defaultField
+   309→    // would strip every dialog TextField's underline.
+   310→    const chatStyle = Object.assign(new TextFieldStyle(), Styles.defaultField);
+   311→    this.chatfield = new TextField('', chatStyle);
+   312→    this.chatfield.getStyle().background = null;
+   313→    this.chatfield.getStyle().fontColor = Color.white.cpy();
+   314→
+   315→    // Java L107: bottom().left().marginBottom(4).marginLeft(8).add(fieldlabel).padBottom(6)
+   316→    this.bottom().left().marginBottom(4).marginLeft(8);
+   317→    this.add(this.fieldlabel).padBottom(6).get().setVisible(() => this.openFlag); // Java L161
+   318→
+   319→    if (Vars.mobile) {
+   320→      // Java L109-135 (mobile): icon buttons replace the chatfield row.
+   321→      const s = 58; // Java L111 float s = 58f
+   322→      // Java L112-119: chat → OS text input → setText + sendMessage + clear.
+   323→      this.button(Icon.chat, Styles.cleari, () => {
+   324→        openOsTextInput({
+   325→          accepted: (text: string) => {
+   326→            this.chatfield?.setText(text);
+   327→            this.sendMessage();
+   328→            this.clearChatInput();
+   329→          },
+   330→          canceled: () => { /* Java L118: no canceled branch */ },
+   331→        });
+   332→      }).left().padLeft(-13).size(s); // Java L120 padLeft(-offsetx*2 - 5)
+   333→
+   334→      // Java L122: up — scrollPos + 1, disabled at the top of the history.
+   335→      this.button(Icon.upOpen, Styles.cleari, () => {
+   336→        this.scrollPos = Mathf.clamp(this.scrollPos + 1, 0, Math.max(0, this.messages.length));
+   337→        this.rebuildLog();
+   338→      }).size(s).padLeft(4).disabled(() => this.scrollPos >= this.messages.length);
+   339→
+   340→      // Java L124: down — scrollPos - 1, disabled at 0.
+   341→      this.button(Icon.downOpen, Styles.cleari, () => {
+   342→        this.scrollPos = Mathf.clamp(this.scrollPos - 1, 0, Math.max(0, this.messages.length));
+   343→        this.rebuildLog();
+   344→      }).size(s).padLeft(4).disabled(() => this.scrollPos <= 0);
+   345→
+   346→      // Java L126-132: fileText → FileChooser + mods.getScripts().runConsole —
+   347→      // mods/Scripts + FileChooser are unported (gap, see PROGRESS): omitted.
+   348→
+   349→      // Java L134: cancel → shown = false.
+   350→      this.button(Icon.cancel, Styles.cleari, () => {
+   351→        this.shownFlag = false;
+   352→      }).size(s).padLeft(4);
+   353→    } else {
+   354→      // Java L137: add(chatfield).padBottom(4).padLeft(4).growX().padRight(4).height(28)
+   355→      // — plus the open-state backdrop rect (Java L152-153, shadowColor L32):
+   356→      // a black × 0.7 wrap table behind the input line.
+   357→      const inputWrap = new Table(Styles.black);
+   358→      inputWrap.color.a = 0.7;
+   359→      inputWrap.add(this.chatfield).growX().height(28);
+   360→      this.add(inputWrap).padBottom(4).padLeft(4).growX().padRight(4)
+   361→        .get().setVisible(() => this.openFlag); // Java L160 chatfield.visible = open
+   362→    }
+   363→
+   364→    // message log above the input line (Java L146-192 draw(): bottom-left
+   365→    // stack, newest at the bottom = autoscroll; scrollPos moves the window
+   366→    // back through history, wheel = Binding.chatScroll L80).
+   367→    const logWrap = new Table();
+   368→    logWrap.setFillParent(true);
+   369→    logWrap.touchable = 'disabled';
+   370→    logWrap.bottom().left().marginBottom(this.chatspace + 10).marginLeft(8);
+   371→    logWrap.add(this.logTable).left();
+   372→    this.addChild(logWrap);
+   373→
+   374→    // Java L80: scrollPos = clamp(scrollPos + axis(chatScroll), 0, messages.size).
+   375→    // Port wheel convention (arc input.ts L589-593): down = +1, up = -1.
+   376→    this.scrolled((amountY: number) => {
+   377→      if (!this.shownFlag) return;
+   378→      this.scrollPos = Mathf.clamp(
+   379→        this.scrollPos + Math.sign(amountY), 0, Math.max(0, this.messages.length),
+   380→      );
+   381→      this.rebuildLog();
+   382→    });
+   383→
+   384→    // Java L63-81 update(). Runs every frame while the fragment is visible
+   385→    // (act() is gated on visibility — same in arc, verified in the jar
+   386→    // bytecode — so this block, like Java's, only polls while shown).
+   387→    this.update(() => {
+   388→      const input = Core.input;
+   389→      if (input == null) return;
+   390→
+   391→      // Java L64-66: Enter (Binding.chat = enter, Binding.java L102) toggles
+   392→      // the input line. The explicit shownFlag gate is 1:1-compatible with
+   393→      // Java: arc Group.act only calls child.act() while the child is VISIBLE
+   394→      // (verified in the v160.8 jar bytecode), so Java's "ungated" poll only
+   395→      // runs while shown too — and the chat fragment blocks the same Enter
+   396→      // while the console is shown (ChatFragment.java L65, hud.ts gate).
+   397→      if (this.shownFlag && input.keyTap(KeyCode.enter) && consoleSetting() && this.focusGate()) {
+   398→        this.toggle();
+   399→      }
+   400→
+   401→      // Java L69-77: history navigation (chatHistoryPrev = up, Binding.java L103;
+   402→      // chatHistoryNext = down, L104) — only while open.
+   403→      if (this.openFlag) {
+   404→        if (input.keyTap(KeyCode.up) && this.historyPos < this.history.length - 1) {
+   405→          if (this.historyPos === 0) this.history[0] = this.chatfield?.getText() ?? '';
+   406→          this.historyPos++;
+   407→          this.updateChat();
+   408→        }
+   409→        if (input.keyTap(KeyCode.down) && this.historyPos > 0) {
+   410→          this.historyPos--;
+   411→          this.updateChat();
+   412→        }
+   413→      }
+   414→    });
+   415→  }
+   416→
+   417→  /**
+   418→   * Java L87-89 build(Group parent) — IGNORES the parent (unlike every
+   419→   * other fragment) and attaches directly to the SCENE ROOT:
+   420→   * `scene.add(this)`. Java UI.java L247 passes hudGroup, but the root
+   421→   * Group.act visibility poll (see the constructor note) then drives the
+   422→   * F8 gate in every app state instead of just under the isGame-gated
+   423→   * hudGroup — this is exactly why Java's console works at the main menu.
+   424→   */
+   425→  build(_parent: Group): void {
+   426→    this.buildWidgets();
+   427→    Core.scene?.add(this); // Java L88: scene.add(this)
+   428→  }
+   429→
+   430→  /**
+   431→   * Java L44-55 — the F8 tap state machine. Entered ONLY from the visible()
+   432→   * supplier above, which has already passed the whole Java L43 gate chain
+   433→   * (keyTap + console-setting-or-shown + focus + !chatfrag.shown()) — so
+   434→   * unlike the old handleConsoleTap() there are no gate re-checks here.
+   435→   */
+   436→  private consoleTap(): void {
+   437→    this.shownFlag = !this.shownFlag; // Java L44
+   438→    if (this.shownFlag && !this.openFlag && consoleSetting()) {
+   439→      this.toggle(); // Java L45-46
+   440→    }
+   441→    if (this.shownFlag) {
+   442→      this.toFront(); // Java L49
+   443→      this.chatfield?.requestKeyboard(); // Java L50
+   444→    } else if (Core.scene?.getKeyboardFocus() === this.chatfield) {
+   445→      Core.scene?.setKeyboardFocus(null); // Java L52
+   446→      Core.scene?.setScrollFocus(null); // Java L53
+   447→    }
+   448→    this.clearChatInput(); // Java L55
+   449→  }
+   450→
+   451→  /** Java L43 focus half: focus == chatfield || not any TextField. */
+   452→  private focusGate(): boolean {
+   453→    const focus = Core.scene?.getKeyboardFocus() ?? null;
+   454→    return focus === this.chatfield || !(focus instanceof TextField);
+   455→  }
+   456→
+   457→  /** Java L235-248 toggle(): input-line open/close (close submits). */
+   458→  toggle(): void {
+   459→    if (this.chatfield == null) return;
+   460→    if (!this.openFlag) {
+   461→      Events.fireTrigger(Trigger.openConsole); // Java L238
+   462→      Core.scene?.setKeyboardFocus(this.chatfield); // Java L239
+   463→      this.openFlag = true;
+   464→      this.chatfield.fireClick(); // Java L241
+   465→    } else {
+   466→      Core.scene?.setKeyboardFocus(null); // Java L243
+   467→      this.openFlag = false;
+   468→      this.scrollPos = 0; // Java L245
+   469→      this.sendMessage(); // Java L246
+   470→    }
+   471→  }
+   472→
+   473→  /** Java L250-254 hide(). */
+   474→  hide(): void {
+   475→    Core.scene?.setKeyboardFocus(null);
+   476→    this.openFlag = false;
+   477→    this.clearChatInput();
+   478→  }
+   479→
+   480→  /** Java L230-233 close(): shown = false, open = false. */
+   481→  close(): void {
+   482→    this.shownFlag = false;
+   483→    this.openFlag = false;
+   484→  }
+   485→
+   486→  /** Java L91-95 clearMessages(). */
+   487→  clearMessages(): void {
+   488→    this.messages.length = 0;
+   489→    this.history.length = 0;
+   490→    this.history.push(''); // Java L94: history.insert(0, "")
+   491→    this.historyPos = 0;
+   492→    this.scrollPos = 0;
+   493→    this.rebuildLog();
+   494→  }
+   495→
+   496→  /** Java L275-277 addMessage(): messages.insert(0, message). */
+   497→  addMessage(message: string): void {
+   498→    this.messages.unshift(message);
+   499→    this.rebuildLog();
+   500→  }
+   501→
+   502→  /** Java L194-210 sendMessage(). */
+   503→  private sendMessage(): void {
+   504→    if (this.chatfield == null) return;
+   505→    const message = this.chatfield.getText(); // Java L195
+   506→    this.clearChatInput(); // Java L196
+   507→
+   508→    if (message.replace(/ /g, '').length === 0) return; // Java L198
+   509→
+   510→    // Java L201-204: 'clear' wipes the log + history.
+   511→    if (message === 'clear') {
+   512→      this.clearMessages();
+   513→      return;
+   514→    }
+   515→
+   516→    // Java L206: newest-first at slot 1, no duplicate, no cap (unlike chat's 20).
+   517→    if (this.history.length < 2 || this.history[1] !== message) {
+   518→      this.history.splice(1, 0, message);
+   519→    }
+   520→
+   521→    // Java L208: echo `[lightgray]> ` + command, '[' escaped as '[['.
+   522→    this.addMessage('[lightgray]> ' + message.replace(/\[/g, '[['));
+   523→    // Java L209: runConsole(injectConsoleVariables() + command), escaped the
+   524→    // same way. Port: errors are [scarlet] (task spec; Java prints plain —
+   525→    // Scripts.java L69).
+   526→    const result = runConsole(message);
+   527→    this.addMessage((result.error ? '[scarlet]' : '') + result.text.replace(/\[/g, '[['));
+   528→  }
+   529→
+   530→  /** Java L256-259 updateChat(). */
+   531→  private updateChat(): void {
+   532→    const text = this.history[this.historyPos] ?? '';
+   533→    this.chatfield?.setText(text);
+   534→    this.chatfield?.setCursorPosition(text.length);
+   535→  }
+   536→
+   537→  /** Java L261-265 clearChatInput(). */
+   538→  private clearChatInput(): void {
+   539→    this.historyPos = 0;
+   540→    this.history[0] = '';
+   541→    this.chatfield?.setText('');
+   542→  }
+   543→
+   544→  /** Java L267-273 accessors. */
+   545→  open(): boolean { return this.openFlag; }
+   546→  shown(): boolean { return this.shownFlag; }
+   547→
+   548→  /**
+   549→   * Java L146-192 draw() — the port renders the log as chatfrag-style table
+   550→   * rows (hud.ts L3485-3511): window [scrollPos, scrollPos+messagesShown),
+   551→   * per-message black × 0.7 backdrop (L32 shadowColor), white wrapped text
+   552→   * (textWidth = graphics.width - 8, L148). Rows are added oldest-first so
+   553→   * the newest lands at the bottom (Java L166-171 draws index scrollPos at
+   554→   * the lowest position first).
+   555→   */
+   556→  private rebuildLog(): void {
+   557→    this.logTable.clearChildren();
+   558→    const textWidth = Math.max(200, (Core.graphics?.width ?? 800) - 8); // Java L148
+   559→    const end = Math.min(this.messages.length, this.scrollPos + messagesShown);
+   560→    for (let i = end - 1; i >= this.scrollPos; i--) {
+   561→      const message = this.messages[i];
+   562→      const row = this.logTable.table(Styles.black, (t) => {
+   563→        t.margin(2);
+   564→        t.add(message).left().maxWidth(textWidth - 8).wrap();
+   565→      }).left().padTop(2).get();
+   566→      row.touchable = 'disabled';
+   567→      row.color.a = 0.7; // Java L32: shadowColor = rgba(0, 0, 0, 0.7)
+   568→    }
+   569→  }
+   570→}
+   571→
+   572→// ---------------------------------------------------------------------------
+   573→// singletons + module contract
+   574→// ---------------------------------------------------------------------------
+   575→
+   576→/**
+   577→ * Java ui.consolefrag (UI.java L45/L198). UI.init (ui.ts, Java UI.java L247)
+   578→ * calls build(hudGroup), but build() IGNORES the parent and attaches to the
+   579→ * SCENE ROOT (Java ConsoleFragment.java L87-89) — so the fragment (and its
+   580→ * F8 gate supplier) is polled by the root Group.act in EVERY app state,
+   581→ * menu included. W24-1: there is no toggleConsole() entry point anymore —
+   582→ * the F8 dispatch used to live in inputhandler.ts, which starved the menu
+   583→ * behind its !state.isGame early return; the full Java L43-56 chain now runs
+   584→ * inside the fragment's own visible() supplier (exactly one F8 handler per
+   585→ * frame — see the constructor note).
+   586→ */
+   587→export const consolefrag = new ConsoleFragmentImpl();
+   588→
+   589→/**
+   590→ * Port-side utility (no Java analog in ConsoleFragment): print a line into
+   591→ * the dev console from any module. Escapes `[` like sendMessage (Java
+   592→ * L208-209) so printed markup renders literally; err prints [scarlet].
+   593→ */
+   594→export function consoleLog(message: string, err = false): void {
+   595→  consolefrag.addMessage((err ? '[scarlet]' : '') + message.replace(/\[/g, '[['));
+   596→}
+   597→
+   598→/** The 'console' dev setting (Java SettingsMenuDialog.java L566; default deviation — see header). */
+   599→function consoleSetting(): boolean {
+   600→  return appSettings().getBool('console', true);
+   601→}
+   602→
+   603→// The script-scope bridge: everything window.eval's injected vars can reach.
+   604→// Attached to globalThis (NOT window members) so the game page keeps a clean
+   605→// window surface; injectConsoleVariables() resolves `__consoleScope.*`.
+   606→// All reads are lazy getters — the console → world → blocks → inputhandler →
+   607→// hud → console import cycle leaves some bindings mid-initialization when
+   608→// this module evaluates, and module-scope reads would throw TDZ errors.
+   609→interface ConsoleScope {
+   610→  Vars: typeof Vars;
+   611→  Core: typeof Core;
+   612→  state: typeof state;
+   613→  world: typeof world;
+   614→  mouseWorld(): { x: number; y: number };
+   615→  consoleLog(message: string, err?: boolean): void;
+   616→}
+   617→
+   618→const consoleScope: ConsoleScope = {
+   619→  get Vars() { return Vars; },
+   620→  get Core() { return Core; },
+   621→  get state() { return state; },
+   622→  get world() { return world; },
+   623→  mouseWorld: () => mouseWorld(),
+   624→  consoleLog: (message: string, err?: boolean) => consoleLog(message, err),
+   625→};
+   626→
+   627→(globalThis as unknown as { __consoleScope?: ConsoleScope }).__consoleScope = consoleScope;
+   628→

@@ -154,6 +154,7 @@ import {
   StorageBlock,
   SwitchBlockDef,
   TallBlockDef,
+  TargetDummyBlock,
   ThermalGeneratorBlock,
   ThrusterBlock,
   TileableLogicDisplayBlock,
@@ -247,6 +248,17 @@ import {
   payloadSourceConfigUnit,
 } from '../world/blocks/payloads';
 import { Point2 } from '../world/tile';
+// W11-A1: ConstructBlock build sites (build1..16 behavior wiring in load() below)
+import { initConstructBlocks } from '../world/blocks/buildblock';
+// W20-A7: campaign launch block behaviors (buildType + init wiring in the
+// campaign rows below — LaunchPad/LandingPad/Accelerator.java ports)
+import {
+  AcceleratorBuild,
+  LandingPadBuild,
+  LaunchPadBuild,
+  initAccelerator,
+  initLandingPad,
+} from '../world/blocks/launch';
 
 export const Blocks = {
   // =========================================================================
@@ -511,6 +523,10 @@ export const Blocks = {
   overdriveDome: null as unknown as OverdriveProjectorBlock,
   forceProjector: null as unknown as ForceProjectorBlock,
   shockMine: null as unknown as ShockMineBlock,
+  // Java v160.8: new sandbox target-dummy block (Blocks.java L108 declaration,
+  // instantiated at the END of load() — L6806 — so its content id comes after
+  // the sandbox source blocks; see the targetDummy row below).
+  targetDummy: null as unknown as TargetDummyBlock,
   //defense - erekir
   radar: null as unknown as RadarBlock,
   buildTower: null as unknown as BuildTurretBlock,
@@ -748,6 +764,11 @@ export const Blocks = {
       // Vars.maxBlockSize
       H(new ConstructBlockDef(i));
     }
+    // W11-A1b: attach ConstructBuild behavior to build1..16 (Java
+    // ConstructBlock ctor registers consBlocks[size-1] = this; the deconstruct
+    // finish threshold reads the TARGET block's deconstructThreshold, Block
+    // default 0 — see world/blocks/buildblock.ts).
+    initConstructBlocks();
 
     this.deepwater = def(H(new FloorBlock('deep-water')), (b) => {
       b.speedMultiplier = 0.2;
@@ -880,6 +901,8 @@ export const Blocks = {
       b.variants = 0;
       b.canShadow = false;
       b.drawEdgeOut = false;
+      // Java v160.8: space can no longer be overlaid by floors (Blocks.java L343).
+      b.supportsBeingOverlaid = false;
     });
 
     this.empty = H(new EmptyFloorBlock('empty'));
@@ -1607,6 +1630,9 @@ export const Blocks = {
       b.hasLiquids = false;
       b.itemCapacity = 30;
       b.boostScale = 0.15;
+      // Java v160.8: silicon crucible now scales OUTPUT with sand attribute
+      // instead of (only) speed (Blocks.java L1096, outputScale 0.15).
+      b.outputScale = 0.15;
       b.ambientSound = 'loopSmelter';
       b.ambientSoundVolume = 0.07;
       b.consumeItems(withStacks(Items.coal, 4, Items.sand, 6, Items.pyratite, 1));
@@ -2515,8 +2541,10 @@ export const Blocks = {
     this.conveyor = def(H(new ConveyorBlock('conveyor')), (b) => {
       b.setupRequirements(Category.distribution, withStacks(Items.copper, 1));
       b.health = 45;
-      b.speed = 0.046;
-      b.displayedSpeed = 6.5;
+      // Java v160.8: conveyor speed nerf (Blocks.java L2073-2074,
+      // 0.046 -> 0.035; displayedSpeed 6.5 -> 5).
+      b.speed = 0.035;
+      b.displayedSpeed = 5;
       b.researchCost = withStacks(Items.copper, 5);
     });
 
@@ -2676,6 +2704,9 @@ export const Blocks = {
 
     this.ductBridge = def(H(new DuctBridgeBlock('duct-bridge')), (b) => {
       b.setupRequirements(Category.distribution, withStacks(Items.beryllium, 15));
+      // Java: DirectionBridge.java L31 `public int range = 4;` (DuctBridge
+      // inherits it). Without this, findLink() scans i <= 0 and never links.
+      b.range = 4;
       b.health = 90;
       b.speed = 4;
       b.buildCostMultiplier = 2;
@@ -2829,6 +2860,8 @@ export const Blocks = {
       b.hasPower = false;
       b.liquidCapacity = 100;
       b.explosivenessScale = b.flammabilityScale = 20 / 100;
+      // Java v160.8: conduits accept input even when disabled (Blocks.java L2384).
+      b.noAcceptDisabled = true;
     });
 
     this.phaseConduit = def(H(new LiquidBridgeBlock('phase-conduit')), (b) => {
@@ -2842,6 +2875,8 @@ export const Blocks = {
       b.pulse = true;
       b.explosivenessScale = b.flammabilityScale = 20 / 100;
       b.liquidCapacity = 100;
+      // Java v160.8: conduits accept input even when disabled (Blocks.java L2398).
+      b.noAcceptDisabled = true;
       b.consumePower(0.3);
     });
 
@@ -2976,6 +3011,13 @@ export const Blocks = {
       b.ambientSound = 'loopSmelter';
       b.ambientSoundVolume = 0.03;
       b.generateEffect = 'generatespark';
+
+      // Java v160.8: generator explosions now scorch/ignite (Blocks.java
+      // L2532-2534 — shake 1f, scorch 1, fireballs 3).
+      b.explosionShake = 1;
+      b.explosionScorchSize = 1;
+      b.explosionFireballs = 3;
+
       b.consume(ConsumeItemFlammable());
       b.consume(new ConsumeItemExplodeDef());
       b.itemDurationMultipliers.set(Items.pyratite, 3);
@@ -3004,6 +3046,13 @@ export const Blocks = {
       b.generateEffect = 'generatespark';
       b.ambientSound = 'loopSmelter';
       b.ambientSoundVolume = 0.06;
+
+      // Java v160.8: generator explosions now scorch/ignite (Blocks.java
+      // L2566-2568 — shake 1f, scorch 2, fireballs 6).
+      b.explosionShake = 1;
+      b.explosionScorchSize = 2;
+      b.explosionFireballs = 6;
+
       b.consume(ConsumeItemFlammable());
       b.consume(new ConsumeItemExplodeDef());
       b.itemDurationMultipliers.set(Items.pyratite, 3);
@@ -3063,12 +3112,25 @@ export const Blocks = {
       b.ambientSound = 'loopThoriumReactor';
       b.ambientSoundVolume = 0.11;
       b.size = 3;
-      b.health = 700;
+      // Java v160.8: thorium reactor rebalance (Blocks.java L2635-2644) —
+      // health 700 -> 1400, heating 0.02 -> 0.005, coolantPower 0.125 (new,
+      // was class-default 0.5), explosion rework (shake 4f / scorch 8 /
+      // ignitionChance 0.5f / fireballs 11).
+      b.health = 1400;
       b.itemDuration = 360;
       b.powerProduction = 15;
-      b.heating = 0.02;
+      b.heating = 0.005;
+      b.coolantPower = 0.125;
+
+      b.explosionShake = 4;
+      b.explosionScorchSize = 8;
+      b.explosionIgnitionChance = 0.5;
+      b.explosionFireballs = 11;
+
       b.consumeItem(Items.thorium);
-      b.consumeLiquid(Liquids.cryofluid, 0.02 / 0.5).setUpdate(false);
+      // Java: consumeLiquid(cryofluid, heating / coolantPower) — 0.005/0.125
+      // = 0.04 (same numeric value as the old 0.02/0.5).
+      b.consumeLiquid(Liquids.cryofluid, 0.005 / 0.125).setUpdate(false);
     });
 
     this.impactReactor = def(H(new ImpactReactorBlock('impact-reactor')), (b) => {
@@ -3795,14 +3857,20 @@ export const Blocks = {
       b.shootType = {
         type: 'LaserBulletType', speed: 0, damage: 140, length: 173, lifetime: 16, pierceCap: 4,
         collidesAir: false, ammoMultiplier: 1, buildingDamageMultiplier: 0.25, armorMultiplier: 4, hitEffect: 'hitLancer',
+        // Java: chargeEffect = new MultiEffect(Fx.lancerLaserCharge, Fx.lancerLaserChargeBegin)
+        // (Blocks.java L3587)
+        chargeEffect: ['lancerLaserCharge', 'lancerLaserChargeBegin'],
       };
     });
 
     this.arc = def(H(new PowerTurretBlock('arc')), (b) => {
       b.setupRequirements(Category.turret, withStacks(Items.copper, 50, Items.lead, 50));
       b.shootType = {
-        type: 'LightningBulletType', speed: 0, damage: 20, lightningLength: 25, collidesAir: false,
-        ammoMultiplier: 1, buildingDamageMultiplier: 0.25,
+        // Java v160.8: arc damage 20 -> 12, buildingDamageMultiplier 0.25 ->
+        // 0.4, +pierceCap 5 (Blocks.java L3623-3630; the nested lightningType
+        // mirrors 0.25 -> 0.4 but is not modeled here — behavior layer).
+        type: 'LightningBulletType', speed: 0, damage: 12, lightningLength: 25, collidesAir: false,
+        ammoMultiplier: 1, buildingDamageMultiplier: 0.4, pierceCap: 5,
       };
       b.researchCostMultiplier = 1 / 3;
       b.reload = 35;
@@ -3818,6 +3886,8 @@ export const Blocks = {
       b.shootSound = 'shootArc';
       b.consumePower(3.3);
       b.coolant = b.consume(new ConsumeCoolantDef(0.1));
+      // Java v160.8: arc coolant multiplier (Blocks.java L3659, 30f).
+      b.coolantMultiplier = 30;
     });
 
     this.parallax = def(H(new TractorBeamTurretBlock('parallax')), (b) => {
@@ -3864,6 +3934,8 @@ export const Blocks = {
       b.scaledHealth = 300;
       b.shootSound = 'shootMissile';
       b.envEnabled |= Env.space;
+      // Java v160.8: swarmer can now rotate to track targets (Blocks.java L3746).
+      b.rotateSpeed = 4;
       b.limitRangeMargin = 5;
       b.coolant = b.consume(new ConsumeCoolantDef(0.3));
       b.depositCooldown = 2.0;
@@ -3990,6 +4062,9 @@ export const Blocks = {
         width: 12, height: 14, collidesTiles: false, splashDamageRadius: 30 * 0.75, splashDamage: 70,
         reloadMultiplier: 1.2, ammoMultiplier: 3, homingPower: 0.08, homingRange: 50, despawnEffect: 'hitBulletColor',
         lifeScaleRandMin: 0.95, lifeScaleRandMax: 1.08,
+        // Java v160.8: ripple silicon ammo targets the closest unit
+        // (Blocks.java L4019, unitSort = UnitSorts.closest).
+        unitSort: 'closest',
       });
       b.ammo(Items.pyratite, {
         type: 'ArtilleryBulletType', speed: 3, damage: 48, hitEffect: 'blastExplosion', knockback: 0.8, lifetime: 80,
@@ -4022,7 +4097,6 @@ export const Blocks = {
       b.ammoUseEffect = 'casing3Double';
       b.ammoPerShot = 2;
       b.velocityRnd = 0.2;
-      b.scaleLifetimeOffset = 1 / 9;
       b.recoil = 6;
       b.shake = 2;
       b.range = 290;
@@ -4031,6 +4105,10 @@ export const Blocks = {
       b.scaledHealth = 130;
       b.depositCooldown = 2.0;
       b.shootSound = 'shootRipple';
+      // Java v160.8: scaleLifetimeOffset 1/9 -> 1/10 and block-level target
+      // sort now prefers clustered groups (Blocks.java L4106-4107).
+      b.scaleLifetimeOffset = 1 / 10;
+      b.unitSort = 'grouped';
     });
 
     this.cyclone = def(H(new ItemTurretBlock('cyclone')), (b) => {
@@ -4070,7 +4148,8 @@ export const Blocks = {
       b.size = 3;
       b.recoil = 1.5;
       b.recoilTime = 10;
-      b.rotateSpeed = 10;
+      // Java v160.8: cyclone rotateSpeed 10 -> 7 (Blocks.java L4217).
+      b.rotateSpeed = 7;
       b.inaccuracy = 10;
       b.shootCone = 30;
       b.shootSound = 'shootCyclone';
@@ -4090,7 +4169,8 @@ export const Blocks = {
       });
       b.maxAmmo = 40;
       b.ammoPerShot = 5;
-      b.rotateSpeed = 2;
+      // Java v160.8: foreshadow rotateSpeed 2 -> 1.5 (Blocks.java L4252).
+      b.rotateSpeed = 1.5;
       b.reload = 200;
       b.ammoUseEffect = 'casing3Double';
       b.recoil = 5;
@@ -4139,6 +4219,8 @@ export const Blocks = {
       b.shootSound = 'shootSpectre';
       b.scaledHealth = 160;
       b.coolant = b.consume(new ConsumeCoolantDef(1));
+      // Java v160.8: spectre can now rotate to track targets (Blocks.java L4335).
+      b.rotateSpeed = 4;
       b.depositCooldown = 2.0;
       b.limitRangeMargin = 9; // limitRange()
     });
@@ -4158,9 +4240,14 @@ export const Blocks = {
       b.loopSound = 'beamMeltdown';
       b.loopSoundVolume = 2;
       b.envEnabled |= Env.space;
+      // Java v160.8: meltdown can now rotate to track targets (Blocks.java L4356).
+      b.rotateSpeed = 1.5;
       b.shootType = {
         type: 'ContinuousLaserBulletType', speed: 0, damage: 78, length: 200, hitEffect: 'hitMeltdown',
         status: StatusEffects.melting, ammoMultiplier: 1,
+        // Java: hitColor = Pal.meltdownHit (ffb98b, Blocks.java L4334) +
+        // timescaleDamage = true (Blocks.java L4337)
+        hitColor: 'ffb98b', timescaleDamage: true,
       };
       b.scaledHealth = 200;
       b.liquidCapacity = 60;
@@ -4169,6 +4256,9 @@ export const Blocks = {
     });
 
     this.breach = def(H(new ItemTurretBlock('breach')), (b) => {
+      // Java: drawer = new DrawTurret("reinforced-") (Blocks.java L4445) — base
+      // falls back to reinforced-block-<size> (DrawTurret.java L168-169).
+      b.basePrefix = 'reinforced-';
       b.setupRequirements(Category.turret, withStacks(Items.beryllium, 150, Items.silicon, 150, Items.graphite, 125));
       b.ammo(Items.beryllium, {
         type: 'BasicBulletType', speed: 7.5, damage: 85, width: 12, height: 20, ammoMultiplier: 1, pierceCap: 2,
@@ -4183,7 +4273,18 @@ export const Blocks = {
       b.ammo(Items.carbide, {
         type: 'BasicBulletType', speed: 12, damage: 325 / 0.75, width: 15, height: 21, ammoMultiplier: 2,
         reloadMultiplier: 0.2, hitEffect: 'hitBulletColor', despawnEffect: 'hitBulletColor', rangeChange: 7 * 8,
-        buildingDamageMultiplier: 0.3, fragBullets: 3, fragDamage: 227,
+        buildingDamageMultiplier: 0.3, shootSound: 'shootBreachCarbide', // Java: Blocks.java L4411 (type-level sound)
+        // Java L4413-4435 (W21-A6 nested-frag wiring): the carbide shell
+        // splits into 3 piercing frag shells — fragRandomSpread 0 / fragSpread
+        // 25 / fragVelocityMin 1, fragBullet = BasicBulletType(8.1, 227)
+        // (lifetime 8, pierceCap 2, buildingDamageMultiplier 0.2).
+        fragBullets: 3, fragRandomSpread: 0, fragSpread: 25, fragVelocityMin: 1,
+        fragBullet: {
+          type: 'BasicBulletType', speed: 8.1, damage: 227, lifetime: 8, width: 11, height: 14,
+          hitSize: 7, ammoMultiplier: 1, reloadMultiplier: 1, pierceCap: 2, pierce: true,
+          pierceBuilding: true, hitEffect: 'hitBulletColor', despawnEffect: 'hitBulletColor',
+          buildingDamageMultiplier: 0.2,
+        },
       });
       b.coolantMultiplier = 15;
       b.shootSound = 'shootBreach';
@@ -4206,6 +4307,9 @@ export const Blocks = {
     });
 
     this.diffuse = def(H(new ItemTurretBlock('diffuse')), (b) => {
+      // Java: drawer = new DrawTurret("reinforced-") (Blocks.java L4529) — base
+      // falls back to reinforced-block-<size> (DrawTurret.java L168-169).
+      b.basePrefix = 'reinforced-';
       b.setupRequirements(Category.turret, withStacks(Items.beryllium, 150, Items.silicon, 200, Items.graphite, 200, Items.tungsten, 50));
       b.ammo(Items.graphite, {
         type: 'BasicBulletType', speed: 8, damage: 41, knockback: 4, width: 25, height: 20, ammoMultiplier: 1,
@@ -4246,6 +4350,9 @@ export const Blocks = {
     });
 
     this.sublimate = def(H(new ContinuousLiquidTurretBlock('sublimate')), (b) => {
+      // Java: drawer = new DrawTurret("reinforced-") (Blocks.java L4556) — base
+      // falls back to reinforced-block-<size> (DrawTurret.java L168-169).
+      b.basePrefix = 'reinforced-';
       b.setupRequirements(Category.turret, withStacks(Items.tungsten, 150, Items.silicon, 200, Items.oxide, 40, Items.beryllium, 400));
       b.liquidCapacity = 50;
       b.liquidConsumed = 18 / 60;
@@ -4261,10 +4368,15 @@ export const Blocks = {
       b.ammo(Liquids.ozone, {
         type: 'ContinuousFlameBulletType', speed: 0, damage: 60, length: 130, ammoMultiplier: 1.2, knockback: 1,
         pierceCap: 2, buildingDamageMultiplier: 0.3,
+        // Java: timescaleDamage = true (Blocks.java L4613)
+        timescaleDamage: true,
       });
       b.ammo(Liquids.cyanogen, {
         type: 'ContinuousFlameBulletType', speed: 0, damage: 130, rangeChange: 70, length: 130 + 70, knockback: 2,
         pierceCap: 3, buildingDamageMultiplier: 0.3,
+        // Java: timescaleDamage = true (L4624); lightColor = hitColor = flareColor =
+        // Color.valueOf("89e8b6") (L4626-4627)
+        timescaleDamage: true, hitColor: '89e8b6',
       });
       b.scaledHealth = 210;
       b.size = 3;
@@ -4272,25 +4384,61 @@ export const Blocks = {
     });
 
     this.titan = def(H(new ItemTurretBlock('titan')), (b) => {
+      // Java: drawer = new DrawTurret("reinforced-") (Blocks.java L4809) — base
+      // falls back to reinforced-block-<size> (DrawTurret.java L168-169).
+      b.basePrefix = 'reinforced-';
       b.setupRequirements(Category.turret, withStacks(Items.tungsten, 250, Items.silicon, 300, Items.thorium, 400));
       b.ammo(Items.thorium, {
         type: 'ArtilleryBulletType', speed: 2.5, damage: 350, hitEffect: 'titanExplosion', knockback: 2, lifetime: 140,
         height: 19, width: 17, splashDamageRadius: 65, splashDamage: 350, ammoMultiplier: 1,
         status: StatusEffects.blasted, shootEffect: 'shootTitan', smokeEffect: 'shootSmokeTitan',
         buildingDamageMultiplier: 0.3,
+        // Java v160.8: titan thorium ammo targets clustered groups (Blocks.java L4702).
+        unitSort: 'grouped',
       });
       b.ammo(Items.carbide, {
         type: 'ArtilleryBulletType', speed: 3.25, damage: 700, hitEffect: 'titanExplosionSmall', knockback: 3,
         lifetime: 140, height: 28, width: 15, splashDamageRadius: 36, splashDamage: 750, rangeChange: 10 * 8,
         reloadMultiplier: 0.8, ammoMultiplier: 1, status: StatusEffects.blasted, shootEffect: 'shootTitan',
-        smokeEffect: 'shootSmokeTitan', buildingDamageMultiplier: 0.2, fragBullets: 12, fragDamage: 50,
+        smokeEffect: 'shootSmokeTitan', buildingDamageMultiplier: 0.2,
+        // Java L4710-4733 (W21-A6 nested-frag wiring): fragLifeMin 1.5,
+        // fragBullets 12, fragBullet = ArtilleryBulletType(0.5, 50) — splash
+        // 50/r22 scaled, pierceArmor, buildingDamageMultiplier 0.25
+        // (shrinkY 0.3 needs an AmmoData field — handover, W21-A6 report).
+        fragLifeMin: 1.5, fragBullets: 12,
+        fragBullet: {
+          type: 'ArtilleryBulletType', speed: 0.5, damage: 50, width: 8, height: 12, lifetime: 50,
+          knockback: 0.5, splashDamageRadius: 22, splashDamage: 50, scaledSplashDamage: true,
+          pierceArmor: true, buildingDamageMultiplier: 0.25,
+          hitEffect: 'titanExplosionFrag', despawnEffect: 'hitBulletColor',
+        },
+        // Java v160.8: titan carbide ammo targets the strongest unit (Blocks.java L4741).
+        unitSort: 'strongest',
       });
       b.ammo(Items.oxide, {
         type: 'ArtilleryBulletType', speed: 2.5, damage: 300, hitEffect: 'titanExplosionLarge', knockback: 2,
         lifetime: 190, height: 19, width: 17, reloadMultiplier: 0.7, splashDamageRadius: 110, rangeChange: 8,
         splashDamage: 180, ammoMultiplier: 1, shootEffect: 'shootTitan', smokeEffect: 'shootSmokeTitan',
         buildingDamageMultiplier: 0.25, status: StatusEffects.corroded, statusDuration: 60 * 8,
-        fragBullets: 1, fragDamage: 0,
+        // Java L4770-4787 (W21-A6 — the EmptyBulletType wiring, bullets-extra.ts):
+        // fragBullets 1, fragBullet = EmptyBulletType carrier (damage 0,
+        // lifetime 60*2.5, bulletInterval 20) whose intervalBullet is a nested
+        // EmptyBulletType corrosion pulse — splashDamage 15 / radius 90,
+        // collidesGround-only, pierce, instantDisappear, buildingDamageMultiplier
+        // 0 (init() flips despawnHit on via splashDamageRadius > 0, so each
+        // pulse deals its splash on instant expiry — BulletType.java L825-835).
+        fragBullets: 1,
+        fragBullet: {
+          type: 'EmptyBulletType', speed: 0, damage: 0, lifetime: 60 * 2.5, bulletInterval: 20,
+          hitEffect: 'none', despawnEffect: 'none',
+          intervalBullet: {
+            type: 'EmptyBulletType', speed: 0, damage: 1, splashDamage: 15, collidesGround: true,
+            collidesAir: false, collides: false, hitEffect: 'none', despawnEffect: 'none', pierce: true,
+            instantDisappear: true, splashDamageRadius: 90, buildingDamageMultiplier: 0,
+          },
+        },
+        // Java v160.8: titan oxide ammo targets clustered groups (Blocks.java L4820).
+        unitSort: 'grouped',
       });
       b.shootSound = 'shootTank';
       b.ammoPerShot = 4;
@@ -4316,6 +4464,9 @@ export const Blocks = {
     });
 
     this.disperse = def(H(new ItemTurretBlock('disperse')), (b) => {
+      // Java: drawer = new DrawTurret("reinforced-") (Blocks.java L4976) — base
+      // falls back to reinforced-block-<size> (DrawTurret.java L168-169).
+      b.basePrefix = 'reinforced-';
       b.setupRequirements(Category.turret, withStacks(Items.thorium, 50, Items.oxide, 50, Items.silicon, 200, Items.beryllium, 350));
       b.ammo(Items.tungsten, {
         type: 'BasicBulletType', speed: 8.5, damage: 65, width: 16, height: 16, collidesGround: false,
@@ -4338,7 +4489,24 @@ export const Blocks = {
         lightningLength: 4, lightningDamage: 18, width: 16, height: 16, collidesGround: false, collidesTiles: false,
         shootEffect: 'shootBig2', smokeEffect: 'shootSmokeDisperse', ammoMultiplier: 3, lifetime: 34,
         hitEffect: 'hitBulletColor', despawnEffect: 'hitBulletColor',
+        // Java L4952-4965 (W21-A6 nested-interval wiring): every 4 ticks the
+        // surge shell emits a lightning-only interval bullet (1 bolt, cone 30°,
+        // length 2+4, damage 20, no collisions, instantDisappear).
+        bulletInterval: 4,
+        intervalBullet: {
+          type: 'BulletType', speed: 1, damage: 1, collidesGround: false, collidesTiles: false,
+          lightningLengthRand: 4, lightningLength: 2, lightningCone: 30, lightningDamage: 20,
+          lightning: 1, hittable: false, collides: false, instantDisappear: true,
+          hitEffect: 'none', despawnEffect: 'none',
+        },
       });
+      // Java quirk (Blocks.java L4851/L4878/L4904/L4935): each disperse ammo
+      // body assigns `velocityRnd` — but the double-brace bullet initializer
+      // resolves that name to the ENCLOSING ItemTurret field (velocityRnd is a
+      // Turret field, Turret.java L60, not a BulletType field), so the four
+      // assignments write the TURRET's value in ammo order (0.11 → 0.5 →
+      // 0.11 → 0.11) — final block value 0.11 (W21-A6).
+      b.velocityRnd = 0.11;
       b.reload = 9;
       b.shootY = 15;
       b.rotateSpeed = 5;
@@ -4358,11 +4526,32 @@ export const Blocks = {
     });
 
     this.afflict = def(H(new PowerTurretBlock('afflict')), (b) => {
+      // Java: drawer = new DrawTurret("reinforced-") (Blocks.java L5099) — base
+      // falls back to reinforced-block-<size> (DrawTurret.java L168-169).
+      b.basePrefix = 'reinforced-';
       b.setupRequirements(Category.turret, withStacks(Items.surgeAlloy, 100, Items.silicon, 200, Items.graphite, 250, Items.oxide, 40));
+      // Java L5066: `fragBullet = intervalBullet = new BasicBulletType(3f, 35){...}`
+      // — ONE shared sub-bullet instance for both roles; the same object
+      // reference here materializes ONE BulletType (turrets.ts WeakMap cache,
+      // W21-A6 nested wiring).
+      const afflictSub: AmmoData = {
+        type: 'BasicBulletType', speed: 3, damage: 35, width: 9, hitSize: 5, height: 15,
+        pierceCap: 3, lifetime: 28, pierceBuilding: true, homingPower: 0.1,
+        buildingDamageMultiplier: 0.3,
+      };
       b.shootType = {
         type: 'BasicBulletType', speed: 5, damage: 180, lifetime: 80, width: 16, height: 16, pierceCap: 2,
-        buildingDamageMultiplier: 0.5, fragBullets: 20, fragDamage: 35, shootEffect: 'shootTitan',
-        smokeEffect: 'shootSmokeTitan',
+        buildingDamageMultiplier: 0.5, shootEffect: 'shootTitan', smokeEffect: 'shootSmokeTitan',
+        // Java L5044/L5087-5096 (W21-A6): fragOnHit=false — the 20 frags spawn
+        // on DESPAWN (fragVelocityMin 0.5 / fragVelocityMax 1.2 / fragLifeMin
+        // 0.5); the same shared sub-bullet also fires as 2 interval bullets
+        // backwards (intervalAngle 180 / intervalSpread 300) every 3 ticks with
+        // ±20° random spread. NOTE: despawn-frag requires the bullets.ts
+        // removedBullet patch (Java BulletType.java L651-658) — W21-A6 handover.
+        fragOnHit: false, fragBullets: 20, fragVelocityMin: 0.5, fragVelocityMax: 1.2, fragLifeMin: 0.5,
+        fragBullet: afflictSub,
+        bulletInterval: 3, intervalRandomSpread: 20, intervalBullets: 2, intervalAngle: 180, intervalSpread: 300,
+        intervalBullet: afflictSub,
       };
       b.consumePower(5);
       b.heatRequirement = 20;
@@ -4390,6 +4579,9 @@ export const Blocks = {
     });
 
     this.lustre = def(H(new ContinuousTurretBlock('lustre')), (b) => {
+      // Java: drawer = new DrawTurret("reinforced-") (Blocks.java L5156) — base
+      // falls back to reinforced-block-<size> (DrawTurret.java L168-169).
+      b.basePrefix = 'reinforced-';
       b.setupRequirements(Category.turret, withStacks(Items.silicon, 250, Items.graphite, 200, Items.oxide, 50, Items.carbide, 90));
       b.shootType = {
         type: 'PointLaserBulletType', speed: 0, damage: 210, buildingDamageMultiplier: 0.3,
@@ -4413,6 +4605,9 @@ export const Blocks = {
     });
 
     this.scathe = def(H(new ItemTurretBlock('scathe')), (b) => {
+      // Java: drawer = new DrawTurret("reinforced-") (Blocks.java L5542) — base
+      // falls back to reinforced-block-<size> (DrawTurret.java L168-169).
+      b.basePrefix = 'reinforced-';
       b.setupRequirements(Category.turret, withStacks(Items.silicon, 450, Items.graphite, 400, Items.tungsten, 500, Items.oxide, 100, Items.carbide, 200));
       b.predictTarget = false;
       // ammo entries spawn anonymous MissileUnitTypes (carbide/phase/surge
@@ -4455,6 +4650,9 @@ export const Blocks = {
     });
 
     this.smite = def(H(new ItemTurretBlock('smite')), (b) => {
+      // Java: drawer = new DrawTurret("reinforced-") (Blocks.java L5738) — base
+      // falls back to reinforced-block-<size> (DrawTurret.java L168-169).
+      b.basePrefix = 'reinforced-';
       b.setupRequirements(Category.turret, withStacks(Items.oxide, 200, Items.surgeAlloy, 400, Items.silicon, 800, Items.carbide, 500, Items.phaseFabric, 300));
       b.ammo(Items.surgeAlloy, {
         type: 'BasicBulletType', speed: 7, damage: 250, width: 17, height: 21, ammoMultiplier: 1, pierceCap: 4,
@@ -4492,6 +4690,9 @@ export const Blocks = {
     });
 
     this.malign = def(H(new PowerTurretBlock('malign')), (b) => {
+      // Java: drawer = new DrawTurret("reinforced-") (Blocks.java L6006) — base
+      // falls back to reinforced-block-<size> (DrawTurret.java L168-169).
+      b.basePrefix = 'reinforced-';
       b.setupRequirements(Category.turret, withStacks(Items.carbide, 200, Items.beryllium, 1000, Items.silicon, 500, Items.graphite, 500, Items.phaseFabric, 200));
       b.shootSound = 'shootMalign';
       b.loopSound = 'loopMalign';
@@ -4508,8 +4709,10 @@ export const Blocks = {
       b.warmupMaintainTime = 120;
       b.consumePower(40);
       b.unitSort = 'strongest';
-      // new ShootSummon(0f, 0f, circleRad = 11f, 20f); shootY = circleY(25) - 5
-      b.shootPattern = { type: 'ShootSummon', xScl: 0, yScl: 0, radius: 11, delay: 20 };
+      // new ShootSummon(0f, 0f, circleRad = 11f, 20f) — the 4th ctor arg is
+      // SPREAD (±20° missile fan, ShootSummon.java L8-13: rotation offset =
+      // Mathf.range(spread)), not a delay; shootY = circleY(25) - 5.
+      b.shootPattern = { type: 'ShootSummon', xScl: 0, yScl: 0, radius: 11, spread: 20 };
       b.minWarmup = 0.96;
       b.shootWarmupSpeed = 0.08;
       b.shootY = 25 - 5;
@@ -4662,6 +4865,10 @@ export const Blocks = {
       b.coolantUse = 0.16;
       b.coolantMultiplier = 1.6;
       b.acceptCoolant = true;
+      // Java RepairTurret.init (RepairTurret.java L84-87): the optional coolant
+      // booster consumer — drives optionalEfficiency in RepairPointBuild and the
+      // Stat.booster "bar.strength" panels.
+      b.coolant = b.consume(new ConsumeCoolantDef(0.16)).boost();
       b.ambientSoundVolume = 1.25;
     });
 
@@ -4704,7 +4911,11 @@ export const Blocks = {
     this.tankRefabricator = def(H(new ReconstructorBlock('tank-refabricator')), (b) => {
       b.setupRequirements(Category.units, withStacks(Items.beryllium, 200, Items.tungsten, 80, Items.silicon, 100));
       b.regionSuffix = '-dark';
+
       b.size = 3;
+      // Java v160.8: refabricators only offer their own command set, not all
+      // commands (Blocks.java L6487).
+      b.showAllCommands = false;
       b.consumePower(3);
       b.consumeLiquid(Liquids.hydrogen, 3 / 60);
       b.consumeItems(withStacks(Items.silicon, 40, Items.tungsten, 30));
@@ -4717,6 +4928,8 @@ export const Blocks = {
       b.setupRequirements(Category.units, withStacks(Items.beryllium, 250, Items.tungsten, 120, Items.silicon, 150, Items.oxide, 15));
       b.regionSuffix = '-dark';
       b.size = 3;
+      // Java v160.8 (Blocks.java L6505).
+      b.showAllCommands = false;
       b.consumePower(2.5);
       b.consumeLiquid(Liquids.hydrogen, 3 / 60);
       b.consumeItems(withStacks(Items.silicon, 60, Items.tungsten, 40));
@@ -4729,6 +4942,8 @@ export const Blocks = {
       b.setupRequirements(Category.units, withStacks(Items.beryllium, 250, Items.tungsten, 175, Items.silicon, 150));
       b.regionSuffix = '-dark';
       b.size = 3;
+      // Java v160.8 (Blocks.java L6524).
+      b.showAllCommands = false;
       b.consumePower(2.5);
       b.consumeLiquid(Liquids.hydrogen, 3 / 60);
       b.consumeItems(withStacks(Items.silicon, 50, Items.tungsten, 40));
@@ -4737,12 +4952,16 @@ export const Blocks = {
       b.upgrades.push(['merui', 'cleroi']);
     });
 
-    // yes very silly name
+    // Java v160.8: "yes very silly name" comment removed upstream
+    // (Blocks.java diff); refabricators only offer their own command set (L6544).
     this.primeRefabricator = def(H(new ReconstructorBlock('prime-refabricator')), (b) => {
       b.setupRequirements(Category.units, withStacks(Items.thorium, 250, Items.oxide, 200, Items.tungsten, 200, Items.silicon, 400));
       b.regionSuffix = '-dark';
       b.researchCostMultipliers.set(Items.thorium, 0.2);
+
       b.size = 5;
+      // Java v160.8 (Blocks.java L6544).
+      b.showAllCommands = false;
       b.consumePower(4.5);
       b.consumeLiquid(Liquids.nitrogen, 10 / 60);
       b.consumeItems(withStacks(Items.thorium, 80, Items.silicon, 100));
@@ -4904,8 +5123,10 @@ export const Blocks = {
       b.setupRequirements(Category.units, withStacks(Items.tungsten, 40, Items.silicon, 50, Items.graphite, 20));
       b.regionSuffix = '-dark';
       b.size = 3;
-      b.reload = 130;
-      b.chargeTime = 90;
+      // Java v160.8: payload mass driver cycle buff (Blocks.java L6658-6659,
+      // reload 130 -> 45, chargeTime 90 -> 70).
+      b.reload = 45;
+      b.chargeTime = 70;
       b.range = 700;
       b.maxPayloadSize = 2.5;
       b.fogRadius = 5;
@@ -4913,7 +5134,9 @@ export const Blocks = {
     });
 
     this.largePayloadMassDriver = def(H(new PayloadMassDriverBlock('large-payload-mass-driver')), (b) => {
-      b.setupRequirements(Category.units, withStacks(Items.phaseFabric, 20, Items.tungsten, 200, Items.silicon, 200, Items.graphite, 100, Items.oxide, 30));
+      // Java v160.8: cost reduction (Blocks.java L6678 — phase 20 -> 10,
+      // tungsten 200 -> 120, silicon 200 -> 150, graphite 100 -> 60).
+      b.setupRequirements(Category.units, withStacks(Items.phaseFabric, 10, Items.tungsten, 120, Items.silicon, 150, Items.graphite, 60, Items.oxide, 30));
       b.regionSuffix = '-dark';
       b.size = 5;
       b.reload = 130;
@@ -4924,12 +5147,19 @@ export const Blocks = {
     });
 
     this.smallDeconstructor = def(H(new PayloadDeconstructorBlock('small-deconstructor')), (b) => {
-      b.setupRequirements(Category.units, withStacks(Items.beryllium, 100, Items.silicon, 100, Items.oxide, 40, Items.graphite, 80));
+      // Java v160.8: cheaper + buffered deconstruction (Blocks.java
+      // L6678-6690 — cost 100/100/40/80 -> 70/70/25/50, itemBuffer 80
+      // (= itemCapacity - 20), separateItemCapacity, maxPayloadSize 3).
+      b.setupRequirements(Category.units, withStacks(Items.beryllium, 70, Items.silicon, 70, Items.oxide, 25, Items.graphite, 50));
       b.regionSuffix = '-dark';
       b.itemCapacity = 100;
+      b.itemBuffer = b.itemCapacity - 20;
       b.consumePower(1);
       b.size = 3;
       b.deconstructSpeed = 3;
+      b.separateItemCapacity = true;
+      // Java: "it just looks weird for anything larger".
+      b.maxPayloadSize = 3;
       // W10-B2 runtime wiring (PayloadDeconstructorBuild — Java
       // PayloadDeconstructor.java ctor L22-37; hasItems enforced by carrier)
       b.timers = 7;
@@ -4939,10 +5169,14 @@ export const Blocks = {
     this.deconstructor = def(H(new PayloadDeconstructorBlock('deconstructor')), (b) => {
       b.setupRequirements(Category.units, withStacks(Items.beryllium, 250, Items.oxide, 100, Items.silicon, 250, Items.carbide, 50));
       b.regionSuffix = '-dark';
-      b.itemCapacity = 250;
+      // Java v160.8: itemCapacity 250 -> 320 + buffered deconstruction
+      // (Blocks.java L6694-6699 — itemBuffer 300, separateItemCapacity).
+      b.itemCapacity = 320;
+      b.itemBuffer = b.itemCapacity - 20;
       b.consumePower(3);
       b.size = 5;
       b.deconstructSpeed = 6;
+      b.separateItemCapacity = true;
       // W10-B2 runtime wiring (PayloadDeconstructorBuild)
       b.timers = 7;
       b.buildType = () => new PayloadDeconstructorBuild();
@@ -4972,11 +5206,13 @@ export const Blocks = {
       b.setupRequirements(Category.units, withStacks(Items.silicon, 150, Items.oxide, 100, Items.tungsten, 200, Items.thorium, 80));
       b.regionSuffix = '-dark';
       b.hasPower = true;
-      b.buildSpeed = 0.75;
+      // Java v160.8: large constructor build speed buff (Blocks.java
+      // L6718-6722 — buildSpeed 0.75 -> 5, consumePower 3 -> 5).
+      b.buildSpeed = 5;
       b.maxBlockSize = 4;
       b.minBlockSize = 3;
       b.size = 5;
-      b.consumePower(3);
+      b.consumePower(5);
     });
 
     this.payloadLoader = def(H(new PayloadLoaderBlock('payload-loader')), (b) => {
@@ -5074,6 +5310,18 @@ export const Blocks = {
       attachDrawer(b, [dr.default(), dr.heatOutput()]);
     });
 
+    // Java v160.8: NEW sandbox target-dummy block (Blocks.java L6806-6810,
+    // world/blocks/defense/TargetDummy.java). Data plane only — the
+    // TargetDummyBuild behavior (tethered 'dummy' unit spawn/pull, DPS meter,
+    // 5-value config UI, save/read) is a behavior-layer handover; see
+    // W20R-R6.md. Placed HERE (after sandbox sources, before illuminator) so
+    // its content id matches official v160.8 load order.
+    this.targetDummy = def(H(new TargetDummyBlock('target-dummy')), (b) => {
+      b.setupRequirements(Category.defense, BuildVisibility.sandboxOnly, withStacks());
+      b.size = 2;
+      b.alwaysUnlocked = true;
+    });
+
     // TODO(Java): move
     this.illuminator = def(H(new LightBlockDef('illuminator')), (b) => {
       b.setupRequirements(Category.effect, BuildVisibility.lightingOnly, withStacks(Items.graphite, 12, Items.silicon, 8, Items.lead, 8));
@@ -5113,6 +5361,8 @@ export const Blocks = {
       b.hasPower = true;
       b.acceptMultipleItems = true;
       b.consumePower(4);
+      // W20-A7 — Java LaunchPad buildType (LaunchPad.java L83-223)
+      b.buildType = () => new LaunchPadBuild();
     });
 
     this.advancedLaunchPad = def(H(new LaunchPadBlock('advanced-launch-pad')), (b) => {
@@ -5125,6 +5375,8 @@ export const Blocks = {
       b.drawLiquid = Liquids.oil;
       b.consumeLiquid(Liquids.oil, 9 / 60);
       b.consumePower(8);
+      // W20-A7 — Java LaunchPad buildType (LaunchPad.java L83-223)
+      b.buildType = () => new LaunchPadBuild();
     });
 
     this.landingPad = def(H(new LandingPadBlock('landing-pad')), (b) => {
@@ -5135,6 +5387,14 @@ export const Blocks = {
       b.coolingEffect = 'steamCoolSmoke';
       b.liquidCapacity = 3000;
       b.consumeLiquidAmount = 1500;
+      // W20-A7 — Java LandingPad field default consumeLiquid = Liquids.water
+      // (LandingPad.java L47; the port's stat carrier defaults to null)
+      b.consumeLiquidType = Liquids.water;
+      // W20-A7 — Java LandingPad.init (L88-104): the ConsumeLiquid(consumeLiquid,
+      // consumeLiquidAmount) consumer with update(false) + binary efficiency
+      initLandingPad(b);
+      // W20-A7 — Java LandingPad buildType (LandingPad.java L136-482)
+      b.buildType = () => new LandingPadBuild();
     });
 
     this.interplanetaryAccelerator = def(H(new AcceleratorBlock('interplanetary-accelerator')), (b) => {
@@ -5146,6 +5406,11 @@ export const Blocks = {
       b.consumePower(10);
       b.buildCostMultiplier = 0.5;
       b.scaledHealth = 80;
+      // W20-A7 — Java Accelerator.init (L84-93): itemCapacity = Σ core-nucleus
+      // requirements; capacities per item; consumeItems(launchBlock.requirements)
+      initAccelerator(b);
+      // W20-A7 — Java Accelerator buildType (Accelerator.java L119-645)
+      b.buildType = () => new AcceleratorBuild();
     });
 
     // endregion campaign

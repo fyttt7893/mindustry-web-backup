@@ -1,0 +1,2002 @@
+     1→/**
+     2→ * HUD fragments — 1:1 ports of mindustry.ui.fragments.* (v159.7 desktop):
+     3→ *
+     4→ *   HudFragment         — paused banner (top, offset by the wave pane width),
+     5→ *                         minimap + position label (top right, Tex.pane frame,
+     6→ *                         140px region + 5px margins), wave status table
+     7→ *                         (top left: hexagon + health/ammo SideBars + player
+     8→ *                         icon + ONE labelWrap with the exact IntFormat texts
+     9→ *                         and the skip-wave button), info table (payloads +
+    10→ *                         status effect icons), fps/memory labels, coreinfo
+    11→ *                         table (pauseHeight spacer collapser + CoreItemsDisplay
+    12→ *                         + core-under-attack banner + boss bar + hud label),
+    13→ *                         nearpoint spawn warning, toasts.
+    14→ *   PlacementFragment   — bottom-right build bar: hover/selected info box
+    15→ *                         (buttonEdge2, only while a block is hovered/selected),
+    16→ *                         4px separator, pane2 block grid (46px selecti buttons,
+    17→ *                         194px scroll pane) + inputTable (DesktopInput:
+    18→ *                         schematics/database/research/planet buttons) and the
+    19→ *                         2-column category grid (50px clearTogglei buttons,
+    20→ *                         empty categories sorted last).
+    21→ *   MinimapFragment     — fullscreen map view (click the HUD minimap): black
+    22→ *                         background, whole-map texture + entity markers, pan /
+    23→ *                         zoom, "Minimap" label + Back button.
+    24→ *   ChatFragment        — minimal chat (Enter/T opens, log with fading
+    25→ *                         messages, local echo in singleplayer).
+    26→ *
+    27→ * Java sources mirrored here (line-precise where noted):
+    28→ *   mindustry/ui/fragments/HudFragment.java, MinimapFragment.java,
+    29→ *   PlacementFragment.java, ChatFragment.java
+    30→ *   mindustry/ui/CoreItemsDisplay.java, ItemsDisplay.java (label formats),
+    31→ *   mindustry/ui/IntFormat.java, mindustry/ui/Bar.java, mindustry/ui/Minimap.java
+    32→ *   arc/scene/ui/layout/Collapser.java (static subset)
+    33→ *   mindustry/input/DesktopInput.java (buildPlacementUI)
+    34→ *
+    35→ * Desktop-only port notes (mobile branch of HudFragment.build skipped):
+    36→ *   - no on-screen menu/pause buttons (Java desktop: Esc → pause menu, Space →
+    37→ *     pause state, C → toggle menus — Control.java + HudFragment cont.update);
+    38→ *   - no scene side gutters (Core.scene.margin* are 0 on desktop);
+    39→ *   - no editor teams table (no editor), no net waiting/pause-disabled tables.
+    40→ * The minimap uses the real MinimapRenderer port (graphics/minimap.ts).
+    41→ */
+    42→import { Core } from '@/game/core';
+    43→import { Group, Element, ClickListener, InputListener } from '@/game/arc/scene/element';
+    44→import type { EventListener, InputEvent } from '@/game/arc/scene/element';
+    45→import { Table, Stack, WidgetGroup } from '@/game/arc/scene/table';
+    46→import type { Cell } from '@/game/arc/scene/table';
+    47→import {
+    48→  Label, Image, ImageButton, ScrollPane, ButtonGroup, TextField, TextButton, ImageButtonStyle, TextFieldStyle,
+    49→  openOsTextInput,
+    50→} from '@/game/arc/scene/widgets';
+    51→
+    52→import type { Drawable } from '@/game/arc/scene/drawable';
+    53→import { TextureRegionDrawable } from '@/game/arc/scene/drawable';
+    54→import { Color } from '@/game/arc/graphics/color';
+    55→import { TextureRegion } from '@/game/arc/graphics/region';
+    56→import { Draw, Fill } from '@/game/arc/graphics/batch';
+    57→import type { SpriteBatch } from '@/game/arc/graphics/batch';
+    58→import { Align } from '@/game/arc/graphics/font';
+    59→import { KeyCode } from '@/game/arc/input/input';
+    60→import { Mathf, Vec2, Rect, Scl } from '@/game/arc/util/math';
+    61→import { Time } from '@/game/arc/util/time';
+    62→import { settings as sharedSettings } from '@/game/arc/settings';
+    63→import type { Settings } from '@/game/arc/settings';
+    64→import { getSound } from '@/game/arc/audio/audio';
+    65→import { state, State } from '@/game/mindustry/core/state';
+    66→import {
+    67→  Events, ResetEvent, Trigger, WorldLoadEvent, BlockInfoEvent, UnlockEvent, PlayEvent,
+    68→} from '@/game/mindustry/core/events';
+    69→import { Vars } from '@/game/mindustry/core/vars';
+    70→import { content, ContentType } from '@/game/mindustry/core/content';
+    71→import { contentUnlockedNow, placementUnlocked, parseSectorKey, sectorDestination, hasSectorBase } from '@/game/mindustry/game/research';
+    72→import { Category, CategoryAll, ConsumeLiquid, Block } from '@/game/mindustry/world/block';
+    73→import type { Item, Liquid, StatusEffect } from '@/game/mindustry/type/types';
+    74→import type { Building } from '@/game/mindustry/world/building';
+    75→import { setBuildingConfigFragment } from '@/game/mindustry/world/building';
+    76→import type { SectorPreset } from '@/game/mindustry/type/types';
+    77→import type { Unit } from '@/game/mindustry/entities/unit';
+    78→import type { Tile, FloorBlock } from '@/game/mindustry/world/tile';
+    79→import { Blocks } from '@/game/mindustry/content/blocks';
+    80→import { CoreBlockDef, OreBlock, ItemTurretBlock, UnitFactoryBlock, ReconstructorBlock, AttributeCrafter } from '@/game/mindustry/content/blocks-def'; // W13-R1 H3 + W15-P1 factory bars + W17-A11 AttributeCrafter efficiency bar
+    81→import { UnitFactoryBuild, ReconstructorBuild } from '@/game/mindustry/world/blocks/units'; // W15-P1 factory bars/plan row (runtime instanceof — units.ts imports no UI)
+    82→// W17-A11 (R9-10): build classes for the Java listBars() chain — runtime
+    83→// instanceof, same pattern as units.ts above (none of these files import UI).
+    84→import { DrillBuild, PumpBuild, SolidPumpBuild, WallCrafterBuild, GenericCrafterBuild } from '@/game/mindustry/world/blocks/production';
+    85→import { PowerNodeBuild, BeamNodeBuild, GeneratorBuild, ConsumeGeneratorBuild, NuclearReactorBuild, PowerSourceBuild } from '@/game/mindustry/world/blocks/powerblocks';
+    86→import { ForceProjectorBuild, OverdriveProjectorBuild } from '@/game/mindustry/world/blocks/defense';
+    87→import type { ForceProjectorStats, OverdriveProjectorStats } from '@/game/mindustry/world/blocks/defense';
+    88→import { HeatProducerBuild, HeatConductorBuild, HeatCrafterBuild, HeaterGeneratorBuild, VariableReactorBuild } from '@/game/mindustry/world/blocks/heat';
+    89→import type { HeatProducerStats, HeatConductorStats, VariableReactorStats } from '@/game/mindustry/world/blocks/heat';
+    90→// W19-A4 (item 10): ImpactReactor/PowerDiode setBars — power2.ts imports no
+    91→// UI module (hud → power2 → powerblocks/behavior-bridge only), so the edge
+    92→// stays acyclic.
+    93→import { ImpactReactorBuild, PowerDiodeBuild } from '@/game/mindustry/world/blocks/power2';
+    94→// W18-A4 (item 10): DirectionalUnloaderBuild (removeBar items) added to the
+    95→// distribution import; TurretBuild (heat bar) + PayloadDeconstructorBuild
+    96→// (progress bar) below.
+    97→import { ItemSourceBuild, LiquidSourceBuild, LiquidJunctionBuild, DirectionalUnloaderBuild } from '@/game/mindustry/world/blocks/distribution';
+    98→import { UnloaderBuild } from '@/game/mindustry/world/blocks/storage';
+    99→import { BeamDrillBuild } from '@/game/mindustry/world/blocks/apply';
+   100→import { TurretBuild } from '@/game/mindustry/world/blocks/turrets';
+   101→import { PayloadDeconstructorBuild } from '@/game/mindustry/world/blocks/payloads';
+   102→import { st } from '@/game/mindustry/world/blocks/behavior-bridge';
+   103→import { Groups } from '@/game/mindustry/entities/groups';
+   104→import { world } from '@/game/mindustry/world/world';
+   105→import { World } from '@/game/mindustry/world/world';
+   106→import { control } from '@/game/mindustry/core/game';
+   107→// W12-A8: gridUpdate/updatePick need control.input (commandMode gate + the
+   108→// player's plan queue, Java PlacementFragment L145-151/L745) — the core/game
+   109→// ControlApi facade deliberately does not expose it (cycle breaker). The real
+   110→// control from input/inputhandler is imported directly here, mirroring the
+   111→// documented dialogs-schematics ↔ inputhandler edge: inputhandler already
+   112→// imports hud.ts (chatfrag/minimapfrag), and both sides only read these
+   113→// bindings at RUNTIME (never at module init), so the cycle is TDZ-safe in
+   114→// either module evaluation order.
+   115→import { control as inputControl } from '@/game/mindustry/input/inputhandler';
+   116→import { ForceFieldAbility, ShieldArcAbility } from '@/game/mindustry/content/units';
+   117→import { waves } from '@/game/mindustry/game/waves';
+   118→import { minimap } from '@/game/mindustry/graphics/minimap';
+   119→import { renderer } from '@/game/mindustry/graphics/renderer';
+   120→import { getUnicodeStr } from './icons';
+   121→import { UI, labelStyle, buttonOf } from './ui';
+   122→import { Styles, Pal, atlasDrawable } from './styles';
+   123→import { Icon, Iconc, formatIcons } from './icons';
+   124→import { showContentInfo } from './dialogs-info';
+   125→import { blockConfig } from './blockconfig';
+   126→import { blockInv } from './blockinv';
+   127→// W12-A8 updatePick: ConstructBuild.current for the eyedropper (Java
+   128→// PlacementFragment.updatePick L142) — buildblock is world-side, no cycle.
+   129→import { ConstructBuild } from '@/game/mindustry/world/blocks/buildblock';
+   130→import { objectivesRuntime } from '@/game/mindustry/logic/mapobjectives';
+   131→import { setBlockfragRebuild } from '@/game/mindustry/logic/env-binding';
+   132→import { initMessagesUI } from './dialogs-messages';
+   133→// W14-M2b: the Java-1:1 mobile UI builders (HudFragment mobile buttons row,
+   134→// MobileInput buildPlacementUI/buildUI overlays). Import position matters for
+   135→// module-eval order: this sits AFTER the inputhandler import above, so
+   136→// mobileui.ts's own imports (inputhandler, dialogs-schematics) resolve to
+   137→// already-evaluated modules — its module body only reads Vars/Scl (never the
+   138→// cyclic ui.ts exports), so the hud → mobileui → ui cycle stays TDZ-safe.
+   139→import {
+   140→  buildMobileHudButtons, buildMobileInputOverlays, buildMobilePlacementUI, isPortrait,
+   141→} from './mobileui';
+   142→// W17-A7: the commandTable fragment (PlacementFragment.java L443-673) + the
+   143→// mainStack width hack (L452-455) — runtime-only reads of control.input, so
+   144→// the hud ↔ inputhandler cycle stays TDZ-safe (same pattern as line 92).
+   145→import { buildCommandTable, applyCommandTableWidthHack } from '@/game/mindustry/input/commandmode';
+   146→
+   147→function appSettings(): Settings {
+   148→  return (Core.settings as Settings | null) ?? sharedSettings;
+   149→}
+   150→
+   151→function bundleGet(key: string, def?: string): string {
+   152→  const b = Core.bundle;
+   153→  if (b == null) return def ?? key;
+   154→  if (b.has(key)) return b.get(key);
+   155→  return def ?? key;
+   156→}
+   157→
+   158→function bundleFormat(key: string, args: (string | number)[]): string {
+   159→  const b = Core.bundle;
+   160→  if (b == null) return key;
+   161→  if (!b.has(key)) return key;
+   162→  return b.get(key, args);
+   163→}
+   164→
+   165→/** Dynamic wrapping label (arc Table.labelWrap(Prov)). */
+   166→function labelWrapProv(table: Table, prov: () => string): Cell<Element> {
+   167→  const cell = table.label(prov);
+   168→  const el = cell.get();
+   169→  if (el instanceof Label) el.setWrap(true);
+   170→  return cell;
+   171→}
+   172→
+   173→/** arc Table.fill(cons). */
+   174→function fillTable(parent: Group, cons?: (t: Table) => void): Table {
+   175→  const table = new Table();
+   176→  table.setFillParent(true);
+   177→  parent.addChild(table);
+   178→  cons?.(table);
+   179→  return table;
+   180→}
+   181→
+   182→/**
+   183→ * UnlockableContent.loadIcon region chain (ctype/name → first atlas hit):
+   184→ * fullOverride → '<ctype>-<name>-full' → '<name>-full' → '<name>' →
+   185→ * '<ctype>-<name>' → '<name>1'; uiIcon = '<ctype>-<name>-ui' fallback fullIcon.
+   186→ */
+   187→export function contentIconRegion(type: string, name: string): TextureRegion | null {
+   188→  const atlas = Core.atlas;
+   189→  if (atlas == null) return null;
+   190→  for (const key of [`${type}-${name}-full`, `${name}-full`, name, `${type}-${name}`, `${name}1`]) {
+   191→    const r = atlas.opt(key);
+   192→    if (r != null) return r;
+   193→  }
+   194→  return null;
+   195→}
+   196→
+   197→/** uiIcon lookup (loadIcon second line). */
+   198→export function contentUiIconRegion(type: string, name: string): TextureRegion | null {
+   199→  const atlas = Core.atlas;
+   200→  if (atlas == null) return null;
+   201→  return atlas.opt(`${type}-${name}-ui`) ?? contentIconRegion(type, name);
+   202→}
+   203→
+   204→/** Vars icon sizes (v159.7 Vars.java: iconSmall = 8*3, iconMed = 8*4). */
+   205→const iconSmall = 8 * 3;
+   206→const iconMed = 8 * 4;
+   207→/** HudFragment.dsize / pauseHeight. */
+   208→const dsize = 65;
+   209→const pauseHeight = 36;
+   210→
+   211→// ---------------------------------------------------------------------------
+   212→// IntFormat (mindustry.ui.IntFormat)
+   213→// ---------------------------------------------------------------------------
+   214→
+   215→/**
+   216→ * A low-garbage way to format bundle strings — caches the formatted text and
+   217→ * only re-formats when the value changes (exact port; the builder is only
+   218→ * touched on value change, matching Java's StringBuilder reuse).
+   219→ */
+   220→class IntFormat {
+   221→  private last = '';
+   222→  private lastValue = Number.MIN_SAFE_INTEGER;
+   223→  private lastValue2 = Number.MIN_SAFE_INTEGER;
+   224→
+   225→  constructor(private readonly key: string, private readonly converter: (v: number) => string = String) {}
+   226→
+   227→  get(value: number): string {
+   228→    if (this.lastValue !== value) {
+   229→      this.last = bundleFormat(this.key, [this.converter(value)]);
+   230→    }
+   231→    this.lastValue = value;
+   232→    return this.last;
+   233→  }
+   234→
+   235→  get2(value1: number, value2: number): string {
+   236→    if (this.lastValue !== value1 || this.lastValue2 !== value2) {
+   237→      this.last = bundleFormat(this.key, [value1, value2]);
+   238→    }
+   239→    this.lastValue = value1;
+   240→    this.lastValue2 = value2;
+   241→    return this.last;
+   242→  }
+   243→}
+   244→
+   245→// ---------------------------------------------------------------------------
+   246→// Collapser (arc.scene.ui.layout.Collapser — static, non-animated subset)
+   247→// ---------------------------------------------------------------------------
+   248→
+   249→/**
+   250→ * Collapser — wraps a single table whose layout height collapses to 0. The
+   251→ * arc class animates `currentHeight` over 0.4s; this port jumps straight to
+   252→ * the end state (identical static layout, no animation).
+   253→ */
+   254→class Collapser extends WidgetGroup {
+   255→  private collapsed: boolean;
+   256→  /** arc Collapser.currentHeight — the visible (clipped) height. */
+   257→  private currentHeight = 0;
+   258→  private readonly table: Table;
+   259→
+   260→  constructor(table: Table, expanded: () => boolean, animate = false) {
+   261→    super();
+   262→    void animate; // arc Collapser(…, animate) — animation not ported
+   263→    this.table = table;
+   264→    this.collapsed = !expanded();
+   265→    this.addChild(table);
+   266→    this.update(() => {
+   267→      const col = !expanded();
+   268→      if (col !== this.collapsed) {
+   269→        this.collapsed = col;
+   270→        this.invalidateHierarchy();
+   271→      }
+   272→    });
+   273→  }
+   274→
+   275→  layout(): void {
+   276→    this.table.setBounds(0, 0, this.getWidth(), this.getHeight());
+   277→    // Java: arc/scene/ui/layout/Collapser.java L128-133 — with no action
+   278→    // running, currentHeight follows the collapsed state.
+   279→    this.currentHeight = this.collapsed ? 0 : this.table.getPrefHeight();
+   280→  }
+   281→
+   282→  /**
+   283→   * Java: arc Collapser.draw (L98-108) — the content is NOT drawn when fully
+   284→   * collapsed and is scissored to `currentHeight` while open. Without this
+   285→   * the wrapped table's children (labels!) still render at their own sizes
+   286→   * inside the 0-height group — that drew a permanent "< Core is under
+   287→   * attack >" label that no trigger ever fired.
+   288→   *
+   289→   * Clip args are LOCAL (0,0)-based: Java passes parent-space `x, y` because
+   290→   * arc's clipBegin applies the stage's batch matrix (parent space → screen).
+   291→   * In this port Group.drawChildren instead temporarily moves children to
+   292→   * ABSOLUTE stage coords (ancestors pretend to be at the origin), and
+   293→   * clipBegin → localToStageCoordinates adds this element's own x/y to the
+   294→   * args — so passing (this.x, this.y) double-counted the offset and
+   295→   * scissored the wrapped table completely off-screen (invisible core items
+   296→   * display). Passing (0, 0, w, h) is the port's equivalent of Java's call.
+   297→   */
+   298→  draw(batch: SpriteBatch): void {
+   299→    if (this.currentHeight > 1) {
+   300→      Draw.flush();
+   301→      if (this.clipBegin(0, 0, this.getWidth(), this.currentHeight)) {
+   302→        super.draw(batch);
+   303→        Draw.flush();
+   304→        this.clipEnd();
+   305→      }
+   306→    }
+   307→    // collapsed (currentHeight <= 1): draw nothing.
+   308→  }
+   309→
+   310→  getPrefWidth(): number { return this.table.getPrefWidth(); }
+   311→  getPrefHeight(): number { return this.collapsed ? 0 : this.table.getPrefHeight(); }
+   312→  getMinWidth(): number { return 0; }
+   313→  getMinHeight(): number { return 0; }
+   314→}
+   315→
+   316→// ---------------------------------------------------------------------------
+   317→// Bar (mindustry.ui.Bar)
+   318→// ---------------------------------------------------------------------------
+   319→
+   320→/** Tex.bar / Tex.barTop drawables (lazy — atlas loads after module init). */
+   321→let barDrawable: Drawable | null = null;
+   322→let barTopDrawable: Drawable | null = null;
+   323→
+   324→/** Bar — the mindustry progress bar (Tex.bar + Tex.barTop + outline text). */
+   325→class Bar extends Element {
+   326→  private value = 0;
+   327→  private lastValue = 0;
+   328→  private blinkAlpha = 0;
+   329→  private outlineRadius = 0;
+   330→  private readonly blinkColor = new Color();
+   331→  private readonly outlineColor = new Color();
+   332→  /** Scratch label color (Java Bar.java L129: font.setColor(1,1,1,1), then
+   333→   * the cache draw multiplies parentAlpha — L132). */
+   334→  private static readonly labelColor = new Color();
+   335→  private label = '';
+   336→
+   337→  constructor(
+   338→    name: () => string,
+   339→    color: () => Color,
+   340→    private readonly fraction: () => number,
+   341→  ) {
+   342→    super();
+   343→    this.lastValue = this.value = Mathf.clamp(fraction());
+   344→    this.update(() => {
+   345→      this.label = name();
+   346→      this.blinkColor.setc(color());
+   347→      this.setColor(color());
+   348→    });
+   349→  }
+   350→
+   351→  blink(color: Color): this {
+   352→    this.blinkColor.setc(color);
+   353→    return this;
+   354→  }
+   355→
+   356→  outline(color: Color, stroke: number): this {
+   357→    this.outlineColor.setc(color);
+   358→    this.outlineRadius = stroke;
+   359→    return this;
+   360→  }
+   361→
+   362→  draw(batch: SpriteBatch): void {
+   363→    void batch;
+   364→    barDrawable ??= atlasDrawable('bar');
+   365→    barTopDrawable ??= atlasDrawable('bar-top');
+   366→    if (barDrawable == null || barTopDrawable == null) return;
+   367→
+   368→    let computed = Mathf.clamp(this.fraction());
+   369→    if (this.lastValue > computed) {
+   370→      this.blinkAlpha = 1;
+   371→      this.lastValue = computed;
+   372→    }
+   373→    if (Number.isNaN(this.lastValue)) this.lastValue = 0;
+   374→    if (Number.isNaN(this.value)) this.value = 0;
+   375→    if (Number.isNaN(computed)) computed = 0;
+   376→    this.blinkAlpha = Mathf.lerpDelta(this.blinkAlpha, 0, 0.2);
+   377→    this.value = Mathf.lerpDelta(this.value, computed, 0.15);
+   378→
+   379→    if (this.outlineRadius > 0) {
+   380→      Draw.color(this.outlineColor);
+   381→      barDrawable.draw(Draw.batch!, this.x - this.outlineRadius, this.y - this.outlineRadius,
+   382→        this.width + this.outlineRadius * 2, this.height + this.outlineRadius * 2);
+   383→    }
+   384→
+   385→    Draw.color(0.1, 0.1, 0.1, 1); // Draw.colorl(0.1f)
+   386→    Draw.alpha(this.parentAlpha);
+   387→    barDrawable.draw(Draw.batch!, this.x, this.y, this.width, this.height);
+   388→
+   389→    Draw.colorLerp(this.color, this.blinkColor, this.blinkAlpha);
+   390→    Draw.alpha(this.parentAlpha);
+   391→
+   392→    const topWidth = this.width * this.value;
+   393→    const topRegion = barTopDrawable instanceof TextureRegionDrawable ? barTopDrawable.getRegion() : null;
+   394→    if (topWidth > (topRegion?.width ?? 0)) {
+   395→      barTopDrawable.draw(Draw.batch!, this.x, this.y, topWidth, this.height);
+   396→    } else {
+   397→      // scissored partial draw (Java: ScissorStack.push(scissor.set(x, y,
+   398→      // topWidth, height)) at Bar.java L117 — batch/parent space, which is
+   399→      // LOCAL (0,0) space in this port's draw-time coordinate convention;
+   400→      // passing (this.x, this.y) would double-count the bar's position)
+   401→      if (this.clipBegin(0, 0, Math.max(topWidth, 0.01), this.height)) {
+   402→        barTopDrawable.draw(Draw.batch!, this.x, this.y, topRegion?.width ?? topWidth, this.height);
+   403→        this.clipEnd();
+   404→      }
+   405→    }
+   406→
+   407→    Draw.color();
+   408→
+   409→    const font = Styles.outlineLabel.font;
+   410→    if (font != null && this.label.length > 0) {
+   411→      const width = font.getWidth(this.label);
+   412→      // Java Bar.java L129-132: font.setColor(1,1,1,1) → cache.addText →
+   413→      // font.getCache().draw(parentAlpha) — the bar text alpha MULTIPLIES
+   414→      // parentAlpha. The old port drew pure white, so labels stayed
+   415→      // full-bright inside translucent/fading panels (W19-A4; B2 audit F4).
+   416→      Bar.labelColor.set(1, 1, 1, this.parentAlpha);
+   417→      font.draw(this.label, this.x + this.width / 2 - width / 2,
+   418→        this.y + this.height / 2 - font.capHeight / 2 + 1, Bar.labelColor);
+   419→    }
+   420→  }
+   421→}
+   422→
+   423→// ---------------------------------------------------------------------------
+   424→// mindustry.ui.Minimap — the HUD minimap table (Tex.pane + 140px region)
+   425→// ---------------------------------------------------------------------------
+   426→
+   427→/** The inner 140x140 minimap renderer element (mindustry.ui.Minimap's Element). */
+   428→class MinimapRegionElement extends Element {
+   429→  constructor(private readonly margin: number) {
+   430→    super();
+   431→    this.setSize(140, 140);
+   432→    // eslint-disable-next-line @typescript-eslint/no-this-alias -- captured by the listener closure (Java: anonymous Element)
+   433→    const el = this;
+   434→    // Java Minimap.java L26-40: ClickListener(KeyCode.mouseRight) — releasing
+   435→    // the right button over the element pans the camera to the clicked map
+   436→    // position.
+   437→    const pan = new class extends ClickListener {
+   438→      clicked(_event: InputEvent, cx: number, cy: number): void {
+   439→        const region = minimap.getRegion();
+   440→        if (region == null) return;
+   441→        // Java Minimap.java L32-36: sx/sy from the element-local release
+   442→        // coords, minus the element's own x/y (its margin position inside the
+   443→        // table — margin quirk kept 1:1).
+   444→        const pos = minimap.clickWorldPosition((cx - el.x) / el.width, (cy - el.y) / el.height);
+   445→        if (pos != null) {
+   446→          // Java: control.input.panCamera(Tmp.v1.set(scaledX, scaledY)) —
+   447→          // InputHandler.java L2122-2126 + DesktopInput override L965-969
+   448→          // (sets `panning` so the follow camera doesn't pull it back)
+   449→          control.panCamera(pos.x, pos.y);
+   450→        }
+   451→      }
+   452→    }();
+   453→    pan.setButton(KeyCode.mouseRight);
+   454→    this.addListener(pan);
+   455→  }
+   456→
+   457→  act(_delta: number): void {
+   458→    // Java re-pins the element inside the table every act
+   459→    this.setPosition(this.margin, this.margin);
+   460→  }
+   461→
+   462→  draw(_batch: SpriteBatch): void {
+   463→    if (minimap.getRegion() == null) return;
+   464→    if (!this.clipBegin()) return;
+   465→
+   466→    Draw.rect(minimap.getRegion()!, this.x + this.width / 2, this.y + this.height / 2, this.width, this.height);
+   467→
+   468→    if (minimap.getTexture() != null) {
+   469→      Draw.alpha(this.parentAlpha);
+   470→      minimap.drawEntities(this.x, this.y, this.width, this.height, false);
+   471→    }
+   472→
+   473→    this.clipEnd();
+   474→  }
+   475→}
+   476→
+   477→/** mindustry.ui.Minimap — Tex.pane frame, 5px margins, click → full map view. */
+   478→export class Minimap extends Table {
+   479→  constructor() {
+   480→    super(Styles.pane);
+   481→    const margin = 5;
+   482→    this.touchable = 'enabled';
+   483→
+   484→    this.add(new MinimapRegionElement(margin)).size(140);
+   485→
+   486→    this.margin(margin);
+   487→
+   488→    // scroll: zoom the minimap region (Java Minimap scrolled listener)
+   489→    this.addListener(new class extends InputListener {
+   490→      scrolled(_event: unknown, _x: number, _y: number, _amountX: number, amountY: number): boolean {
+   491→        minimap.zoomBy(amountY);
+   492→        return true;
+   493→      }
+   494→    }() as unknown as EventListener);
+   495→
+   496→    // click: open the fullscreen map (Java: ui.minimapfrag.toggle()).
+   497→    // Java Minimap.java L76-110 — tap-square ClickListener: a drag beyond
+   498→    // Scl.scl(11f) from the press point cancels the click, so camera-drag
+   499→    // strokes that merely end over the minimap never toggle the fullscreen
+   500→    // map. The mobile drag-to-zoom branch (L100-103) is ported below.
+   501→    // eslint-disable-next-line @typescript-eslint/no-this-alias -- captured by the listener (Java: outer Minimap.this)
+   502→    const map = this;
+   503→    this.addListener(new class extends ClickListener {
+   504→      constructor() {
+   505→        super();
+   506→        this.setTapSquareSize(11); // Java: tapSquareSize = Scl.scl(11f), Scl.scl(1)=1
+   507→      }
+   508→
+   509→      touchUp(event: InputEvent, x: number, y: number, pointer: number, button: KeyCode | null): void {
+   510→        // Java Minimap.java L82-91: only complete the click when the release
+   511→        // happens inside the tap square; otherwise silently drop the press.
+   512→        if (this.inTapSquare()) {
+   513→          super.touchUp(event, x, y, pointer, button);
+   514→        } else {
+   515→          this.pressed = false;
+   516→          this.pressedPointer = -1;
+   517→          this.pressedButton = null;
+   518→          this.cancelled = false;
+   519→        }
+   520→      }
+   521→
+   522→      touchDragged(event: InputEvent, x: number, y: number, pointer: number): void {
+   523→        // Java Minimap.java L94-99
+   524→        if (!this.inTapSquare(x, y)) this.invalidateTapSquare();
+   525→        super.touchDragged(event, x, y, pointer);
+   526→        // Java Minimap.java L100-103: mobile — dragging vertically zooms the
+   527→        // minimap region: zoom 1 at the top edge up to
+   528→        // min(world.w, world.h)/16/2 at the bottom edge (`y / height` with
+   529→        // height = the enclosing Minimap table's height).
+   530→        if (Vars.mobile) {
+   531→          const max = Math.min(world.width(), world.height()) / 16 / 2;
+   532→          minimap.setZoom(1 + (y / map.getHeight()) * (max - 1));
+   533→        }
+   534→      }
+   535→
+   536→      clicked(): void {
+   537→        minimapfrag.toggle();
+   538→      }
+   539→    }());
+   540→
+   541→    this.update(() => {
+   542→      const scene = Core.scene;
+   543→      if (scene == null) return;
+   544→      const e = scene.getHoverElement();
+   545→      if (e != null && e.isDescendantOf(this)) {
+   546→        this.requestScroll();
+   547→      } else if (scene.getScrollFocus() === this) {
+   548→        scene.setScrollFocus(null);
+   549→      }
+   550→    });
+   551→  }
+   552→}
+   553→
+   554→// ---------------------------------------------------------------------------
+   555→// MinimapFragment (mindustry.ui.fragments.MinimapFragment)
+   556→// ---------------------------------------------------------------------------
+   557→
+   558→/**
+   559→ * Fullscreen map view: black background + whole-map texture + entity markers,
+   560→ * drag-pan / scroll-zoom / right-click camera pan, "Minimap" title + Back.
+   561→ */
+   562→class MinimapFragmentImpl {
+   563→  private shownFlag = false;
+   564→  private panx = 0;
+   565→  private pany = 0;
+   566→  private zoom = 1;
+   567→  /** Java MinimapFragment.baseSize = Scl.scl(5f). */
+   568→  private readonly baseSize = 5;
+   569→
+   570→  private elem: Element | null = null;
+   571→
+   572→  private rectBounds(): { x: number; y: number; width: number; height: number } {
+   573→    const w = Core.graphics?.width ?? 0;
+   574→    const h = Core.graphics?.height ?? 0;
+   575→    const tex = minimap.getTexture();
+   576→    const ratio = tex == null ? 1 : tex.height / tex.width;
+   577→    const size = this.baseSize * this.zoom * world.width();
+   578→    return { x: w / 2 + this.panx * this.zoom - size / 2, y: h / 2 + this.pany * this.zoom - size / 2 * ratio, width: size, height: size * ratio };
+   579→  }
+   580→
+   581→  build(parent: Group): void {
+   582→    const drawFull = (x: number, y: number, w: number, h: number): void => {
+   583→      w = Core.graphics?.width ?? 0;
+   584→      h = Core.graphics?.height ?? 0;
+   585→      const size = this.baseSize * this.zoom * world.width();
+   586→
+   587→      Draw.color(Color.black);
+   588→      Fill.crect(0, 0, w, h);
+   589→
+   590→      if (minimap.getFullRegion() != null) {
+   591→        Draw.color();
+   592→        const tex = minimap.getTexture()!;
+   593→        const ratio = tex.height / tex.width;
+   594→        Draw.rect(minimap.getFullRegion()!, w / 2 + this.panx * this.zoom, h / 2 + this.pany * this.zoom, size, size * ratio);
+   595→
+   596→        const bounds = this.rectBounds();
+   597→        minimap.drawEntities(bounds.x, bounds.y, bounds.width, bounds.height, true);
+   598→      }
+   599→
+   600→      Draw.color();
+   601→      void x; void y;
+   602→    };
+   603→
+   604→    this.elem = new (class extends Element {
+   605→      drawFn: ((x: number, y: number, w: number, h: number) => void) | null = null;
+   606→      draw(batch: SpriteBatch): void {
+   607→        void batch;
+   608→        this.drawFn?.(this.x, this.y, this.getWidth(), this.getHeight());
+   609→      }
+   610→    })();
+   611→    (this.elem as unknown as { drawFn: typeof drawFull }).drawFn = drawFull;
+   612→    this.elem.setFillParent(true);
+   613→    this.elem.setVisible(() => this.shownFlag);
+   614→    this.elem.touchable = 'enabled';
+   615→    this.elem.update(() => {
+   616→      this.elem!.setBounds(0, 0, Core.graphics?.width ?? 0, Core.graphics?.height ?? 0);
+   617→      // Java MinimapFragment.java L62-73: take keyboard + scroll focus (unless
+   618→      // chat is open / a TextField holds the keyboard) so wheel zoom reaches
+   619→      // this element — Scene.scrolled only targets the scroll focus. The
+   620→      // update runnable never runs while the element is invisible, and the
+   621→      // scene clears focus of invisible elements each act().
+   622→      if (!chatfrag.shown() && !(Core.scene?.hasField() ?? false)) {
+   623→        this.elem!.requestKeyboard();
+   624→        this.elem!.requestScroll();
+   625→      }
+   626→      // Java: Core.input.keyTap(Binding.menu) → shown = false
+   627→      if (Core.input?.keyTap(KeyCode.escape) ?? false) this.shownFlag = false;
+   628→    });
+   629→    parent.addChild(this.elem);
+   630→
+   631→    // gesture handling (Java MinimapFragment.java L76-118, ElementGestureListener):
+   632→    // non-right drag pans the VIEW (panx/pany); right press pans the CAMERA to
+   633→    // that map position immediately (L98-103) and right-drag keeps panning it
+   634→    // continuously (L88-95 pan override); scroll zooms the view 0.25..10
+   635→    // (L123-125). Arc's pooled InputEvent carries the press button into the
+   636→    // drag dispatch (InputEvent.reset never clears keyCode), so Java's pan
+   637→    // override can test event.keyCode — this port tracks it from touchDown.
+   638→    // (Pinch zoom + mobile double-tap ping + the ping key bind are not ported:
+   639→    // desktop-only, no multiplayer.)
+   640→    // eslint-disable-next-line @typescript-eslint/no-this-alias -- captured by the listener closures below
+   641→    const self = this;
+   642→    let lastX = 0;
+   643→    let lastY = 0;
+   644→    let dragButton: KeyCode | null = null;
+   645→    this.elem.addListener(new class extends InputListener {
+   646→      touchDown(_event: InputEvent, x: number, y: number, _pointer: number, button: KeyCode | null): boolean {
+   647→        lastX = x;
+   648→        lastY = y;
+   649→        dragButton = button;
+   650→        // Java L98-103: right press → immediate camera pan to the tapped
+   651→        // map position (panTo, clamped to the world)
+   652→        if (button === KeyCode.mouseRight) self.panCameraToMap(x, y);
+   653→        return true;
+   654→      }
+   655→      touchDragged(_event: InputEvent, x: number, y: number, _pointer: number): void {
+   656→        // Java L88-95 pan override: right-drag → continuous CAMERA pan;
+   657→        // other drags pan the fullscreen view itself
+   658→        if (dragButton === KeyCode.mouseRight) {
+   659→          self.panCameraToMap(x, y);
+   660→        } else {
+   661→          self.panx += (x - lastX) / self.zoom;
+   662→          self.pany += (y - lastY) / self.zoom;
+   663→        }
+   664→        lastX = x;
+   665→        lastY = y;
+   666→      }
+   667→      touchUp(_event: InputEvent, _x: number, _y: number, _pointer: number, _button: KeyCode | null): void {
+   668→        dragButton = null;
+   669→      }
+   670→      scrolled(_event: InputEvent, _x: number, _y: number, _ax: number, amountY: number): boolean {
+   671→        self.zoom = Mathf.clamp(self.zoom - amountY / 10 * self.zoom, 0.25, 10);
+   672→        return true;
+   673→      }
+   674→    }());
+   675→
+   676→    fillTable(parent, (t) => {
+   677→      t.setVisible(() => this.shownFlag);
+   678→      labelStyle(t.add(bundleGet('minimap')).pad(10), Styles.outlineLabel);
+   679→      t.row();
+   680→      t.add().growY();
+   681→      t.row();
+   682→      const back = buttonOf(bundleGet('back'), Icon.leftOpen ?? null, Styles.defaultt, 40, () => {
+   683→        this.shownFlag = false;
+   684→      });
+   685→      t.add(back).size(220, 60).pad(10);
+   686→    });
+   687→  }
+   688→
+   689→  shown(): boolean {
+   690→    return this.shownFlag;
+   691→  }
+   692→
+   693→  hide(): void {
+   694→    this.shownFlag = false;
+   695→  }
+   696→
+   697→  toggle(): void {
+   698→    if (minimap.getTexture() != null) {
+   699→      const size = this.baseSize * this.zoom * world.width();
+   700→      const tex = minimap.getTexture()!;
+   701→      const ratio = tex.height / tex.width;
+   702→      const unit = this.playerPos();
+   703→      // Java panx/pany (y-up UI); this port's UI is y-down, so the y term
+   704→      // flips: pan to center the player's position in the view
+   705→      this.panx = (size / 2 - unit.x / (world.width() * Vars.tilesize) * size) / this.zoom;
+   706→      this.pany = (unit.y / (world.height() * Vars.tilesize) * size * ratio - size * ratio / 2) / this.zoom;
+   707→    }
+   708→    this.shownFlag = !this.shownFlag;
+   709→  }
+   710→
+   711→  /** Java MinimapFragment.panTo (L155-157) — click position → world →
+   712→   * control.input.panCamera (DesktopInput override: sets `panning`). */
+   713→  private panCameraToMap(x: number, y: number): void {
+   714→    const r = this.rectBounds();
+   715→    const wx = ((x - r.x) / r.width) * world.unitWidth() - Vars.tilesize / 2;
+   716→    const wy = world.unitHeight() - ((y - r.y) / r.height) * world.unitHeight() - Vars.tilesize / 2;
+   717→    const clampedX = Mathf.clamp(wx, -Vars.tilesize / 2, world.unitWidth() + Vars.tilesize / 2);
+   718→    const clampedY = Mathf.clamp(wy, -Vars.tilesize / 2, world.unitHeight() + Vars.tilesize / 2);
+   719→    control.panCamera(clampedX, clampedY);
+   720→  }
+   721→
+   722→  private playerPos(): { x: number; y: number } {
+   723→    const unit = Vars.player.unit as { x?: unknown; y?: unknown } | null;
+   724→    if (unit == null || typeof unit.x !== 'number' || typeof unit.y !== 'number') {
+   725→      return { x: renderer.camera.position.x, y: renderer.camera.position.y };
+   726→    }
+   727→    return { x: unit.x, y: unit.y };
+   728→  }
+   729→}
+   730→
+   731→// ---------------------------------------------------------------------------
+   732→// CoreItemsDisplay (mindustry.ui.CoreItemsDisplay)
+   733→// ---------------------------------------------------------------------------
+   734→
+   735→interface CoreItemsLike {
+   736→  items?: { items?: number[] } | null;
+   737→}
+   738→
+   739→/** Minimal core-building shape for the under-attack health watcher. */
+   740→interface CoreHealthLike {
+   741→  health: number;
+   742→  maxHealth: number;
+   743→}
+   744→
+   745→/**
+   746→ * CoreItemsDisplay — 1:1 port of mindustry.ui.CoreItemsDisplay (v159.7).
+   747→ *
+   748→ * Per used item the table holds EXACTLY ONE Image (item uiIcon, iconSmall) and
+   749→ * ONE amount Label driven by a provider. The table is rebuilt ONLY when a new
+   750→ * item type appears in the core (Java `usedItems` set semantics) — amount
+   751→ * changes are reflected by the label providers, never by rebuilding. The
+   752→ * update listener lives on the display itself (Java rebuild() installs it),
+   753→ * so it ticks anywhere the display is added.
+   754→ */
+   755→class CoreItemsDisplay extends Table {
+   756→  private readonly usedItems = new Set<Item>();
+   757→  private core: CoreItemsLike | null = null;
+   758→
+   759→  constructor() {
+   760→    super();
+   761→    this.top();
+   762→    this.rebuild();
+   763→  }
+   764→
+   765→  /** Java: core = Vars.player.team().core(). */
+   766→  private playerCore(): CoreItemsLike | null {
+   767→    const data = state.teams.get(Vars.player.team);
+   768→    if (data == null || data.cores.length === 0) return null;
+   769→    return data.cores[0] as unknown as CoreItemsLike;
+   770→  }
+   771→
+   772→  /** Java resetUsed() — drops the used-item set (ResetEvent). */
+   773→  resetUsed(): void {
+   774→    this.usedItems.clear();
+   775→    this.background(null);
+   776→  }
+   777→
+   778→  rebuild(): void {
+   779→    this.clearChildren();
+   780→    if (this.usedItems.size > 0) {
+   781→      this.background(Styles.black6);
+   782→      this.margin(4);
+   783→    }
+   784→
+   785→    // Java rebuild()'s update(): refresh the cached core, rebuild when an item
+   786→    // type crosses zero into the core for the first time
+   787→    this.update(() => this.updateDisplay());
+   788→
+   789→    let i = 0;
+   790→    for (const item of content.byType(ContentType.item) as Item[]) {
+   791→      if (!this.usedItems.has(item)) continue;
+   792→      // Java: image(item.uiIcon).size(iconSmall).padRight(3) + tooltip
+   793→      const iconRegion = contentUiIconRegion('item', item.name);
+   794→      const iconCell = this.add(iconRegion != null ? new Image(iconRegion) : new Image(Styles.whiteui));
+   795→      iconCell.size(iconSmall).padRight(3);
+   796→      iconCell.get().tooltipText = item.localizedName;
+   797→      // Java: label(() -> ...).padRight(3).minWidth(52f).left() — ONE label,
+   798→      // NO style call → the scene default label (Fonts.def, the shadow font —
+   799→      // CoreItemsDisplay.java L39). The old outlineLabel override routed the
+   800→      // amounts through the outline font, whose centered 2×outline border
+   801→      // stroke fills digit counters (font.ts rasterizePixels), so every
+   802→      // number rendered as an unreadable "doubled" solid block.
+   803→      this.label(() => this.core == null ? '0' : UI.formatAmount(this.coreAmount(item)))
+   804→        .padRight(3).minWidth(52).left();
+   805→      if (++i % 4 === 0) this.row();
+   806→    }
+   807→  }
+   808→
+   809→  private coreAmount(item: Item): number {
+   810→    return this.core?.items?.items?.[item.id] ?? 0;
+   811→  }
+   812→
+   813→  /** Java rebuild()'s update() body. */
+   814→  updateDisplay(): void {
+   815→    this.core = this.playerCore();
+   816→    let dirty = false;
+   817→    for (const item of content.byType(ContentType.item) as Item[]) {
+   818→      if ((this.core?.items?.items?.[item.id] ?? 0) > 0 && !this.usedItems.has(item)) {
+   819→        this.usedItems.add(item);
+   820→        dirty = true;
+   821→      }
+   822→    }
+   823→    if (dirty) this.rebuild();
+   824→  }
+   825→}
+   826→
+   827→// ---------------------------------------------------------------------------
+   828→// player icon + SideBar (HudFragment.makeStatusTable internals)
+   829→// ---------------------------------------------------------------------------
+   830→
+   831→/** Minimal player-unit view used by the status table (PlayerComp subset). */
+   832→interface PlayerUnitLike {
+   833→  x: number;
+   834→  y: number;
+   835→  health: number;
+   836→  maxHealth: number;
+   837→  dead: boolean;
+   838→  shield: number;
+   839→  type: { name: string; drawMinimap: boolean; abilities: unknown[] };
+   840→}
+   841→
+   842→function playerUnit(): PlayerUnitLike | null {
+   843→  return (Vars.player.unit as unknown as PlayerUnitLike | null) ?? null;
+   844→}
+   845→
+   846→/** Java PlayerComp.icon() — dead: core unit/alpha icon, else the unit's icon. */
+   847→function playerIconRegion(): TextureRegion | null {
+   848→  const unit = playerUnit();
+   849→  if (unit == null || unit.dead) {
+   850→    // alpha's icon (no bestCore unitType lookup — the core block chain is not
+   851→    // exposed to the UI in this port)
+   852→    return contentUiIconRegion('unit', 'alpha');
+   853→  }
+   854→  return contentUiIconRegion('unit', unit.type.name);
+   855→}
+   856→
+   857→/** `t.image(() -> player.icon())` — an Image that tracks the player's unit. */
+   858→class PlayerIconImage extends Image {
+   859→  private current: TextureRegion | null | undefined = undefined;
+   860→
+   861→  constructor() {
+   862→    super(playerIconRegion(), 'fit');
+   863→    this.update(() => {
+   864→      const region = playerIconRegion();
+   865→      if (region !== this.current) {
+   866→        this.current = region;
+   867→        this.setDrawable(region != null ? new TextureRegionDrawable(region) : null);
+   868→      }
+   869→    });
+   870→  }
+   871→}
+   872→
+   873→/**
+   874→ * HudFragment.SideBar — the chevron health/ammo bar flanking the player icon.
+   875→ * Ported line-for-line from HudFragment.java's inner class (Fill.quad shape,
+   876→ * blink flash on decrease, lerpDelta-smoothed value).
+   877→ */
+   878→class SideBar extends Element {
+   879→  private last = 0;
+   880→  private blink = 0;
+   881→  private value = 0;
+   882→
+   883→  constructor(
+   884→    private readonly amount: () => number,
+   885→    private readonly flash: () => boolean,
+   886→    private readonly flip: boolean,
+   887→    private readonly drawBackFlag: () => boolean,
+   888→    color: Color,
+   889→  ) {
+   890→    super();
+   891→    this.setColor(color);
+   892→  }
+   893→
+   894→  draw(_batch: SpriteBatch): void {
+   895→    const next = this.amount();
+   896→
+   897→    let clamped = next;
+   898→    if (Number.isNaN(clamped) || !Number.isFinite(clamped)) clamped = 1;
+   899→
+   900→    if (clamped < this.last && this.flash()) {
+   901→      this.blink = 1;
+   902→    }
+   903→
+   904→    this.blink = Mathf.lerpDelta(this.blink, 0, 0.2);
+   905→    this.value = Mathf.lerpDelta(this.value, clamped, 0.15);
+   906→    this.last = clamped;
+   907→
+   908→    if (Number.isNaN(this.value) || !Number.isFinite(this.value)) this.value = 1;
+   909→
+   910→    const tmp = SideBar.tmpColor;
+   911→    if (this.drawBackFlag()) this.drawInner(tmp.setc(Pal.darkishGray), 1);
+   912→    this.drawInner(tmp.setc(this.color).lerp(Color.white, this.blink), this.value);
+   913→  }
+   914→
+   915→  private static readonly tmpColor = new Color();
+   916→
+   917→  private drawInner(color: Color, fractIn: number): void {
+   918→    if (fractIn < 0) return;
+   919→
+   920→    const fract = Mathf.clamp(fractIn);
+   921→    let x = this.x;
+   922→    let width = this.width;
+   923→    if (this.flip) {
+   924→      x += width;
+   925→      width = -width;
+   926→    }
+   927→
+   928→    const stroke = width * 0.35;
+   929→    const bh = this.height / 2;
+   930→    Draw.color(color.r, color.g, color.b, color.a * this.parentAlpha);
+   931→
+   932→    const f1 = Math.min(fract * 2, 1);
+   933→    const f2 = (fract - 0.5) * 2;
+   934→
+   935→    const bo = -(1 - f1) * (width - stroke);
+   936→
+   937→    Fill.quad(
+   938→      x, this.y,
+   939→      x + stroke, this.y,
+   940→      x + width + bo, this.y + bh * f1,
+   941→      x + width - stroke + bo, this.y + bh * f1,
+   942→    );
+   943→
+   944→    if (f2 > 0) {
+   945→      const bx = x + (width - stroke) * (1 - f2);
+   946→      Fill.quad(
+   947→        x + width, this.y + bh,
+   948→        x + width - stroke, this.y + bh,
+   949→        bx, this.y + this.height * fract,
+   950→        bx + stroke, this.y + this.height * fract,
+   951→      );
+   952→    }
+   953→
+   954→    Draw.color(1, 1, 1, 1); // Draw.reset()
+   955→
+   956→    // (flip restore: x/width are locals)
+   957→  }
+   958→}
+   959→
+   960→// ---------------------------------------------------------------------------
+   961→// HudFragment
+   962→// ---------------------------------------------------------------------------
+   963→
+   964→/** arc Interp.fade = smoother (Interp.java L26: a³·(a·(6a−15)+10)) — the
+   965→ * toast slide easing (HudFragment.java L771-777 Actions.translateBy 1s). */
+   966→function toastFade(a: number): number {
+   967→  return a * a * a * (a * (a * 6 - 15) + 10);
+   968→}
+   969→
+   970→class HudFragment {
+   971→  shown = true;
+   972→  private readonly coreItems = new CoreItemsDisplay();
+   973→  /** Java HudFragment.blockfrag — the shared PlacementFragment singleton
+   974→   * (declared after the class below, initialized before hudfrag; exported for
+   975→   * inputhandler's middle-click eyedropper reroute, W12-A8: Java
+   976→   * PlacementFragment.updatePick). */
+   977→  private readonly blockfrag: PlacementFragment = blockfrag;
+   978→
+   979→  private hudText = '';
+   980→  private showHudText = false;
+   981→  private hudLabel: Table | null = null;
+   982→  private coreAttackTime = 0;
+   983→  /** Previous-frame health of the player's cores (under-attack watcher). */
+   984→  private readonly lastCoreHealth = new Map<CoreHealthLike, number>();
+   985→
+   986→  build(parent: Group): void {
+   987→    // GameOverDialog wiring lives in dialogs-gameover.ts (W10-F7): the
+   988→    // Control-side GameOverEvent handler (Effect.shake + Time.run(3s) →
+   989→    // ui.restart.show) — Java Control.java L132-137 / Logic.java L433-439.
+   990→    // (The previous WaveEvent/StateChangeEvent listener here never fired:
+   991→    // logic.gameOver fires GameOverEvent, which this block did not hear.)
+   992→    Events.on(ResetEvent, () => {
+   993→      // Java: coreItems.resetUsed() + coreItems.clear()
+   994→      this.coreItems.resetUsed();
+   995→      this.coreItems.rebuild();
+   996→      this.coreAttackTime = 0;
+   997→      this.lastCoreHealth.clear();
+   998→      if (this.hudLabel != null) this.hudLabel.color.a = 0;
+   999→      this.showHudText = false;
+  1000→      this.blockfrag.rebuild();
+  1001→    });
+  1002→
+  1003→    // 'core is under attack' notification timer (Java: Trigger.teamCoreDamage)
+  1004→    Events.run(Trigger.teamCoreDamage, () => {
+  1005→      this.coreAttackTime = 240;
+  1006→    });
+  1007→
+  1008→    // paused table (HudFragment.build "paused table")
+  1009→    fillTable(parent, (t) => {
+  1010→      const sidePad = dsize * 5 + 4;
+  1011→      t.name = 'paused';
+  1012→      // Java HudFragment.java L290: the landscape paused banner is hidden on
+  1013→      // mobile portrait (the mobile overlaymarker's own label replaces it).
+  1014→      t.top().setVisible(() => state.isPaused && this.shown && !(Vars.mobile && isPortrait()));
+  1015→      t.touchable = 'disabled';
+  1016→      t.table(Styles.black6, (top) => {
+  1017→        labelStyle(top.label(() => bundleGet(state.gameOver && state.isCampaign ? 'sector.curlost' : 'paused'))
+  1018→          .pad(8), Styles.outlineLabel);
+  1019→        top.spacerX(sidePad);
+  1020→      }).height(pauseHeight).growX().padLeft(sidePad);
+  1021→    });
+  1022→
+  1023→    // minimap + position (HudFragment.build "minimap + position")
+  1024→    fillTable(parent, (t) => {
+  1025→      t.name = 'minimap/position';
+  1026→      // Java SettingsMenuDialog.java L515: the minimap setting DEFAULTS to
+  1027→      // !mobile (off on phones — the fullscreen map still opens from the HUD
+  1028→      // button tap).
+  1029→      t.setVisible(() => appSettings().getBool('minimap', !Vars.mobile) && this.shown);
+  1030→      t.add(new Minimap()).name('minimap');
+  1031→      t.row();
+  1032→      labelStyle(t.label(() => {
+  1033→        const pos = appSettings().getBool('position', false);
+  1034→        const mousePos = appSettings().getBool('mouseposition', false);
+  1035→        const parts: string[] = [];
+  1036→        if (pos) {
+  1037→          const unit = playerUnit();
+  1038→          const x = unit != null ? unit.x : renderer.camera.position.x;
+  1039→          const y = unit != null ? unit.y : renderer.camera.position.y;
+  1040→          parts.push(`${World.toTile(x)},${World.toTile(y)}\n`);
+  1041→        }
+  1042→        if (mousePos) {
+  1043→          const m = mouseWorld();
+  1044→          parts.push(`[lightgray]${World.toTile(m.x)},${World.toTile(m.y)}`);
+  1045→        }
+  1046→        return parts.join('');
+  1047→      }).visible(() => appSettings().getBool('position', false) || appSettings().getBool('mouseposition', false))
+  1048→        .touchable('disabled').name('position'), Styles.outlineLabel);
+  1049→      t.top().right();
+  1050→    });
+  1051→
+  1052→    // BlockInventoryFragment (Java InputHandler.add L2261: inv.build(group) —
+  1053→    // the input group this whole build() mirrors, added to hudGroup BEFORE
+  1054→    // "overlaymarker"; inv's table is added before config's, matching Java's
+  1055→    // inv.build → config.build order). Shows the stored-items grid next to a
+  1056→    // tapped non-configurable building (tileTapped → blockInv.showFor).
+  1057→    blockInv.build(parent);
+  1058→
+  1059→    // BlockConfigFragment (Java InputHandler.buildUI L2262: config.build(group),
+  1060→    // with the group inserted into hudGroup *before* "overlaymarker" — i.e.
+  1061→    // below the wave-info table in z-order; the table itself floats at the
+  1062→    // tapped building's screen position, it is NOT anchored top-left).
+  1063→    blockConfig.build(parent);
+  1064→    // Java control.input.config singleton — Building.deselect (BuildingComp.java
+  1065→    // L400-404, W20R-R5 M2) reads it through the building.ts hook (world cannot
+  1066→    // import ui/blockconfig: module-eval cycle; W21-A6).
+  1067→    setBuildingConfigFragment(blockConfig);
+  1068→
+  1069→    // menu at top left (HudFragment.build "overlaymarker")
+  1070→    fillTable(parent, (cont) => {
+  1071→      cont.name = 'overlaymarker';
+  1072→      cont.top().left();
+  1073→
+  1074→      // Java HudFragment.java L360-449: the `if(mobile){}` branch — portrait
+  1075→      // paused label + the "mobile buttons" row (menu/flip/schematics/pause/
+  1076→      // chat-research-database, dsize=65, black6) ABOVE the wave stack.
+  1077→      // Desktop skips the branch entirely (desktop output pixel-identical).
+  1078→      if (Vars.mobile) {
+  1079→        buildMobileHudButtons(cont, this);
+  1080→      }
+  1081→
+  1082→      cont.update(() => {
+  1083→        const input = Core.input;
+  1084→        if (input == null) return;
+  1085→        const field = Core.scene?.hasField() ?? false;
+  1086→        const dialog = Core.scene?.hasDialog() ?? false;
+  1087→        const keyboard = Core.scene?.hasKeyboard() ?? false;
+  1088→
+  1089→        // Java HudFragment cont.update: toggleMenus (C) flips HUD visibility
+  1090→        if (input.keyTap(KeyCode.c) && !chatfrag.shown() && !dialog && !field) {
+  1091→          this.shown = !this.shown;
+  1092→        }
+  1093→
+  1094→        // Control.java L731-737: Binding.pause (Space) — this HUD fragment is
+  1095→        // the SOLE pause-key owner (the duplicate inputhandler.ts handler was
+  1096→        // removed — W10-R1 H3; keyTap is true for the whole frame, so two
+  1097→        // handlers toggled twice = net no-op). Java gates on
+  1098→        // !renderer.isCutscene() && !scene.hasDialog() && !scene.hasKeyboard()
+  1099→        // && !ui.restart.isShown() — without the isCutscene term, Space during
+  1100→        // a launch/land cutscene paused for 1 frame before logic.ts's
+  1101→        // auto-resume (Control L726-728) un-paused it (W14-A3b P1 flicker).
+  1102→        // A pauseDisabled ruleset shows a toast in Java (not ported — the
+  1103→        // toggle is simply refused).
+  1104→        if (input.keyTap(KeyCode.space) && !renderer.isCutscene() && !dialog && !keyboard && !UI.restart.isShown()
+  1105→          && (state.isPaused || state.isPlaying)
+  1106→          && !state.rules.pauseDisabled && !(state.isCampaign && state.afterGameOver)) {
+  1107→          state.set(state.isPaused ? State.playing : State.paused);
+  1108→        }
+  1109→        // Java Control.java L743-752: Binding.menu (ESC) — opens the pause
+  1110→        // menu, gated on !ui.restart.isShown() (NOT on state.gameOver: once
+  1111→        // the GameOverDialog is closed, ESC works again — Java has no
+  1112→        // gameOver gate here). The old !state.gameOver gate left the game in
+  1113→        // a zombie state when the core died (W10-V1b finding).
+  1114→        if (input.keyTap(KeyCode.escape) && !UI.restart.isShown() && !minimapfrag.shown()) {
+  1115→          if (chatfrag.shown()) {
+  1116→            chatfrag.hide();
+  1117→          } else if (!(Core.scene?.hasDialog() ?? false)) {
+  1118→            UI.paused.show();
+  1119→            if (!state.rules.pauseDisabled) {
+  1120→              state.set(State.paused);
+  1121→            }
+  1122→          }
+  1123→        }
+  1124→      });
+  1125→
+  1126→      const wavesMain = new Table();
+  1127→      const editorHeight = new (class extends Element {
+  1128→        getPrefHeight(): number { return 123; } // Scl.scl(123f)
+  1129→      })();
+  1130→      editorHeight.visible = false;
+  1131→      editorHeight.touchable = 'disabled';
+  1132→      const stackCell = cont.stack(wavesMain, editorHeight);
+  1133→      stackCell.name('waves/editor');
+  1134→
+  1135→      wavesMain.setVisible(() => this.shown && !state.isEditor);
+  1136→      wavesMain.top().left();
+  1137→      wavesMain.name = 'waves';
+  1138→
+  1139→      wavesMain.table((s) => {
+  1140→        // wave info button with text
+  1141→        s.add(this.makeStatusTable()).grow().name('status');
+  1142→
+  1143→        const rightStyle = new ImageButtonStyle();
+  1144→        rightStyle.over = Styles.buttonRightOver;
+  1145→        rightStyle.down = Styles.buttonRightDown;
+  1146→        rightStyle.up = Styles.buttonRight;
+  1147→        rightStyle.disabled = Styles.buttonRightDisabled;
+  1148→        rightStyle.imageDisabledColor = Color.clear;
+  1149→        rightStyle.imageUpColor = Color.white;
+  1150→
+  1151→        // table with button to skip wave
+  1152→        const skip = new ImageButton(Icon.play ?? null, rightStyle);
+  1153→        // Java HudFragment.java L502-508: the click runs logic.skipWave() only
+  1154→        // — no sound plays on skip (W12-R3 D8).
+  1155→        skip.clicked(() => {
+  1156→          state.skipWave();
+  1157→        });
+  1158→        skip.update(() => skip.setDisabled(!this.canSkipWave()));
+  1159→        skip.resizeImage(30);
+  1160→        skip.name = 'skip';
+  1161→        s.add(skip).growY().fillX().right().width(40);
+  1162→        skip.toBack();
+  1163→      }).width(dsize * 5 + 4).name('statustable');
+  1164→
+  1165→      wavesMain.row();
+  1166→
+  1167→      this.addInfoTable(wavesMain.table().width(dsize * 5 + 4).left().get());
+  1168→
+  1169→      // fps/ping display (same row as the wave stack — right of the wave pane)
+  1170→      // Java HudFragment.java L550-574: gated by Core.settings.getBool("fps"),
+  1171→      // fps = Core.graphics.getFramesPerSecond() (the port's rAF-based rolling
+  1172→      // counter in WebGraphics), memory = the app heap (→ performance.memory
+  1173→      // on the web; without it the row parks at "Mem: 0mb" like Java would
+  1174→      // with a zero heap).
+  1175→      cont.table((info) => {
+  1176→        info.name = 'fps/ping';
+  1177→        info.touchable = 'disabled';
+  1178→        info.top().left().margin(4);
+  1179→        info.setVisible(() => appSettings().getBool('fps', false) && this.shown);
+  1180→        // Java HudFragment.java L550-574 — fps row + memory row + (net-only)
+  1181→        // ping/tps rows, all outlineLabel, left-aligned.
+  1182→        const fps = new IntFormat('fps');
+  1183→        const mem = new IntFormat('memory');
+  1184→        labelStyle(info.label(() => fps.get(Math.round(Core.graphics?.framesPerSecond ?? 0)))
+  1185→          .left().name('fps'), Styles.outlineLabel);
+  1186→        info.row();
+  1187→        // Java L566-568 (desktop branch): mem.get((int)(getJavaHeap()/1024/1024))
+  1188→        // — ALWAYS "Mem: {0}mb". performance.memory.usedJSHeapSize is the web
+  1189→        // analog; browsers without it (Firefox/Safari) render "Mem: 0mb"
+  1190→        // rather than a non-vanilla row (W12-R3 D7).
+  1191→        labelStyle(info.label(() => {
+  1192→          const perfMem = (performance as { memory?: { usedJSHeapSize: number } }).memory;
+  1193→          return mem.get(Math.trunc((perfMem?.usedJSHeapSize ?? 0) / 1024 / 1024));
+  1194→        })
+  1195→          .left().name('memory'), Styles.outlineLabel);
+  1196→      }).top().left();
+  1197→    });
+  1198→
+  1199→    // core info (HudFragment.build "coreinfo")
+  1200→    fillTable(parent, (t) => {
+  1201→      t.top();
+  1202→      t.setVisible(() => this.shown);
+  1203→      t.name = 'coreinfo';
+  1204→
+  1205→      // Real-core-damage detection for the banner below: Java fires
+  1206→      // Trigger.teamCoreDamage from CoreBlock.CoreBuild.damage() when the
+  1207→      // PLAYER team's core is damaged (CoreBlock.java L793-800). The port's
+  1208→      // CoreBuild has no damage override yet (cross-task: storage.ts), so the
+  1209→      // HUD detects real damage by diffing core health every frame — the
+  1210→      // banner can no longer appear at wave start with an untouched core.
+  1211→      t.update(() => this.watchCoreDamage());
+  1212→
+  1213→      // pause-height spacer: pushes the core items below the paused banner
+  1214→      t.add(new Collapser(new Table((v) => {
+  1215→        v.add().height(pauseHeight);
+  1216→      }), () => state.isPaused)).row();
+  1217→
+  1218→      t.table((c) => {
+  1219→        c.top();
+  1220→        // core items
+  1221→        c.add(new Collapser(this.coreItems,
+  1222→          () => appSettings().getBool('coreitems', true) && !Vars.mobile && this.shown)).fillX().row();
+  1223→
+  1224→        const notifDuration = 240;
+  1225→
+  1226→        // 'core is under attack' table
+  1227→        const attack = new Collapser(new Table((top) => {
+  1228→          top.background(Styles.black6);
+  1229→          // Java: add("@coreattack").pad(8) — no style call → scene default
+  1230→          // label (Fonts.def) — HudFragment.java L603
+  1231→          const labelCell = top.add(bundleGet('coreattack')).pad(8);
+  1232→          // Java: the label pulses orange → scarlet (Mathf.absin)
+  1233→          labelCell.update((label) => {
+  1234→            label.color.setc(Color.orange).lerp(Color.scarlet, Mathf.absin(Time.time, 2, 1));
+  1235→          });
+  1236→        }), () => {
+  1237→          if (state.isMenu || !state.teams.get(Vars.player.team).hasCore()) {
+  1238→            this.coreAttackTime = 0;
+  1239→            return false;
+  1240→          }
+  1241→          if (!this.shown || state.isPaused) return false;
+  1242→          this.coreAttackTime -= Time.delta;
+  1243→          return this.coreAttackTime > 0;
+  1244→        }, true);
+  1245→        attack.touchable = 'disabled';
+  1246→        c.add(attack).fillX().row();
+  1247→      }).row();
+  1248→
+  1249→      // guardian/boss bar
+  1250→      const maxBosses = 6;
+  1251→      t.table((v) => {
+  1252→        v.margin(10);
+  1253→        v.add(new Bar(() => {
+  1254→          const bosses = state.teams.bosses;
+  1255→          const parts: string[] = [];
+  1256→          for (let i = 0; i < Math.min(bosses.length, maxBosses); i++) {
+  1257→            const type = (bosses[i] as unknown as { type: { name: string } }).type;
+  1258→            parts.push(getUnicodeStr(type.name));
+  1259→          }
+  1260→          if (bosses.length > maxBosses) parts.push('[accent]+[]');
+  1261→          parts.push(' ');
+  1262→          parts.push(bundleGet('guardian'));
+  1263→          return parts.join('');
+  1264→        }, () => Pal.health, () => {
+  1265→          if (state.boss() == null) return 0;
+  1266→          let max = 0;
+  1267→          let val = 0;
+  1268→          for (const boss of state.teams.bosses as unknown as { maxHealth: number; health: number }[]) {
+  1269→            max += boss.maxHealth;
+  1270→            val += boss.health;
+  1271→          }
+  1272→          return max === 0 ? 0 : val / max;
+  1273→        }).blink(Color.white).outline(new Color(0, 0, 0, 0.6), 7)).grow();
+  1274→      }).fillX().width(320).height(60).name('boss')
+  1275→        // Java HudFragment.java L651: hidden on mobile portrait.
+  1276→        .visible(() => state.rules.waves && state.boss() != null && !(Vars.mobile && isPortrait()))
+  1277→        .padTop(7).row();
+  1278→
+  1279→      // hud label (tutorials / setHudText)
+  1280→      this.hudLabel = t.table(Styles.black3, (p) => {
+  1281→        p.margin(4);
+  1282→        labelStyle(p.label(() => this.hudText), Styles.outlineLabel);
+  1283→      }).touchable('disabled').get();
+  1284→      const labelTable = this.hudLabel;
+  1285→      labelTable.setVisible(() => (labelTable.color.a = Mathf.lerpDelta(labelTable.color.a, this.showHudText ? 1 : 0, 0.2)) >= 0.001);
+  1286→    });
+  1287→
+  1288→    // spawner warning (HudFragment "nearpoint")
+  1289→    fillTable(parent, (t) => {
+  1290→      t.name = 'nearpoint';
+  1291→      t.touchable = 'disabled';
+  1292→      const warn = t.table(Styles.black6, (c) => {
+  1293→        // Java: c.add("@nearpoint") — no style call → scene default label
+  1294→        // (Fonts.def) — HudFragment.java L660
+  1295→        const cell = c.add(bundleGet('nearpoint'));
+  1296→        (cell.get() as Label).setAlignment(Align.center, Align.center);
+  1297→        // Java: the label pulses white → scarlet
+  1298→        cell.update((l) => l.color.setc(Color.white).lerp(Color.scarlet, Mathf.absin(Time.time, 10, 1)));
+  1299→      }).margin(6).get();
+  1300→      // Java: the table fades in/out with the player's spawn proximity
+  1301→      warn.update(() => {
+  1302→        warn.color.a = Mathf.lerpDelta(warn.color.a, this.playerNearSpawn() ? 1 : 0, 0.1);
+  1303→      });
+  1304→      warn.color.a = 0;
+  1305→    });
+  1306→
+  1307→    // 'saving' indicator (shown by the saves wave)
+  1308→    fillTable(parent, (t) => {
+  1309→      t.name = 'saving';
+  1310→      t.bottom().setVisible(() => false);
+  1311→      labelStyle(t.add(bundleGet('saving')), Styles.outlineLabel);
+  1312→    });
+  1313→
+  1314→    // bottom-right block inventory
+  1315→    this.blockfrag.build(parent);
+  1316→
+  1317→    // LExecutor `message`/`cutscene` display path + objective world-marker
+  1318→    // draw registration (ui/dialogs-messages.ts; Java needs no init step —
+  1319→    // ui.*/renderer are global — the port wires its hooks once here, when the
+  1320→    // HUD group exists).
+  1321→    initMessagesUI();
+  1322→
+  1323→    // Java InputHandler.add (InputHandler.java L2252-2256): the active input
+  1324→    // handler's own UI group is added to ui.hudGroup and sent toBack, then
+  1325→    // buildUI(group) fills it — on mobile that is MobileInput.buildUI
+  1326→    // (MobileInput.java L279-344): the bottom-left cancel/pause-building
+  1327→    // pair, the @command / @command.queue buttons and the schematic
+  1328→    // flip/rotate/save table. The port's input mode is boot-fixed (?device=
+  1329→    // param / UA detect), so the group is built once here (toBack keeps it
+  1330→    // behind every other HUD fragment, matching Java's per-add() toBack).
+  1331→    if (Vars.mobile) {
+  1332→      buildMobileInputOverlays(parent);
+  1333→    }
+  1334→
+  1335→    // setrule ban/unban → ui.hudfrag.blockfrag.rebuild() (LExecutor.java
+  1336→    // L1795-1811 !headless branch; W11-R3 D5).
+  1337→    setBlockfragRebuild(() => this.blockfrag.rebuild());
+  1338→  }
+  1339→
+  1340→  /** Java spawner.playerNear() — the player standing in a drop zone. */
+  1341→  private playerNearSpawn(): boolean {
+  1342→    const unit = playerUnit();
+  1343→    if (unit == null || !state.rules.waves) return false;
+  1344→    return waves.playerNear(unit.x, unit.y, Vars.player.team);
+  1345→  }
+  1346→
+  1347→  /**
+  1348→   * Under-attack detection: any player-team core whose health dropped since
+  1349→   * the last frame starts the 240-tick notification (Java CoreBlock.java
+  1350→   * L793-800 fires Trigger.teamCoreDamage from CoreBuild.damage()).
+  1351→   *
+  1352→   * Hardening against false positives at wave start: the FIRST observation of
+  1353→   * a core only initializes its baseline (no trigger), and a drop only counts
+  1354→   * when the core is genuinely below its maximum — spawn-time normalization
+  1355→   * (create() → readAll() → heal()) cannot re-arm the banner because a core
+  1356→   * sitting at ≥ 99.9% health is treated as untouched.
+  1357→   */
+  1358→  private watchCoreDamage(): void {
+  1359→    if (state.isMenu) {
+  1360→      this.lastCoreHealth.clear();
+  1361→      return;
+  1362→    }
+  1363→    const cores = (state.teams.get(Vars.player.team)?.cores ?? []) as unknown as CoreHealthLike[];
+  1364→    if (cores.length !== this.lastCoreHealth.size) this.lastCoreHealth.clear();
+  1365→    for (const core of cores) {
+  1366→      const prev = this.lastCoreHealth.get(core);
+  1367→      if (prev !== undefined && core.health < prev - 1e-4
+  1368→        && core.health < core.maxHealth * 0.999) {
+  1369→        this.coreAttackTime = 240;
+  1370→      }
+  1371→      this.lastCoreHealth.set(core, core.health);
+  1372→    }
+  1373→  }
+  1374→
+  1375→  /** Java HudFragment.canSkipWave (singleplayer: no net checks). */
+  1376→  private canSkipWave(): boolean {
+  1377→    return state.rules.waves && state.rules.waveSending && state.enemies === 0 && !waves.isSpawning();
+  1378→  }
+  1379→
+  1380→  /** Java HudFragment.setHudText. */
+  1381→  setHudText(text: string): void {
+  1382→    this.showHudText = true;
+  1383→    this.hudText = text;
+  1384→  }
+  1385→
+  1386→  /** Java HudFragment.toggleHudText. */
+  1387→  toggleHudText(shown: boolean): void {
+  1388→    this.showHudText = shown;
+  1389→  }
+  1390→
+  1391→  /**
+  1392→   * HudFragment.makeStatusTable — the wave pane (Tex.wavepane).
+  1393→   * Layout 1:1: ONE row [stack(120x80 hexagon + SideBars + player icon,
+  1394→   * padRight 4), labelWrap(status text, growX, pad 8)].
+  1395→   */
+  1396→  private makeStatusTable(): Table {
+  1397→    const table = new Table(Styles.wavepane);
+  1398→
+  1399→    const wavef = new IntFormat('wave');
+  1400→    const wavefc = new IntFormat('wave.cap');
+  1401→    const enemyf = new IntFormat('wave.enemy');
+  1402→    const enemiesf = new IntFormat('wave.enemies');
+  1403→    const enemycf = new IntFormat('wave.enemycore');
+  1404→    const enemycsf = new IntFormat('wave.enemycores');
+  1405→    const waitingf = new IntFormat('wave.waiting', (i) => {
+  1406→      const m = Math.trunc(i / 60);
+  1407→      const s = Math.trunc(i % 60);
+  1408→      const build = (out: string[]): void => {
+  1409→        if (m > 0) {
+  1410→          out.push(String(m), ':');
+  1411→          if (s < 10) out.push('0');
+  1412→        }
+  1413→        out.push(String(s));
+  1414→      };
+  1415→      const parts: string[] = [];
+  1416→      build(parts);
+  1417→      return parts.join('');
+  1418→    });
+  1419→
+  1420→    table.touchable = 'enabled';
+  1421→    table.name = 'waves';
+  1422→    table.marginTop(0).marginBottom(4).marginLeft(4);
+  1423→
+  1424→    // the hexagon backing element (Java anonymous Element #1)
+  1425→    const hex = new (class extends Element {
+  1426→      draw(_batch: SpriteBatch): void {
+  1427→        Draw.color(Pal.darkerGray.r, Pal.darkerGray.g, Pal.darkerGray.b, this.parentAlpha);
+  1428→        Fill.poly(this.x + this.width / 2, this.y + this.height / 2, 6, this.height / Math.sqrt(3));
+  1429→        Draw.color(1, 1, 1, 1);
+  1430→        // Drawf.shadow (soft circle-shadow region)
+  1431→        Draw.color(0, 0, 0, 0.4 * this.parentAlpha);
+  1432→        const shadowRegion = Core.atlas?.opt('circle-shadow') ?? null;
+  1433→        if (shadowRegion != null) {
+  1434→          const rad = this.height * 1.13;
+  1435→          Draw.rect(shadowRegion, this.x + this.width / 2, this.y + this.height / 2, rad, rad);
+  1436→        }
+  1437→        Draw.color();
+  1438→      }
+  1439→    })();
+  1440→
+  1441→    // health/shield/ammo SideBars + player icon (Java anonymous Table #2)
+  1442→    const bars = new Table((t) => {
+  1443→      const bw = 40;
+  1444→      const pad = -20;
+  1445→      t.margin(0);
+  1446→
+  1447→      const playerDead = (): boolean => playerUnit() == null || playerUnit()!.dead;
+  1448→      const healthf = (): number => {
+  1449→        const unit = playerUnit();
+  1450→        if (unit == null || unit.dead) return 0;
+  1451→        return unit.maxHealth <= 0 ? 0 : unit.health / unit.maxHealth;
+  1452→      };
+  1453→
+  1454→      // left (flip) health bar
+  1455→      const leftBar = new SideBar(healthf, () => true, true, () => true, Pal.health.cpy());
+  1456→
+  1457→      // shield bar — visible only for shielded units (ForceField/ShieldArc);
+  1458→      // Java sets drawBack = !hasPayloads (true without payload units)
+  1459→      let shieldFrac = 0;
+  1460→      const shieldBar = new SideBar(() => (playerDead() ? 0 : shieldFrac), () => true, true, () => true, Pal.accent.cpy());
+  1461→      shieldBar.setVisible(() => {
+  1462→        const unit = playerUnit();
+  1463→        if (unit == null || unit.dead) return false;
+  1464→        const ab = unit.type.abilities.find((a): a is ForceFieldAbility | ShieldArcAbility =>
+  1465→          a instanceof ForceFieldAbility || a instanceof ShieldArcAbility);
+  1466→        if (ab instanceof ForceFieldAbility) {
+  1467→          shieldFrac = unit.shield / ab.max;
+  1468→          return ab.max > 0;
+  1469→        }
+  1470→        if (ab instanceof ShieldArcAbility) {
+  1471→          shieldFrac = (ab as unknown as { data: number }).data / (ab as unknown as { max: number }).max;
+  1472→          return (ab as unknown as { max: number }).max > 0;
+  1473→        }
+  1474→        return false;
+  1475→      });
+  1476→
+  1477→      const sideStack = new Stack(leftBar, shieldBar);
+  1478→      t.add(sideStack).width(bw).growY().padRight(pad);
+  1479→
+  1480→      const icon = new PlayerIconImage();
+  1481→      const iconCell = t.add(icon);
+  1482→      iconCell.grow().maxWidth(54);
+  1483→
+  1484→      // right bar: health (no payload/ammo units in this port's player chain)
+  1485→      const rightBar = new SideBar(healthf, () => true, false, () => true, Pal.health.cpy());
+  1486→      t.add(rightBar).width(bw).growY().padLeft(pad);
+  1487→
+  1488→      t.getChildren()[1].toFront();
+  1489→    });
+  1490→
+  1491→    table.stack(hex, bars).size(120, 80).padRight(4);
+  1492→
+  1493→    // the status text — ONE label, exact Java builder.
+  1494→    // Java: table.labelWrap(prov).growX().pad(8f) — NO style call (HudFragment
+  1495→    // .java L1065-1154) → arc scene-default LabelStyle = Styles.defaultLabel
+  1496→    // (Fonts.def, the 2px-shadow font). Applying outlineLabel here is NOT 1:1
+  1497→    // and renders the 2px centered border stroke as a doubled/ghosted copy
+  1498→    // (same class of bug as the CoreItemsDisplay amounts, see rebuild()).
+  1499→    const lcell: { cell: Cell<Element> | null } = { cell: null };
+  1500→    let couldSkip = true;
+  1501→    lcell.cell = labelWrapProv(table, () => {
+  1502→      // update padding depending on whether the skip button is usable
+  1503→      // (Java HudFragment.java L1067-1077: padRight(8) vs padRight(-42)).
+  1504→      // NOTE: arc's Label(Prov) evaluates the provider ONCE during
+  1505→      // construction with exceptions swallowed (Label.java L44-52) — the
+  1506→      // lcell dereference NPEs on that first call and is ignored, so Java
+  1507→      // only applies the pad from the first update tick. The null guard is
+  1508→      // the port's equivalent of that swallowed first evaluation.
+  1509→      const can = this.canSkipWave();
+  1510→      if (lcell.cell != null && can !== couldSkip) {
+  1511→        if (this.canSkipWave()) {
+  1512→          lcell.cell.padRight(8);
+  1513→        } else {
+  1514→          lcell.cell.padRight(-42);
+  1515→        }
+  1516→        table.invalidateHierarchy();
+  1517→        couldSkip = can;
+  1518→      }
+  1519→
+  1520→      const builder: string[] = [];
+  1521→
+  1522→      // mission overrides everything (rules.mission)
+  1523→      if (state.rules.mission != null && state.rules.mission.length > 0) {
+  1524→        builder.push(state.rules.mission);
+  1525→        return builder.join('');
+  1526→      }
+  1527→
+  1528→      // objectives (MapObjectives — Java HudFragment.java L1081-1096): all
+  1529→      // qualified, non-hidden objectives' text() lines joined with
+  1530→      // "\n[white]" (UI.formatIcons per line); when the joined builder is
+  1531→      // non-empty it OVERRIDES the standard status text.
+  1532→      const objectives = objectivesRuntime.sync(state.rules);
+  1533→      if (objectives.any()) {
+  1534→        let first = true;
+  1535→        for (const obj of objectives.all) {
+  1536→          if (!obj.qualified() || obj.hidden) continue;
+  1537→
+  1538→          const text = obj.text();
+  1539→          if (text != null && text.length > 0) {
+  1540→            if (!first) builder.push('\n[white]');
+  1541→            builder.push(formatIcons(text));
+  1542→            first = false;
+  1543→          }
+  1544→        }
+  1545→        // Java TODO: "display standard status when empty objective?"
+  1546→        if (builder.length > 0) {
+  1547→          return builder.join('');
+  1548→        }
+  1549→      }
+  1550→
+  1551→      // Java HudFragment.java L1108-1110 — when unit factories are still on
+  1552→      // their activation delay (erekir campaign rules), a countdown line
+  1553→      // "[lightgray]Unit Factories Activating: [accent]{time}[white]\n" is
+  1554→      // prepended to the standard status text.
+  1555→      if (!Vars.player.team.activateUnitFactories()) {
+  1556→        builder.push('[lightgray]');
+  1557→        builder.push(bundleFormat('rules.unitfactoryactivation.objective',
+  1558→          ['[accent]' + UI.formatTime(Math.max(state.rules.unitActivationDelay(Vars.player.team) - state.tick, 0))]));
+  1559→        builder.push('[white]\n');
+  1560→      }
+  1561→
+  1562→      if (!state.rules.waves && state.rules.attackMode) {
+  1563→        const sum = Math.max(state.teams.present.reduce(
+  1564→          (acc, t) => acc + (t.team !== Vars.player.team ? t.cores.length : 0), 0), 1);
+  1565→        builder.push(sum > 1 ? enemycsf.get(sum) : enemycf.get(sum));
+  1566→        return builder.join('');
+  1567→      }
+  1568→
+  1569→      // do not show status after game over (campaign)
+  1570→      if (state.afterGameOver && state.isCampaign) {
+  1571→        return builder.join('');
+  1572→      }
+  1573→
+  1574→      if (!state.rules.waves && state.isCampaign) {
+  1575→        builder.push('[lightgray]');
+  1576→        builder.push(bundleGet('sector.curcapture'));
+  1577→      }
+  1578→
+  1579→      if (!state.rules.waves) {
+  1580→        return builder.join('');
+  1581→      }
+  1582→
+  1583→      if (state.rules.winWave > 1 && state.rules.winWave >= state.wave) {
+  1584→        builder.push(wavefc.get2(state.wave, state.rules.winWave));
+  1585→      } else {
+  1586→        builder.push(wavef.get(state.wave));
+  1587→      }
+  1588→      builder.push('\n');
+  1589→
+  1590→      if (state.enemies > 0) {
+  1591→        builder.push(state.enemies === 1 ? enemyf.get(state.enemies) : enemiesf.get(state.enemies));
+  1592→        builder.push('\n');
+  1593→      }
+  1594→
+  1595→      if (state.rules.waveTimer) {
+  1596→        builder.push(state.isWaitingWave()
+  1597→          ? bundleGet('wave.waveInProgress')
+  1598→          : waitingf.get(Math.trunc(state.wavetime / 60)));
+  1599→      } else if (state.enemies === 0) {
+  1600→        builder.push(bundleGet('waiting'));
+  1601→      }
+  1602→
+  1603→      return builder.join('');
+  1604→    }).growX().pad(8);
+  1605→
+  1606→    return table;
+  1607→  }
+  1608→
+  1609→  /** Java HudFragment.addInfoTable — payload contents + status effect icons. */
+  1610→  private addInfoTable(table: Table): void {
+  1611→    table.name = 'infotable';
+  1612→    table.left();
+  1613→
+  1614→    // payload contents (Payloadc) — payload units are not implemented in this
+  1615→    // port yet; the cell + visibility contract is kept for the future port
+  1616→    table.add().growX().colspan(2);
+  1617→    table.row();
+  1618→
+  1619→    // status effect icons (rebuilt when the player's applied set changes)
+  1620→    const statuses = new Set<string>();
+  1621→    table.table().update((t) => {
+  1622→      t.left();
+  1623→      const unit = playerUnit();
+  1624→      // statusBits() equivalent: the unit's current effects (icon found only)
+  1625→      const keys = new Set<string>();
+  1626→      if (unit != null && !unit.dead) {
+  1627→        for (const entry of (unit as unknown as { statuses?: { effect: StatusEffect }[] }).statuses ?? []) {
+  1628→          if (contentUiIconRegion('status', entry.effect.name) != null) keys.add(entry.effect.name);
+  1629→        }
+  1630→      }
+  1631→      if (keys.size !== statuses.size || [...keys].some((k) => !statuses.has(k))) {
+  1632→        t.clearChildren();
+  1633→        for (const effect of content.byType(ContentType.status) as StatusEffect[]) {
+  1634→          if (!keys.has(effect.name)) continue;
+  1635→          const region = contentUiIconRegion('status', effect.name);
+  1636→          if (region == null) continue;
+  1637→          const cell = t.add(new Image(region, 'fit'));
+  1638→          cell.size(iconMed);
+  1639→          cell.get().tooltipText = effect.localizedName;
+  1640→        }
+  1641→        statuses.clear();
+  1642→        for (const k of keys) statuses.add(k);
+  1643→      }
+  1644→    }).left();
+  1645→  }
+  1646→
+  1647→  /** HudFragment.showToast — slide-in toast at the top. The 3.5s toast
+  1648→   *  QUEUE (Java scheduleToast L728-738 + lastToast L54 + hasToast L740-742)
+  1649→   *  lives in dialogs-messages.ts — every caller reaches this popup through
+  1650→   *  its queued wrappers, so this builds the popup immediately. */
+  1651→  showToast(text: string): void {
+  1652→    this.showToastIcon(Icon.ok ?? null, text);
+  1653→  }
+  1654→
+  1655→  /** W12-R10 D4: Java notify uses Icon.info at 32 (LExecutor L1937 +
+  1656→   * HudFragment L765-766); the 1-arg showToast keeps Icon.ok (L261-266). */
+  1657→  showToastIcon(icon: Drawable | null, text: string, size = 40): void {
+  1658→    if (state.isMenu) return;
+  1659→    getSound('uiNotify').play();
+  1660→
+  1661→    const table = new Table(Styles.button);
+  1662→    table.update(() => {
+  1663→      if (state.isMenu || !this.shown) table.remove();
+  1664→    });
+  1665→    table.margin(12);
+  1666→    if (icon != null) table.add(new Image(icon)).pad(3).size(size);
+  1667→    const cell = table.add(formatIcons(text)).wrap().width(280);
+  1668→    (cell.get() as Label).setAlignment(Align.center, Align.center);
+  1669→    table.pack();
+  1670→
+  1671→    // create container table which will align and move (Java L768-769:
+  1672→    // Core.scene.table() = full-parent Table, content top-aligned).
+  1673→    const container = new Table();
+  1674→    container.setFillParent(true);
+  1675→    container.top();
+  1676→    container.touchable = 'disabled';
+  1677→
+  1678→    // Java L770-777: setTranslation(0, prefHeight) hides the toast above
+  1679→    // the top edge, then the action timeline slides it DOWN into view over
+  1680→    // 1s (Interp.fade = smoother), holds 2.5s, slides it back UP over 1s
+  1681→    // and removes it — translate, NOT the port's old alpha fade (W12-R9b
+  1682→    // C9). The port's scene is y-DOWN, so "up, off-screen" = −y.
+  1683→    const prefH = table.getPrefHeight();
+  1684→    let age = 0;
+  1685→    container.setTranslation(0, -prefH);
+  1686→    container.update(() => {
+  1687→      age += Time.delta / 60;
+  1688→      if (age < 1) {
+  1689→        container.setTranslation(0, -prefH * (1 - toastFade(age)));
+  1690→      } else if (age < 3.5) {
+  1691→        container.setTranslation(0, 0);
+  1692→      } else if (age < 4.5) {
+  1693→        container.setTranslation(0, -prefH * toastFade(age - 3.5));
+  1694→      } else {
+  1695→        container.remove();
+  1696→      }
+  1697→    });
+  1698→    container.add(table);
+  1699→    Core.scene?.add(container);
+  1700→  }
+  1701→}
+  1702→
+  1703→// ---------------------------------------------------------------------------
+  1704→// PlacementFragment (bottom-right build bar — desktop)
+  1705→// ---------------------------------------------------------------------------
+  1706→
+  1707→/**
+  1708→ * Java mindustry.ui.Displayable — the world things the info box can show
+  1709→ * (PlacementFragment.hovered()). Buildings/units/tiles implement display()
+  1710→ * in Java; here the views are PlacementFragment methods below.
+  1711→ */
+  1712→type HoverDisplay =
+  1713→  | { kind: 'building'; build: Building }
+  1714→  | { kind: 'unit'; unit: Unit }
+  1715→  | { kind: 'tile'; tile: Tile };
+  1716→
+  1717→/** Java Pal.powerBar ("ec7b4c") / Pal.items ("2ea756") — Bar colors for the
+  1718→ * hovered-building view (styles.ts is owned by another task). */
+  1719→const PalPowerBar = new Color().setHex('#ec7b4c');
+  1720→/** Java Pal.ammo (Pal.java L64, ff8947) — W13-R1 H3. */
+  1721→const PalAmmo = new Color().setHex('#ff8947');
+  1722→const PalItems = new Color().setHex('#2ea756');
+  1723→/** Java Pal.power (Pal.java L92, fbad67) — UnitFactory/Reconstructor "units" bar. */
+  1724→const PalPower = new Color().setHex('#fbad67');
+  1725→// W17-A11 (R9-10): Java Pal.lightOrange (Pal.java L54, f68021) — heat bars
+  1726→// (NuclearReactor/HeatProducer/HeatConductor/HeatCrafter/AttributeCrafter
+  1727→// efficiency) — Pal.java L54.
+  1728→const PalLightOrange = new Color().setHex('#f68021');
+  1729→// W19-A4 (item 10): Java Pal.sap (Pal.java L16, 665c9f) — VariableReactor
+  1730→// "instability" bar (flux-reactor).
+  1731→const PalSap = new Color().setHex('#665c9f');
+  1732→
+  1733→/** Java Units.getCap (Units.java L119-125) — unit cap for the team, MAX for the
+  1734→ * wave team (non-pvp or campaign) / disabled caps. */
+  1735→function unitsGetCap(team: { data(): { unitCap: number }; ignoreUnitCap?: boolean }): number {
+  1736→  // Java L121: (team == waveTeam && !pvp) || (isCampaign() && team ==
+  1737→  // waveTeam) || disableUnitCap || team.ignoreUnitCap → MAX (the campaign
+  1738→  // clause is W18-A4 — the wave team ignores the cap in campaign too).
+  1739→  if ((team === state.rules.waveTeam && !state.rules.pvp)
+  1740→    || (state.isCampaign && team === state.rules.waveTeam)
+  1741→    || state.rules.disableUnitCap || team.ignoreUnitCap) {
+  1742→    return Number.MAX_SAFE_INTEGER;
+  1743→  }
+  1744→  return Math.max(0, state.rules.unitCapVariable ? state.rules.unitCap + team.data().unitCap : state.rules.unitCap);
+  1745→}
+  1746→
+  1747→/** Java Units.getStringCap (Units.java L131-134): cap as string, ∞ at MAX. */
+  1748→function unitsStringCap(team: { data(): { unitCap: number }; ignoreUnitCap?: boolean }): string {
+  1749→  const cap = unitsGetCap(team);
+  1750→  return cap >= Number.MAX_SAFE_INTEGER - 1 ? '∞' : String(cap);
+  1751→}
+  1752→
+  1753→class PlacementFragment {
+  1754→  currentCategory: Category = Category.distribution;
+  1755→
+  1756→  private readonly selectedBlocks = new Map<Category, Block | null>();
+  1757→  private blockTable = new Table();
+  1758→  private toggler: Table | null = null;
+  1759→  private topTable = new Table();
+  1760→  private readonly categoryEmpty: boolean[] = new Array(CategoryAll.length).fill(false);
+  1761→  private menuHoverBlock: Block | null = null;
+  1762→  /** Java PlacementFragment.hover — the world Displayable under the cursor. */
+  1763→  private hover: HoverDisplay | null = null;
+  1764→  /** Java lastDisplayState / wasHovered / lastTeam — info-box refresh triggers. */
+  1765→  private lastDisplayState: unknown = null;
+  1766→  private wasHovered = false;
+  1767→  private lastTeam: unknown = null;
+  1768→  /** Rules-stamp: last (rules, sector, planet, editor) the menu was built for. */
+  1769→  private stampRules: unknown = null;
+  1770→  private stampSector: string | null = null;
+  1771→  private stampPlanet = '';
+  1772→  private stampEditor = false;
+  1773→  /** Java PlacementFragment L57-59 — the number-key block-select combo state
+  1774→   * ("<category>,<index>" / "<category>,<tens>,<ones>"). */
+  1775→  private blockSelectEnd = false;
+  1776→  private blockSelectSeq = 0;
+  1777→  private blockSelectSeqMillis = 0;
+  1778→  /** Java PlacementFragment L46 scrollPositions — per-category pane memory. */
+  1779→  private readonly scrollPositions = new Map<Category, number>();
+  1780→  /** Java PlacementFragment L60-75 blockSelect — Binding.blockSelect01..10
+  1781→   * (KeyCode num1..num0) then blockSelectLeft/Right/Up/Down (arrow keys). */
+  1782→  private static readonly BlockSelectCodes: KeyCode[] = [
+  1783→    KeyCode.num1, KeyCode.num2, KeyCode.num3, KeyCode.num4, KeyCode.num5,
+  1784→    KeyCode.num6, KeyCode.num7, KeyCode.num8, KeyCode.num9, KeyCode.num0,
+  1785→    KeyCode.left, KeyCode.right, KeyCode.up, KeyCode.down,
+  1786→  ];
+  1787→
+  1788→  constructor() {
+  1789→    // Java PlacementFragment ctor L78-96: world load resets category/selection
+  1790→    // and rebuilds the menu (campaign gating re-evaluated); research unlocks
+  1791→    // rebuild it too (newly researched blocks appear immediately).
+  1792→    Events.on(WorldLoadEvent, () => {
+  1793→      // Java defers via Core.app.post so state.rules is final on rebuild.
+  1794→      Core.app?.post(() => {
+  1795→        this.currentCategory = Category.distribution;
+  1796→        control.pickBlock(null);
+  1797→        this.rebuild();
+  1798→      });
+  1799→    });
+  1800→    Events.on(UnlockEvent, (event) => {
+  1801→      if (event.content instanceof Block) {
+  1802→        this.rebuild();
+  1803→      }
+  1804→    });
+  1805→    // PORT-ONLY (W10-A3): the staged world loader (worldLoad.run, one frame per
+  1806→    // stage) fires WorldLoadEvent in the 'contentcreate' stage BEFORE the
+  1807→    // 'Starting game' stage assigns state.rules (logic.beginRun) — so the posted
+  1808→    // rebuild above runs with the stale menu rules (sector=null → campaign
+  1809→    // gating off → every block listed) and nothing rebuilds afterwards. Java
+  1810→    // never hits this: Control.playMap (L400-410) runs rules assignment +
+  1811→    // logic.play inside one synchronous loadAnd body. PlayEvent fires from
+  1812→    // logic.play AFTER state.rules is final — re-evaluate the menu there.
+  1813→    Events.on(PlayEvent, () => {
+  1814→      Core.app?.post(() => this.rebuild());
+  1815→    });
+  1816→  }
+  1817→
+  1818→  build(parent: Group): void {
+  1819→    // the fragment reflects the CURRENT rules; the update guard below only
+  1820→    // needs to catch changes AFTER this build (stamps initialized here).
+  1821→    this.stampRules = state.rules;
+  1822→    this.stampSector = state.rules.sector;
+  1823→    this.stampPlanet = state.rules.planet;
+  1824→    this.stampEditor = state.rules.editor;
+  1825→
+  1826→    fillTable(parent, (full) => {
+  1827→      this.toggler = full;
+  1828→      full.bottom().right().setVisible(() => hudfrag.shown);
+  1829→
+  1830→      // PORT-ONLY (W10-A3) safety net for the staged world loader (see the
+  1831→      // PlayEvent note in the ctor): if the rules the menu gates on (campaign
+  1832→      // sector / planet / editor) changed since this fragment was built and no
+  1833→      // event rebuild caught it (e.g. in-place rules mutations), rebuild next
+  1834→      // frame. Cheap reference/field compares; no-op in the steady state.
+  1835→      full.update(() => {
+  1836→        if (
+  1837→          this.stampRules !== state.rules ||
+  1838→          this.stampSector !== state.rules.sector ||
+  1839→          this.stampPlanet !== state.rules.planet ||
+  1840→          this.stampEditor !== state.rules.editor
+  1841→        ) {
+  1842→          this.stampRules = state.rules;
+  1843→          this.stampSector = state.rules.sector;
+  1844→          this.stampPlanet = state.rules.planet;
+  1845→          this.stampEditor = state.rules.editor;
+  1846→          Core.app?.post(() => this.rebuild());
+  1847→        }
+  1848→      });
+  1849→
+  1850→      full.table((frame) => {
+  1851→        // top table with hover info (visible only while relevant — Java
+  1852→        // hasInfoBox; the old port rendered an empty buttonEdge2 box always).
+  1853→        // Java PlacementFragment.java L341-345: the content table is a NEW
+  1854→        // inner table whose update lambda REFILLS ITSELF (the lambda param
+  1855→        // `topTable` SHADOWS the field) — the inner table is never removed,
+  1856→        // so the per-frame refresh loop survives its own clear().
+  1857→        const topCell = frame.table(Styles.buttonEdge2, (top) => {
+  1858→          this.topTable = top;
+  1859→          top.add(new Table()).growX().update((inner) => {
+  1860→            if (inner instanceof Table) this.rebuildTopTable(inner);
+  1861→          });
+  1862→        }).colspan(3).fillX();
+  1863→        topCell.visible(() => this.hasInfoBox());
+  1864→        topCell.touchable('enabled');
+  1865→        frame.row();
+  1866→
+  1867→        frame.add(new Image(Styles.whiteui)).color(Pal.gray).colspan(3).height(4).growX();
+  1868→        frame.row();
+  1869→
+  1870→        const blockCatTable = new Table();
+  1871→
+  1872→        // blocks pane (left) + input table
+  1873→        const blocksCell = blockCatTable.table(Styles.pane2, (blocksSelect) => {
+  1874→          blocksSelect.margin(4).marginTop(0);
+  1875→          this.blockPane = new ScrollPane((() => {
+  1876→            this.blockTable = new Table();
+  1877→            return this.blockTable;
+  1878→          })(), Styles.smallPane);
+  1879→          // W17-A2 audit: Java never calls setFadeScrollBars(false) here — removed
+  1880→          // (port-addition left a stray always-on scrollbar = the "torn strip").
+  1881→          // W17-A13 (R9-8 root cause): Java PlacementFragment.java L679-686 —
+  1882→          // the pane's per-frame update RELEASES the scene scroll focus once
+  1883→          // the cursor is no longer over it (`if(pane.hasScroll()){ Element
+  1884→          // result = Core.scene.getHoverElement(); if(result == null ||
+  1885→          // !result.isDescendantOf(pane)) Core.scene.setScrollFocus(null); }`).
+  1886→          // Without this, merely moving the mouse across the build menu
+  1887→          // (ScrollPane enter → requestScroll, ScrollPane.java L81-83) left
+  1888→          // scrollFocus set forever → scene.hasScroll() stayed true → the
+  1889→          // DesktopInput L478 wheel-zoom gate (`!Core.scene.hasScroll()`)
+  1890→          // blocked zoom permanently (intermittent "zoom randomly stops").
+  1891→          this.blockPane.update(() => {
+  1892→            const pane = this.blockPane;
+  1893→            if (pane == null) return;
+  1894→            if (pane.hasScroll()) {
+  1895→              const scene = Core.scene;
+  1896→              if (scene == null) return;
+  1897→              const result = scene.getHoverElement();
+  1898→              if (result == null || !result.isDescendantOf(pane)) {
+  1899→                scene.setScrollFocus(null);
+  1900→              }
+  1901→            }
+  1902→          });
+  1903→          blocksSelect.add(this.blockPane).height(194).grow();
+  1904→          blocksSelect.row();
+  1905→          const inputCell = blocksSelect.table((t) => {
+  1906→            t.add(new Image(Styles.whiteui)).color(Pal.gray).height(4).colspan(4).growX();
+  1907→            t.row();
+  1908→            this.buildPlacementUI(t);
+  1909→          }).growX();
+  1910→          inputCell.get().name = 'inputTable';
+  1911→        }).fillY().bottom();
+  1912→        blocksCell.get().touchable = 'enabled';
+  1913→
+  1914→        // categories (right, 2-column grid)
+  1915→        const catsCell = blockCatTable.table((categories) => {
+  1916→          categories.bottom();
+  1917→          const spacerImage = new Image(Styles.black6);
+  1918→          // Java PlacementFragment.java L698-701: threshold/height use Scl.scl(3f)
+  1919→          const scl3 = Scl.sclx(3);
+  1920→          spacerImage.draw = (batch: SpriteBatch): void => {
+  1921→            if (spacerImage.height <= scl3) return;
+  1922→            Styles.black6.draw(batch, spacerImage.x, spacerImage.y, spacerImage.width, spacerImage.height - scl3);
+  1923→          };
+  1924→          categories.add(spacerImage).colspan(2).growX().growY().padTop(-3);
+  1925→          categories.row();
+  1926→          categories.defaults().size(50);
+  1927→
+  1928→          const group = new ButtonGroup<ImageButton>();
+  1929→
+  1930→          for (const cat of CategoryAll) {
+  1931→            this.categoryEmpty[cat] = this.getUnlockedByCategory(cat).length === 0;
+  1932→          }
+  1933→
+  1934→          let needsAssign = this.categoryEmpty[this.currentCategory];
+  1935→          let f = 0;
+  1936→          // Java getCategories(): empty categories sort to the END of the grid
+  1937→          for (const cat of [...CategoryAll].sort((a, b) => Number(this.categoryEmpty[a]) - Number(this.categoryEmpty[b]))) {
+  1938→            if (f++ % 2 === 0) categories.row();
+  1939→
+  1940→            if (this.categoryEmpty[cat]) {
+  1941→              categories.add(new Image(Styles.black6));
+  1942→              continue;
+  1943→            }
+  1944→
+  1945→            if (needsAssign) {
+  1946→              this.currentCategory = cat;
+  1947→              needsAssign = false;
+  1948→            }
+  1949→
+  1950→            const icon = Icon.icons.get(Category[cat]) ?? Icon.admin ?? null;
+  1951→            const btn = new ImageButton(icon, Styles.clearTogglei);
+  1952→            btn.clicked(() => {
+  1953→              this.currentCategory = cat;
+  1954→              // Java: switching category while a block is selected re-selects
+  1955→              // this category's remembered (or first unlocked) block
+  1956→              if (control.selectedBlock() != null) {
+  1957→                control.pickBlock(this.getSelectedBlock(cat));
+  1958→              }
+  1959→              this.rebuildCategory();
+  1960→            });
+  1961→            btn.update(() => btn.setChecked(this.currentCategory === cat));
+  1962→            btn.name = `category-${Category[cat]}`;
+  1963→            categories.add(btn);
+  1964→            group.add(btn);
+  1965→          }
+  1966→        }).fillY().bottom();
+  1967→        catsCell.get().touchable = 'enabled';
+  1968→
+  1969→        // W17-A7 (R9-17): Java PlacementFragment.java L442-460 + L741 — the
+  1970→        // block-category table and the command table (input/commandmode.ts,
+  1971→        // the L443-673 fragment) swap inside a mainStack whenever command
+  1972→        // mode toggles; L452-455's hack forces the command table to the
+  1973→        // block menu's pixel width.
+  1974→        const commandTable = buildCommandTable();
+  1975→        const mainStack = new Stack();
+  1976→        let wasCommandMode = false;
+  1977→        mainStack.update(() => {
+  1978→          const cm = inputControl.input.commandMode;
+  1979→          if (cm !== wasCommandMode) {
+  1980→            mainStack.clearChildren();
+  1981→            mainStack.addChild(cm ? commandTable : blockCatTable);
+  1982→            if (cm) applyCommandTableWidthHack(commandTable, blockCatTable);
+  1983→            wasCommandMode = cm;
+  1984→          }
+  1985→        });
+  1986→        frame.add(mainStack).colspan(3).fill();
+  1987→        frame.row();
+  1988→        mainStack.add(blockCatTable); // Java L741 — the initial stack child
+  1989→
+  1990→        this.rebuildCategory();
+  1991→
+  1992→        // Java PlacementFragment.java L744-748 — the per-frame grid update
+  1993→        // (middle-click eyedropper, number-key block-select combo, comma/
+  1994→        // period category cycling, F1 block info). A true return re-renders
+  1995→        // the current category's block grid (Java rebuildCategory.run()).
+  1996→        frame.update(() => {
+  1997→          if (!inputControl.input.commandMode && this.gridUpdate()) {
+  1998→            this.rebuildCategory();
+  1999→          }
+  2000→        });
+
+[showing lines 1-2000 of 3524; use offset=2001 with limit to continue reading]

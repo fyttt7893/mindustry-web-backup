@@ -1,0 +1,802 @@
+     1→/**
+     2→ * content-parser.ts — JSON content-pack parser (items / liquids / blocks /
+     3→ * bullets) for the web mod loader.
+     4→ *
+     5→ * Java reference: mindustry.mod.ContentParser (v159.7) + Mods#loadContent
+     6→ * (Mods.java L865-928):
+     7→ * - Folders: content/<type.name>s/ (lower-case, pluralized — Mods.java
+     8→ *   L875-877 `lower + (lower.endsWith("s") ? "" : "s")`), every .json/.hjson
+     9→ *   file, sorted per-mod by file name (LoadRun.compareTo L856-862).
+    10→ * - Two-phase parse (ContentParser.parse L1024-1054 + read()/finishParsing()
+    11→ *   L964-1014): ALL content instances are created + registered first, then
+    12→ *   their fields are read — cross references (block → bullet/item) resolve
+    13→ *   regardless of file order. Mirrored by `createPass` + `readPass` below.
+    14→ * - Content names are prefixed `<modname>-<name>` (block L592, item helper
+    15→ *   L931, liquid L710); a JSON entry whose name matches VANILLA content of
+    16→ *   the same type PATCHES it instead (locate L1100-1103).
+    17→ * - readBundle (L939-961): JSON "name"/"description" fields become bundle
+    18→ *   keys `<type>.<contentName>.name/.description` and are removed.
+    19→ * - readFields (L1265-1330): unknown fields produce a warning, never a
+    20→ *   crash; "requirements"-style string forms ("copper/25", L467-470) are
+    21→ *   accepted.
+    22→ * - Block specifics (L578-616): "type" resolves the Block subclass
+    23→ *   (default "Block", L592); `requirements` + hidden buildVisibility ⇒
+    24→ *   shown (L610-612); size cap maxBlockSize=12 (L605-606).
+    25→ * - Bullet (L186-190): "type" resolves the BulletType subclass, default
+    26→ *   BasicBulletType.
+    27→ *
+    28→ * Port deviations (documented, see W21-A9.md):
+    29→ * - Java resolves block/bullet subclasses from ClassMap (any of ~200 game
+    30→ *   classes). The port maps the common content-pack types explicitly
+    31→ *   (BLOCK_TYPES / BULLET_TYPES below); unknown types fall back to the base
+    32→ *   class with a warning instead of failing the mod.
+    33→ * - Behaviors: the vanilla content wave attaches Buildings in
+    34→ *   world/blocks/apply.ts; the loader attaches the matching Build class for
+    35→ *   the mapped families (crafter/conveyor/turret/generator/pump/storage…),
+    36→ *   mirroring apply.ts's `attach()` flags.
+    37→ * - Not parsed (out of P0 scope): units, weathers, planets, statuses,
+    38→ *   effects, scheme-meshes, mod dependencies. Files are counted + skipped.
+    39→ */
+    40→
+    41→import { ContentType, content } from '@/game/mindustry/core/content';
+    42→import { Color } from '@/game/arc/graphics/color';
+    43→import { Core } from '@/game/core';
+    44→import { bundle } from '@/game/mindustry/core/bundles';
+    45→import { Item, Liquid, CellLiquid, ItemStack, StatusEffect } from '@/game/mindustry/type/types';
+    46→import { StatusEffects } from '@/game/mindustry/content/statuses';
+    47→import {
+    48→  Block,
+    49→  Category,
+    50→  BuildVisibility,
+    51→  BlockGroup,
+    52→} from '@/game/mindustry/world/block';
+    53→import {
+    54→  GenericCrafter,
+    55→  AttributeCrafter,
+    56→  HeatCrafter,
+    57→  WallBlock,
+    58→  DoorBlock,
+    59→  ConveyorBlock,
+    60→  JunctionBlock,
+    61→  RouterBlock,
+    62→  SorterBlock,
+    63→  OverflowGateBlock,
+    64→  ItemBridgeBlock,
+    65→  DirectionBridgeBlock,
+    66→  DirectionLiquidBridgeBlock,
+    67→  ItemTurretBlock,
+    68→  PowerTurretBlock,
+    69→  LaserTurretBlock,
+    70→  LiquidTurretBlock,
+    71→  ContinuousTurretBlock,
+    72→  ContinuousLiquidTurretBlock,
+    73→  TractorBeamTurretBlock,
+    74→  PointDefenseTurretBlock,
+    75→  BuildTurretBlock,
+    76→  BatteryBlock,
+    77→  ConsumeGeneratorBlock,
+    78→  ThermalGeneratorBlock,
+    79→  SolarGeneratorBlock,
+    80→  HeaterGeneratorBlock,
+    81→  PowerNodeBlock,
+    82→  PowerDiodeBlock,
+    83→  BeamNodeBlock,
+    84→  LightBlockDef,
+    85→  NuclearReactorBlock,
+    86→  ImpactReactorBlock,
+    87→  VariableReactorBlock,
+    88→  PumpBlock,
+    89→  SolidPumpBlock,
+    90→  FrackerBlock,
+    91→  ConduitBlock,
+    92→  LiquidBlockDef,
+    93→  LiquidRouterBlock,
+    94→  LiquidJunctionBlock,
+    95→  LiquidBridgeBlock,
+    96→  StorageBlock,
+    97→  CoreBlockDef,
+    98→  UnloaderBlock,
+    99→  GenericDrill,
+   100→  BeamDrillBlock,
+   101→  BurstDrillBlock,
+   102→  SeparatorBlock,
+   103→  WallCrafterBlock,
+   104→  HeatProducerBlock,
+   105→  HeatConductorBlock,
+   106→  IncineratorBlock,
+   107→  ItemIncineratorBlock,
+   108→  FloorBlock,
+   109→  OverlayFloorBlock,
+   110→  ShallowLiquidBlock,
+   111→  OreBlock,
+   112→  SteamVentBlock,
+   113→  StaticWallBlock,
+   114→  TallBlockDef,
+   115→  TreeBlockDef,
+   116→  SeaBushBlock,
+   117→  SeaweedBlock,
+   118→  PropBlock,
+   119→  CliffBlock,
+   120→  ColoredWallBlock,
+   121→  StaticPropBlock,
+   122→  StaticTreeBlock,
+   123→  RemoveWallBlock,
+   124→  RemoveOreBlock,
+   125→  ColoredFloorBlock,
+   126→  EmptyFloorBlock,
+   127→  RuneOverlayBlock,
+   128→  MendProjectorBlock,
+   129→  OverdriveProjectorBlock,
+   130→  ForceProjectorBlock,
+   131→  RegenProjectorBlock,
+   132→  ShockwaveTowerBlock,
+   133→  ShieldWallBlock,
+   134→  BaseShieldBlock,
+   135→  ShockMineBlock,
+   136→  RadarBlock,
+   137→  AutoDoorBlock,
+   138→  StackConveyorBlock,
+   139→  DuctBlock,
+   140→  DuctRouterBlock,
+   141→  DuctBridgeBlock,
+   142→  OverflowDuctBlock,
+   143→  DirectionalUnloaderBlock,
+   144→  MassDriverBlock,
+   145→  ItemSourceBlock,
+   146→  LiquidSourceBlock,
+   147→  ItemVoidBlock,
+   148→  LiquidVoidBlock,
+   149→  PowerSourceBlock,
+   150→  PowerVoidBlock,
+   151→  UnitFactoryBlock,
+   152→  ReconstructorBlock,
+   153→  UnitAssemblerBlock,
+   154→  UnitAssemblerModuleBlock,
+   155→  RepairTowerBlock,
+   156→  RepairTurretBlock,
+   157→  UnitCargoLoaderBlock,
+   158→  UnitCargoUnloadPointBlock,
+   159→  PayloadConveyorBlock,
+   160→  PayloadRouterBlock,
+   161→  PayloadDeconstructorBlock,
+   162→  PayloadMassDriverBlock,
+   163→  LogicBlockDef,
+   164→  MemoryBlockDef,
+   165→  MessageBlockDef,
+   166→  SwitchBlockDef,
+   167→  LogicDisplayBlock,
+   168→  TileableLogicDisplayBlock,
+   169→  CanvasBlockDef,
+   170→  LaunchPadBlock,
+   171→  LandingPadBlock,
+   172→  AcceleratorBlock,
+   173→  ThrusterBlock,
+   174→  TargetDummyBlock,
+   175→  LiquidStack,
+   176→  ConsumeItemFlammableDef,
+   177→  ConsumeItemRadioactiveDef,
+   178→  ConsumeItemExplodeDef,
+   179→  ConsumeCoolantDef,
+   180→  ConsumeLiquidsDef,
+   181→  type AmmoData,
+   182→} from '@/game/mindustry/content/blocks-def';
+   183→import {
+   184→  BasicBulletType,
+   185→  ArtilleryBulletType,
+   186→  MissileBulletType,
+   187→  FlakBulletType,
+   188→} from '@/game/mindustry/entities/bullets';
+   189→import { parseModJson } from './manifest';
+   190→import type { ZipArchive } from './zip-reader';
+   191→
+   192→// ---------------------------------------------------------------------------
+   193→// result types
+   194→// ---------------------------------------------------------------------------
+   195→
+   196→export interface ContentFileError {
+   197→  file: string;
+   198→  error: string;
+   199→}
+   200→
+   201→/** Per-mod content registration report (surfaced in the ModsDialog + smoke). */
+   202→export interface ContentParseResult {
+   203→  items: number;
+   204→  liquids: number;
+   205→  blocks: number;
+   206→  bullets: number;
+   207→  /** vanilla content entries patched by this mod (name list). */
+   208→  patched: string[];
+   209→  /** content types present in the zip but skipped by this loader. */
+   210→  skipped: Record<string, number>;
+   211→  sprites: number;
+   212→  /** sounds/*.ogg|mp3|wav decoded + registered (W23-G). */
+   213→  sounds: number;
+   214→  bundleKeys: number;
+   215→  scripts: string[];
+   216→  errors: ContentFileError[];
+   217→  warnings: string[];
+   218→}
+   219→
+   220→export function emptyParseResult(): ContentParseResult {
+   221→  return {
+   222→    items: 0, liquids: 0, blocks: 0, bullets: 0,
+   223→    patched: [], skipped: {}, sprites: 0, sounds: 0, bundleKeys: 0, scripts: [],
+   224→    errors: [], warnings: [],
+   225→  };
+   226→}
+   227→
+   228→/** Java Mods.metaFiles L34 (content mods): metadata file names, priority order. */
+   229→export const META_FILES = ['mod.json', 'mod.hjson', 'mod.hmeta'] as const;
+   230→
+   231→/** Finds + parses the manifest of an archive (Mods.findMeta + loadMod L1085). */
+   232→export function findManifestEntry(archive: ZipArchive): { name: string; text: string } | null {
+   233→  for (const name of META_FILES) {
+   234→    const entry = archive.getRooted(name) ?? archive.get(name);
+   235→    if (entry != null) return { name, text: new TextDecoder().decode(entry.data) };
+   236→  }
+   237→  return null;
+   238→}
+   239→
+   240→// ---------------------------------------------------------------------------
+   241→// shared field-reading helpers
+   242→// ---------------------------------------------------------------------------
+   243→
+   244→/** Java Strings.stripColors-equivalent colors for logs only; field copy. */
+   245→function warnOnce(result: ContentParseResult, message: string): void {
+   246→  if (result.warnings.length < 64) result.warnings.push(message);
+   247→}
+   248→
+   249→/** Java ContentParser.readFields L1281 — unknown fields warn, never throw. */
+   250→function unknownField(result: ContentParseResult, file: string, field: string, kind: string): void {
+   251→  warnOnce(result, `[${file}] Unknown field '${field}' for ${kind} (ignored)`);
+   252→}
+   253→
+   254→function num(value: unknown, fallback: number): number {
+   255→  if (typeof value === 'number' && Number.isFinite(value)) return value;
+   256→  if (typeof value === 'string') {
+   257→    const parsed = Number(value);
+   258→    if (Number.isFinite(parsed) && value.trim().length > 0) return parsed;
+   259→  }
+   260→  return fallback;
+   261→}
+   262→
+   263→function bool(value: unknown, fallback: boolean): boolean {
+   264→  if (typeof value === 'boolean') return value;
+   265→  if (value === 'true') return true;
+   266→  if (value === 'false') return false;
+   267→  return fallback;
+   268→}
+   269→
+   270→/** Java Color.valueOf — hex strings with optional '#', 6 or 8 digits. */
+   271→function color(value: unknown, fallback: Color): Color {
+   272→  if (typeof value === 'string') {
+   273→    try {
+   274→      return new Color().setHex(value);
+   275→    } catch {
+   276→      return fallback;
+   277→    }
+   278→  }
+   279→  return fallback;
+   280→}
+   281→
+   282→function itemByName(name: string): Item | null {
+   283→  return content.getByName<Item>(ContentType.item, name);
+   284→}
+   285→
+   286→function liquidByName(name: string): Liquid | null {
+   287→  return content.getByName<Liquid>(ContentType.liquid, name);
+   288→}
+   289→
+   290→function statusByName(name: string): StatusEffect | null {
+   291→  const direct = content.getByName<StatusEffect>(ContentType.status, name);
+   292→  if (direct != null) return direct;
+   293→  const field = (StatusEffects as unknown as Record<string, unknown>)[name];
+   294→  return field instanceof StatusEffect ? field : null;
+   295→}
+   296→
+   297→/** ContentParser.readBundle (L939-961): "name"/"description" → bundle keys. */
+   298→function readBundleFields(
+   299→  type: string, contentName: string, value: Record<string, unknown>, result: ContentParseResult,
+   300→): void {
+   301→  const key = `${type}.${contentName}`;
+   302→  if (typeof value['name'] === 'string' && !bundle.has(`${key}.name`)) {
+   303→    bundle.properties.set(`${key}.name`, value['name']);
+   304→    result.bundleKeys++;
+   305→  }
+   306→  delete value['name'];
+   307→  if (typeof value['description'] === 'string' && !bundle.has(`${key}.description`)) {
+   308→    bundle.properties.set(`${key}.description`, value['description']);
+   309→    result.bundleKeys++;
+   310→  }
+   311→  delete value['description'];
+   312→  if (typeof value['details'] === 'string' && !bundle.has(`${key}.details`)) {
+   313→    bundle.properties.set(`${key}.details`, value['details']);
+   314→    result.bundleKeys++;
+   315→  }
+   316→  delete value['details'];
+   317→}
+   318→
+   319→/** Content reference resolution (Java ContentParser.locate L1100-1103):
+   320→ *  exact name (vanilla or already-registered) → <mod>-prefixed name. */
+   321→function resolveItem(name: string, mod: string): Item | null {
+   322→  return itemByName(name) ?? itemByName(`${mod}-${name}`);
+   323→}
+   324→
+   325→function resolveLiquid(name: string, mod: string): Liquid | null {
+   326→  return liquidByName(name) ?? liquidByName(`${mod}-${name}`);
+   327→}
+   328→
+   329→function resolveStatus(name: string, mod: string): StatusEffect | null {
+   330→  return statusByName(name) ?? statusByName(`${mod}-${name}`);
+   331→}
+   332→
+   333→/** Java "copper/25" string ItemStack form (ContentParser L467-470) + object/array forms. */
+   334→function parseItemStack(
+   335→  value: unknown, mod: string, file: string, result: ContentParseResult,
+   336→): ItemStack | null {
+   337→  if (typeof value === 'string') {
+   338→    const slash = value.indexOf('/');
+   339→    if (slash !== -1) {
+   340→      const item = resolveItem(value.slice(0, slash).trim(), mod);
+   341→      const amount = Number.parseInt(value.slice(slash + 1).trim(), 10);
+   342→      if (item != null && Number.isFinite(amount)) return new ItemStack(item, amount);
+   343→    }
+   344→    warnOnce(result, `[${file}] Invalid item stack '${value}'`);
+   345→    return null;
+   346→  }
+   347→  if (value !== null && typeof value === 'object') {
+   348→    const rec = value as Record<string, unknown>;
+   349→    const item = typeof rec['item'] === 'string' ? resolveItem(rec['item'], mod) : null;
+   350→    const amount = num(rec['amount'], 0);
+   351→    if (item != null) return new ItemStack(item, amount);
+   352→    warnOnce(result, `[${file}] Invalid item stack (unknown item '${String(rec['item'])}')`);
+   353→  }
+   354→  return null;
+   355→}
+   356→
+   357→function parseItemStackArray(value: unknown, mod: string, file: string, result: ContentParseResult): ItemStack[] {
+   358→  if (!Array.isArray(value)) return [];
+   359→  const out: ItemStack[] = [];
+   360→  for (const entry of value) {
+   361→    const stack = parseItemStack(entry, mod, file, result);
+   362→    if (stack != null) out.push(stack);
+   363→  }
+   364→  return out;
+   365→}
+   366→
+   367→// ---------------------------------------------------------------------------
+   368→// block "type" → port class map (Java ClassMap resolution subset)
+   369→// ---------------------------------------------------------------------------
+   370→
+   371→type BlockCtor = new (name: string) => Block;
+   372→
+   373→/** JSON "type" value → port Block subclass.
+   374→ *
+   375→ *  Java reference: ContentParser.resolve (L1433-1458) looks the name up in
+   376→ *  ClassMap.classes (~200 block classes); the port maps the classes it has
+   377→ *  1:1 in blocks-def.ts. resolveBlockType() below applies Java's
+   378→ *  capitalize-first-letter fallback (L1438: `Character.isLowerCase(...)
+   379→ *  ? Strings.capitalize(base) : base`) so mods writing `itemTurret` / `floor`
+   380→ *  resolve like Java. Unknown types fall back to base Block with a warning
+   381→ *  (Java: resolve() defaults to the passed base class with a warn, L1453-1455). */
+   382→const BLOCK_TYPES: Record<string, BlockCtor> = {
+   383→  Block,
+   384→  GenericCrafter,
+   385→  AttributeCrafter,
+   386→  HeatCrafter,
+   387→  SolidCrafter: GenericCrafter, // pre-v7 alias, no separate port class
+   388→  Wall: WallBlock,
+   389→  ArmorWall: WallBlock,
+   390→  StaticWall: StaticWallBlock,
+   391→  ColoredWall: ColoredWallBlock,
+   392→  ShieldWall: ShieldWallBlock,
+   393→  BaseShield: BaseShieldBlock,
+   394→  RemoveWall: RemoveWallBlock,
+   395→  ShockMine: ShockMineBlock,
+   396→  Door: DoorBlock,
+   397→  AutoDoor: AutoDoorBlock,
+   398→  TallBlock: TallBlockDef,
+   399→  TreeBlock: TreeBlockDef,
+   400→  StaticTree: StaticTreeBlock,
+   401→  StaticProp: StaticPropBlock,
+   402→  Prop: PropBlock,
+   403→  Cliff: CliffBlock,
+   404→  SeaBush: SeaBushBlock,
+   405→  Seaweed: SeaweedBlock,
+   406→  Conveyor: ConveyorBlock,
+   407→  ArmoredConveyor: ConveyorBlock,
+   408→  StackConveyor: StackConveyorBlock,
+   409→  Duct: DuctBlock,
+   410→  DuctRouter: DuctRouterBlock,
+   411→  DuctBridge: DuctBridgeBlock,
+   412→  DuctJunction: JunctionBlock,
+   413→  OverflowDuct: OverflowDuctBlock,
+   414→  Junction: JunctionBlock,
+   415→  Router: RouterBlock,
+   416→  Sorter: SorterBlock,
+   417→  OverflowGate: OverflowGateBlock,
+   418→  ItemBridge: ItemBridgeBlock,
+   419→  BufferedItemBridge: ItemBridgeBlock,
+   420→  DirectionBridge: DirectionBridgeBlock,
+   421→  DirectionLiquidBridge: DirectionLiquidBridgeBlock,
+   422→  MassDriver: MassDriverBlock,
+   423→  DirectionalUnloader: DirectionalUnloaderBlock,
+   424→  Unloader: UnloaderBlock,
+   425→  ItemSource: ItemSourceBlock,
+   426→  LiquidSource: LiquidSourceBlock,
+   427→  ItemVoid: ItemVoidBlock,
+   428→  LiquidVoid: LiquidVoidBlock,
+   429→  ItemTurret: ItemTurretBlock,
+   430→  PowerTurret: PowerTurretBlock,
+   431→  LaserTurret: LaserTurretBlock,
+   432→  LiquidTurret: LiquidTurretBlock,
+   433→  ContinuousTurret: ContinuousTurretBlock,
+   434→  ContinuousLiquidTurret: ContinuousLiquidTurretBlock,
+   435→  TractorBeamTurret: TractorBeamTurretBlock,
+   436→  PointDefenseTurret: PointDefenseTurretBlock,
+   437→  BuildTurret: BuildTurretBlock,
+   438→  Battery: BatteryBlock,
+   439→  ConsumeGenerator: ConsumeGeneratorBlock,
+   440→  ThermalGenerator: ThermalGeneratorBlock,
+   441→  SolarGenerator: SolarGeneratorBlock,
+   442→  HeaterGenerator: HeaterGeneratorBlock,
+   443→  PowerNode: PowerNodeBlock,
+   444→  LongPowerNode: PowerNodeBlock,
+   445→  PowerDiode: PowerDiodeBlock,
+   446→  BeamNode: BeamNodeBlock,
+   447→  LightBlock: LightBlockDef,
+   448→  NuclearReactor: NuclearReactorBlock,
+   449→  ImpactReactor: ImpactReactorBlock,
+   450→  VariableReactor: VariableReactorBlock,
+   451→  PowerSource: PowerSourceBlock,
+   452→  PowerVoid: PowerVoidBlock,
+   453→  Pump: PumpBlock,
+   454→  SolidPump: SolidPumpBlock,
+   455→  Fracker: FrackerBlock,
+   456→  Conduit: ConduitBlock,
+   457→  ArmoredConduit: ConduitBlock,
+   458→  LiquidBlock: LiquidBlockDef,
+   459→  LiquidRouter: LiquidRouterBlock,
+   460→  LiquidJunction: LiquidJunctionBlock,
+   461→  LiquidBridge: LiquidBridgeBlock,
+   462→  StorageBlock: StorageBlock,
+   463→  CoreBlock: CoreBlockDef,
+   464→  Drill: GenericDrill,
+   465→  BeamDrill: BeamDrillBlock,
+   466→  BurstDrill: BurstDrillBlock,
+   467→  Separator: SeparatorBlock,
+   468→  WallCrafter: WallCrafterBlock,
+   469→  HeatProducer: HeatProducerBlock,
+   470→  HeatConductor: HeatConductorBlock,
+   471→  Incinerator: IncineratorBlock,
+   472→  ItemIncinerator: ItemIncineratorBlock,
+   473→  Floor: FloorBlock,
+   474→  OverlayFloor: OverlayFloorBlock,
+   475→  ShallowLiquid: ShallowLiquidBlock,
+   476→  OreBlock: OreBlock,
+   477→  SteamVent: SteamVentBlock,
+   478→  ColoredFloor: ColoredFloorBlock,
+   479→  EmptyFloor: EmptyFloorBlock,
+   480→  RuneOverlay: RuneOverlayBlock,
+   481→  MendProjector: MendProjectorBlock,
+   482→  OverdriveProjector: OverdriveProjectorBlock,
+   483→  ForceProjector: ForceProjectorBlock,
+   484→  RegenProjector: RegenProjectorBlock,
+   485→  ShockwaveTower: ShockwaveTowerBlock,
+   486→  Radar: RadarBlock,
+   487→  UnitFactory: UnitFactoryBlock,
+   488→  Reconstructor: ReconstructorBlock,
+   489→  UnitAssembler: UnitAssemblerBlock,
+   490→  UnitAssemblerModule: UnitAssemblerModuleBlock,
+   491→  RepairTower: RepairTowerBlock,
+   492→  RepairTurret: RepairTurretBlock,
+   493→  UnitCargoLoader: UnitCargoLoaderBlock,
+   494→  UnitCargoUnloadPoint: UnitCargoUnloadPointBlock,
+   495→  PayloadConveyor: PayloadConveyorBlock,
+   496→  PayloadRouter: PayloadRouterBlock,
+   497→  PayloadDeconstructor: PayloadDeconstructorBlock,
+   498→  PayloadMassDriver: PayloadMassDriverBlock,
+   499→  LogicBlock: LogicBlockDef,
+   500→  MemoryBlock: MemoryBlockDef,
+   501→  MessageBlock: MessageBlockDef,
+   502→  SwitchBlock: SwitchBlockDef,
+   503→  LogicDisplay: LogicDisplayBlock,
+   504→  TileableLogicDisplay: TileableLogicDisplayBlock,
+   505→  CanvasBlock: CanvasBlockDef,
+   506→  LaunchPad: LaunchPadBlock,
+   507→  LandingPad: LandingPadBlock,
+   508→  Accelerator: AcceleratorBlock,
+   509→  Thruster: ThrusterBlock,
+   510→  TargetDummy: TargetDummyBlock,
+   511→};
+   512→
+   513→/** Java ContentParser.resolve (L1433-1458): capitalize a lower-case first
+   514→ *  letter before the ClassMap lookup (L1438), warn + default when unknown
+   515→ *  (L1453-1455 — Java defaults to the passed base class, here Block). */
+   516→function resolveBlockType(typeName: string, file: string, result: ContentParseResult): string {
+   517→  let key = typeName;
+   518→  if (key.length > 0 && key[0] === key[0]!.toLowerCase() && key[0] !== key[0]!.toUpperCase()) {
+   519→    key = key[0]!.toUpperCase() + key.slice(1);
+   520→  }
+   521→  if (key in BLOCK_TYPES) return key;
+   522→  warnOnce(result, `[${file}] Unknown block type '${typeName}' — using base Block (Java: class resolution)`);
+   523→  return 'Block';
+   524→}
+   525→
+   526→/** Bullet "type" → port BulletType subclass (default BasicBulletType, Java L186).
+   527→ *  Laser bullet classes extend BulletType (not BasicBulletType) and fall
+   528→ *  back to BasicBulletType with a warning — documented limitation. */
+   529→const BULLET_TYPES: Record<string, new (speed?: number, damage?: number, sprite?: string) => BasicBulletType> = {
+   530→  BasicBulletType,
+   531→  ArtilleryBulletType,
+   532→  MissileBulletType,
+   533→  FlakBulletType,
+   534→};
+   535→/** Behavior families: attach the port's Build class (apply.ts attach pattern). */
+   536→type BehaviorFamily =
+   537→  | 'crafter' | 'conveyor' | 'junction' | 'router' | 'sorter' | 'bridge'
+   538→  | 'item-turret' | 'power-turret' | 'laser-turret' | 'liquid-turret'
+   539→  | 'battery' | 'consume-generator' | 'thermal-generator' | 'solar-generator'
+   540→  | 'power-node' | 'pump' | 'solid-pump' | 'conduit' | 'liquid-router' | 'liquid-junction'
+   541→  | 'liquid-bridge' | 'storage' | 'core' | 'unloader'
+   542→  | 'drill' | 'beam-drill' | 'burst-drill' | 'separator' | 'wall-crafter'
+   543→  | 'heat-crafter' | 'heat-producer' | 'heat-conductor' | 'heater-generator'
+   544→  | 'variable-reactor' | 'nuclear-reactor' | 'power-diode'
+   545→  | 'mend-projector' | 'overdrive-projector' | 'force-projector'
+   546→  | 'shockwave-tower' | 'radar' | 'repair-tower'
+   547→  | 'duct' | 'duct-router' | 'duct-junction' | 'overflow-duct'
+   548→  | 'stack-conveyor' | 'mass-driver'
+   549→  | 'logic' | 'memory' | 'message' | 'switch'
+   550→  | 'launch-pad' | 'accelerator' | 'unit-factory' | 'reconstructor'
+   551→  | 'item-source' | 'liquid-source' | 'item-void' | 'power-source';
+   552→
+   553→const TYPE_BEHAVIOR: Record<string, BehaviorFamily> = {
+   554→  GenericCrafter: 'crafter', AttributeCrafter: 'crafter', HeatCrafter: 'heat-crafter', SolidCrafter: 'crafter',
+   555→  Conveyor: 'conveyor', ArmoredConveyor: 'conveyor',
+   556→  Junction: 'junction', Router: 'router', Sorter: 'sorter', OverflowGate: 'router',
+   557→  ItemBridge: 'bridge', BufferedItemBridge: 'bridge', DuctBridge: 'bridge',
+   558→  DuctJunction: 'junction',
+   559→  ItemTurret: 'item-turret', PowerTurret: 'power-turret', LaserTurret: 'laser-turret', LiquidTurret: 'liquid-turret',
+   560→  Battery: 'battery',
+   561→  ConsumeGenerator: 'consume-generator', ThermalGenerator: 'thermal-generator', SolarGenerator: 'solar-generator',
+   562→  HeaterGenerator: 'heater-generator', VariableReactor: 'variable-reactor', NuclearReactor: 'nuclear-reactor',
+   563→  PowerNode: 'power-node', LongPowerNode: 'power-node', PowerDiode: 'power-diode',
+   564→  Pump: 'pump', SolidPump: 'solid-pump', Fracker: 'solid-pump',
+   565→  Conduit: 'conduit', ArmoredConduit: 'conduit', LiquidRouter: 'liquid-router', LiquidJunction: 'liquid-junction',
+   566→  LiquidBridge: 'liquid-bridge',
+   567→  StorageBlock: 'storage', CoreBlock: 'core', Unloader: 'unloader', DirectionalUnloader: 'unloader',
+   568→  Drill: 'drill', BeamDrill: 'beam-drill', BurstDrill: 'burst-drill',
+   569→  Separator: 'separator', WallCrafter: 'wall-crafter',
+   570→  HeatProducer: 'heat-producer', HeatConductor: 'heat-conductor',
+   571→  MendProjector: 'mend-projector', OverdriveProjector: 'overdrive-projector', ForceProjector: 'force-projector',
+   572→  ShockwaveTower: 'shockwave-tower', Radar: 'radar', RepairTower: 'repair-tower',
+   573→  Duct: 'duct', DuctRouter: 'duct-router', OverflowDuct: 'overflow-duct',
+   574→  StackConveyor: 'stack-conveyor', MassDriver: 'mass-driver',
+   575→  LogicBlock: 'logic', MemoryBlock: 'memory', MessageBlock: 'message', SwitchBlock: 'switch',
+   576→  LaunchPad: 'launch-pad', Accelerator: 'accelerator',
+   577→  UnitFactory: 'unit-factory', Reconstructor: 'reconstructor',
+   578→  ItemSource: 'item-source', LiquidSource: 'liquid-source', ItemVoid: 'item-void', PowerSource: 'power-source',
+   579→};
+   580→
+   581→// Behavior Build classes — the same modules apply.ts attaches vanilla content
+   582→// with. The loader runs after applyBlockBehaviors() in the boot order (and
+   583→// the bun smoke harness imports the content graph first), so these are
+   584→// module-cache hits, never fresh cycle entries.
+   585→import {
+   586→  GenericCrafterBuild, PumpBuild, SolidPumpBuild, DrillBuild,
+   587→  BurstDrillBuild, SeparatorBuild, WallCrafterBuild,
+   588→} from '@/game/mindustry/world/blocks/production';
+   589→import {
+   590→  ConveyorBuild,
+   591→  JunctionBuild,
+   592→  RouterBuild,
+   593→  SorterBuild,
+   594→  ItemBridgeBuild,
+   595→  ConduitBuild,
+   596→  LiquidRouterBuild,
+   597→  LiquidJunctionBuild,
+   598→  LiquidBridgeBuild,
+   599→  DuctBuild,
+   600→  DuctRouterBuild,
+   601→  DuctJunctionBuild,
+   602→  OverflowDuctBuild,
+   603→  ItemSourceBuild,
+   604→  LiquidSourceBuild,
+   605→  ItemVoidBuild,
+   606→} from '@/game/mindustry/world/blocks/distribution';
+   607→import {
+   608→  ItemTurretBuild,
+   609→  PowerTurretBuild,
+   610→  LaserTurretBuild,
+   611→  LiquidTurretBuild,
+   612→} from '@/game/mindustry/world/blocks/turrets';
+   613→import {
+   614→  BatteryBuild,
+   615→  ConsumeGeneratorBuild,
+   616→  ThermalGeneratorBuild,
+   617→  SolarGeneratorBuild,
+   618→  PowerNodeBuild,
+   619→  PowerSourceBuild,
+   620→  NuclearReactorBuild,
+   621→} from '@/game/mindustry/world/blocks/powerblocks';
+   622→import { StorageBuild, CoreBuild, UnloaderBuild } from '@/game/mindustry/world/blocks/storage';
+   623→import {
+   624→  MendProjectorBuild,
+   625→  OverdriveProjectorBuild,
+   626→  ForceProjectorBuild,
+   627→  ShockwaveTowerBuild,
+   628→  RadarBuild,
+   629→  RepairTowerBuild,
+   630→} from '@/game/mindustry/world/blocks/defense';
+   631→import {
+   632→  HeatCrafterBuild,
+   633→  HeatProducerBuild,
+   634→  HeatConductorBuild,
+   635→  HeaterGeneratorBuild,
+   636→  VariableReactorBuild,
+   637→} from '@/game/mindustry/world/blocks/heat';
+   638→import { PowerDiodeBuild } from '@/game/mindustry/world/blocks/power2';
+   639→import { StackConveyorBuild, MassDriverBuild } from '@/game/mindustry/world/blocks/transport2';
+   640→import {
+   641→  LogicBuild,
+   642→  MemoryBuild,
+   643→  MessageBuild,
+   644→  SwitchBuild,
+   645→} from '@/game/mindustry/world/blocks/logicblocks';
+   646→import { LaunchPadBuild, AcceleratorBuild } from '@/game/mindustry/world/blocks/launch';
+   647→import { UnitFactoryBuild, ReconstructorBuild } from '@/game/mindustry/world/blocks/units';
+   648→import type { Building } from '@/game/mindustry/world/building';
+   649→
+   650→type BuildFactory = () => Building;
+   651→
+   652→const BEHAVIOR_FACTORIES: Record<BehaviorFamily, BuildFactory> = {
+   653→  crafter: () => new GenericCrafterBuild(),
+   654→  conveyor: () => new ConveyorBuild(),
+   655→  junction: () => new JunctionBuild(),
+   656→  router: () => new RouterBuild(),
+   657→  sorter: () => new SorterBuild(),
+   658→  bridge: () => new ItemBridgeBuild(),
+   659→  'item-turret': () => new ItemTurretBuild(),
+   660→  'power-turret': () => new PowerTurretBuild(),
+   661→  'laser-turret': () => new LaserTurretBuild(),
+   662→  'liquid-turret': () => new LiquidTurretBuild(),
+   663→  battery: () => new BatteryBuild(),
+   664→  'consume-generator': () => new ConsumeGeneratorBuild(),
+   665→  'thermal-generator': () => new ThermalGeneratorBuild(),
+   666→  'solar-generator': () => new SolarGeneratorBuild(),
+   667→  'power-node': () => new PowerNodeBuild(),
+   668→  pump: () => new PumpBuild(),
+   669→  'solid-pump': () => new SolidPumpBuild(),
+   670→  conduit: () => new ConduitBuild(),
+   671→  'liquid-router': () => new LiquidRouterBuild(),
+   672→  'liquid-junction': () => new LiquidJunctionBuild(),
+   673→  'liquid-bridge': () => new LiquidBridgeBuild(),
+   674→  storage: () => new StorageBuild(),
+   675→  core: () => new CoreBuild(),
+   676→  unloader: () => new UnloaderBuild(),
+   677→  drill: () => new DrillBuild(),
+   678→  'beam-drill': () => new DrillBuild(),
+   679→  'burst-drill': () => new BurstDrillBuild(),
+   680→  separator: () => new SeparatorBuild(),
+   681→  'wall-crafter': () => new WallCrafterBuild(),
+   682→  'heat-crafter': () => new HeatCrafterBuild(),
+   683→  'heat-producer': () => new HeatProducerBuild(),
+   684→  'heat-conductor': () => new HeatConductorBuild(),
+   685→  'heater-generator': () => new HeaterGeneratorBuild(),
+   686→  'variable-reactor': () => new VariableReactorBuild(),
+   687→  'nuclear-reactor': () => new NuclearReactorBuild(),
+   688→  'power-diode': () => new PowerDiodeBuild(),
+   689→  'mend-projector': () => new MendProjectorBuild(),
+   690→  'overdrive-projector': () => new OverdriveProjectorBuild(),
+   691→  'force-projector': () => new ForceProjectorBuild(),
+   692→  'shockwave-tower': () => new ShockwaveTowerBuild(),
+   693→  radar: () => new RadarBuild(),
+   694→  'repair-tower': () => new RepairTowerBuild(),
+   695→  duct: () => new DuctBuild(),
+   696→  'duct-router': () => new DuctRouterBuild(),
+   697→  'duct-junction': () => new DuctJunctionBuild(),
+   698→  'overflow-duct': () => new OverflowDuctBuild(),
+   699→  'stack-conveyor': () => new StackConveyorBuild(),
+   700→  'mass-driver': () => new MassDriverBuild(),
+   701→  logic: () => new LogicBuild(),
+   702→  memory: () => new MemoryBuild(),
+   703→  message: () => new MessageBuild(),
+   704→  switch: () => new SwitchBuild(),
+   705→  'launch-pad': () => new LaunchPadBuild(),
+   706→  accelerator: () => new AcceleratorBuild(),
+   707→  'unit-factory': () => new UnitFactoryBuild(),
+   708→  reconstructor: () => new ReconstructorBuild(),
+   709→  'item-source': () => new ItemSourceBuild(),
+   710→  'liquid-source': () => new LiquidSourceBuild(),
+   711→  'item-void': () => new ItemVoidBuild(),
+   712→  'power-source': () => new PowerSourceBuild(),
+   713→};
+   714→
+   715→/** Attach the family Build to a parsed block (apply.ts attach() semantics). */
+   716→function attachBehavior(type: string, block: Block): void {
+   717→  const family = TYPE_BEHAVIOR[type];
+   718→  if (family === undefined) return; // walls/floors/props/payload families: no Build needed
+   719→  block.buildType = BEHAVIOR_FACTORIES[family];
+   720→  // apply.ts attach() flags: keep the behavior classes' expectations true.
+   721→  switch (family) {
+   722→    case 'crafter': block.update = true; block.hasItems = true; if (block.itemCapacity <= 0) block.itemCapacity = 10; break;
+   723→    case 'conveyor': block.update = true; block.hasItems = true; if (block.itemCapacity <= 0) block.itemCapacity = 3; break;
+   724→    case 'junction': case 'router': case 'sorter': case 'bridge': block.update = true; block.hasItems = true; break;
+   725→    case 'item-turret': block.update = true; block.hasItems = true; block.hasLiquids = true; if (block.itemCapacity <= 0) block.itemCapacity = 10; break;
+   726→    case 'power-turret': case 'laser-turret': block.update = true; block.hasPower = true; block.hasLiquids = true; break;
+   727→    case 'liquid-turret': block.update = true; block.hasLiquids = true; if (block.liquidCapacity < 0) block.liquidCapacity = 10; break;
+   728→    case 'battery': block.hasPower = true; break;
+   729→    case 'consume-generator': block.update = true; block.hasPower = true; block.hasItems = true; break;
+   730→    case 'thermal-generator': case 'solar-generator': block.update = true; block.hasPower = true; break;
+   731→    case 'heater-generator': case 'variable-reactor': block.update = true; block.hasPower = true; block.hasLiquids = true; break;
+   732→    case 'nuclear-reactor': block.update = true; block.hasPower = true; block.hasItems = true; block.hasLiquids = true; break;
+   733→    case 'power-node': block.hasPower = true; break;
+   734→    case 'power-diode': block.hasPower = true; break;
+   735→    case 'pump': case 'solid-pump': block.update = true; block.hasLiquids = true; if (block.liquidCapacity < 0) block.liquidCapacity = 10; break;
+   736→    case 'conduit': case 'liquid-router': case 'liquid-junction': block.hasLiquids = true; break;
+   737→    case 'liquid-bridge': block.update = true; block.hasLiquids = true; break;
+   738→    case 'storage': case 'core': block.hasItems = true; if (block.itemCapacity <= 0) block.itemCapacity = 10; break;
+   739→    case 'unloader': block.update = true; block.hasItems = true; break;
+   740→    case 'drill': case 'beam-drill': case 'burst-drill': block.update = true; block.hasItems = true; break;
+   741→    case 'separator': case 'wall-crafter': block.update = true; block.hasItems = true; break;
+   742→    case 'heat-crafter': block.update = true; block.hasItems = true; break;
+   743→    case 'heat-producer': case 'heat-conductor': block.update = true; break;
+   744→    case 'mend-projector': block.update = true; block.hasItems = true; block.hasPower = true; break;
+   745→    case 'overdrive-projector': block.update = true; block.hasItems = true; block.hasPower = true; block.hasLiquids = true; break;
+   746→    case 'force-projector': case 'shockwave-tower': block.update = true; block.hasPower = true; block.hasLiquids = true; break;
+   747→    case 'radar': block.update = true; block.hasPower = true; break;
+   748→    case 'repair-tower': block.update = true; block.hasPower = true; block.hasLiquids = true; break;
+   749→    case 'duct': case 'duct-router': case 'overflow-duct': block.update = true; block.hasItems = true; break;
+   750→    case 'duct-junction': block.update = true; block.hasItems = true; break;
+   751→    case 'stack-conveyor': block.update = true; block.hasItems = true; break;
+   752→    case 'mass-driver': block.update = true; block.hasItems = true; block.hasPower = true; break;
+   753→    case 'logic': case 'memory': case 'message': case 'switch': block.update = true; break;
+   754→    case 'launch-pad': block.update = true; block.hasItems = true; block.hasPower = true; break;
+   755→    case 'accelerator': block.update = true; block.hasPower = true; break;
+   756→    case 'unit-factory': case 'reconstructor': block.update = true; block.hasItems = true; block.hasPower = true; block.hasLiquids = true; break;
+   757→    case 'item-source': case 'item-void': block.update = true; block.hasItems = true; break;
+   758→    case 'liquid-source': block.update = true; block.hasLiquids = true; break;
+   759→    case 'power-source': block.hasPower = true; break;
+   760→  }
+   761→}
+   762→
+   763→// ---------------------------------------------------------------------------
+   764→// per-type field readers
+   765→// ---------------------------------------------------------------------------
+   766→
+   767→function readItemFields(item: Item, value: Record<string, unknown>, file: string, result: ContentParseResult): void {
+   768→  for (const [field, raw] of Object.entries(value)) {
+   769→    switch (field) {
+   770→      case 'color': item.color = color(raw, item.color); break;
+   771→      case 'hardness': item.hardness = num(raw, item.hardness); break;
+   772→      case 'cost': item.cost = num(raw, item.cost); break;
+   773→      case 'explosiveness': item.explosiveness = num(raw, item.explosiveness); break;
+   774→      case 'flammability': item.flammability = num(raw, item.flammability); break;
+   775→      case 'radioactivity': item.radioactivity = num(raw, item.radioactivity); break;
+   776→      case 'charge': item.charge = num(raw, item.charge); break;
+   777→      case 'healthScaling': item.healthScaling = num(raw, item.healthScaling); break;
+   778→      case 'lowPriority': item.lowPriority = bool(raw, item.lowPriority); break;
+   779→      case 'buildable': item.buildable = bool(raw, item.buildable); break;
+   780→      case 'hidden': item.hidden = bool(raw, item.hidden); break;
+   781→      case 'alwaysUnlocked': item.alwaysUnlocked = bool(raw, item.alwaysUnlocked); break;
+   782→      case 'frames': item.frames = num(raw, item.frames); break;
+   783→      case 'transitionFrames': item.transitionFrames = num(raw, item.transitionFrames); break;
+   784→      case 'frameTime': item.frameTime = num(raw, item.frameTime); break;
+   785→      case 'research': break; // tech-tree attach — not ported
+   786→      default: unknownField(result, file, field, `item '${item.name}'`); break;
+   787→    }
+   788→  }
+   789→}
+   790→
+   791→function readLiquidFields(liquid: Liquid, mod: string, value: Record<string, unknown>, file: string, result: ContentParseResult): void {
+   792→  for (const [field, raw] of Object.entries(value)) {
+   793→    switch (field) {
+   794→      case 'color': liquid.color = color(raw, liquid.color); break;
+   795→      case 'barColor': liquid.barColor = color(raw, liquid.barColor ?? Color.white.cpy()); break;
+   796→      case 'lightColor': liquid.lightColor = color(raw, liquid.lightColor); break;
+   797→      case 'gasColor': liquid.gasColor = color(raw, liquid.gasColor); break;
+   798→      case 'flammability': liquid.flammability = num(raw, liquid.flammability); break;
+   799→      case 'temperature': liquid.temperature = num(raw, liquid.temperature); break;
+   800→      case 'heatCapacity': liquid.heatCapacity = num(raw, liquid.heatCapacity); break;
+
+[showing lines 1-800 of 1585; use offset=801 with limit to continue reading]

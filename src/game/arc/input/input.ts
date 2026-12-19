@@ -313,6 +313,8 @@ export interface InputApi {
   keyDown(key: KeyCode): boolean;
   /** key just pressed this frame (arc keyTap) */
   keyTap(key: KeyCode): boolean;
+  /** W23-DR — input.axis(KeyCode.scroll): scroll DOWN ⇒ −1, UP ⇒ +1, per frame */
+  scrollAxis(): number;
   /** alias of keyTap (arc InputDevice naming) */
   keyPress(key: KeyCode): boolean;
   /** key just released this frame (arc keyRelease) */
@@ -327,6 +329,18 @@ export interface InputApi {
   getKeyName(code: KeyCode): string;
   /** frame boundary: clears just-sets then drains the event queue */
   update(): void;
+  /**
+   * W19-B3 R10: the InputMultiplexer's SECOND/THIRD legs. Java multiplexes
+   * every input event over [Scene, GestureDetector, InputHandler]
+   * (InputHandler.add, InputHandler.java L2240-2245; InputMultiplexer.java
+   * L61-155 — stop at the first processor that returns true). The port's
+   * WebInput has a single processor (the Scene); the fallthrough receives
+   * every touch event the Scene did NOT handle — exactly the events Java
+   * would forward to the GestureDetector + raw InputHandler legs. Mobile
+   * input installs the GestureDetector here (gesturedetector.ts attach());
+   * desktop leaves it null (no detector in desktop mode).
+   */
+  setFallthroughProcessor(processor: InputProcessor | null): void;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -446,15 +460,18 @@ export class WebInput implements InputApi {
   // touch state
   private readonly touched = new Map<number, { x: number; y: number; button: KeyCode }>();
   private justTouchedFlag = false;
-  private pointerIndex = 0;
   private readonly pointerIds = new Map<number, number>(); // DOM pointerId → index
   // mouse-type pointerIds that lost pointer 0 to a newer mouse/pen while a
   // button was held — their later pointerups still release button key state
   private readonly evictedMousePids = new Set<number>();
+  // W19-B3 R10 — the multiplexer fallthrough leg (see InputApi.setFallthroughProcessor)
+  private fallthrough: InputProcessor | null = null;
 
   // wheel accumulation (px)
   private wheelAccX = 0;
   private wheelAccY = 0;
+  // W23-DR — per-frame scroll axis (input.axis(KeyCode.scroll) stand-in)
+  private frameScrollAxis = 0;
 
   // IME
   private composing = false;
@@ -642,6 +659,11 @@ export class WebInput implements InputApi {
 
   getProcessor(): InputProcessor | null { return this.processor; }
 
+  /** W19-B3 R10 — the [GestureDetector, InputHandler] multiplexer legs. */
+  setFallthroughProcessor(processor: InputProcessor | null): void {
+    this.fallthrough = processor;
+  }
+
   // -- InputApi ---------------------------------------------------------------
 
   keyDown(key: KeyCode): boolean {
@@ -650,6 +672,14 @@ export class WebInput implements InputApi {
   }
 
   keyTap(key: KeyCode): boolean { return this.justPressed.has(key); }
+
+  /**
+   * W23-DR — input.axis(KeyCode.scroll) stand-in (arc KeyboardDevice.java
+   * L64-67 negates the scene amountY): scroll DOWN ⇒ −1, scroll UP ⇒ +1,
+   * summed per frame; consumers read it while "chat shown" like Java
+   * ChatFragment.java L82.
+   */
+  scrollAxis(): number { return this.frameScrollAxis; }
 
   keyPress(key: KeyCode): boolean { return this.justPressed.has(key); }
 
@@ -682,6 +712,7 @@ export class WebInput implements InputApi {
     this.justPressed.clear();
     this.justReleased.clear();
     this.justTouchedFlag = false;
+    this.frameScrollAxis = 0;
     this.drain();
   }
 
@@ -693,10 +724,10 @@ export class WebInput implements InputApi {
     this.touched.clear();
     this.pointerIds.clear();
     this.evictedMousePids.clear();
-    this.pointerIndex = 0;
     this.justTouchedFlag = false;
     this.wheelAccX = 0;
     this.wheelAccY = 0;
+    this.frameScrollAxis = 0;
     this.composing = false;
     this.queue.length = 0;
   }
@@ -728,28 +759,59 @@ export class WebInput implements InputApi {
         case Ev.KeyTyped:
           p?.keyTyped(e.character);
           break;
-        case Ev.TouchDown:
+        case Ev.TouchDown: {
           // mouse buttons count as keys too (arc KeyboardDevice.touchDown)
-          if (e.button != null) {
+          // — but ONLY for the mouse/pen pointer, which is always index 0
+          // here. The desktop backend (SdlInput.java L61-64) queues every
+          // button event with pointer 0, so KeyboardDevice never saw a
+          // non-zero pointer inject key state; the port's touch fingers are
+          // index ≥ 1. Gating on 0 preserves desktop exactly and keeps a
+          // touch tap from wedging mouseLeft — the TouchUp release below
+          // only runs for pointer 0, so a non-zero-pointer press could
+          // never be released (W14-R4 R4-R1: permanent shooting on touch).
+          if (e.button != null && e.pointer === 0) {
             this.pressed.add(e.button);
             this.justPressed.add(e.button);
           }
-          p?.touchDown(e.x, e.y, e.pointer, e.button ?? KeyCode.mouseLeft);
+          // W19-B3 R10 — InputMultiplexer order [Scene, GestureDetector,
+          // InputHandler]: when the Scene did not handle the touch (its
+          // touchDown returns event.handled — Scene.java L282-308), the event
+          // falls through to the detector leg exactly like Java. Previously
+          // the detector attached its own DOM listeners and gated on
+          // scene.hasMouseAt (hit≠null), which DROPPED touches that merely
+          // landed on a listener-less touchable element (Label/Image) — Java
+          // forwards those to the detector (W18-B2 F8).
+          let downHandled = false;
+          if (p != null) downHandled = !!p.touchDown(e.x, e.y, e.pointer, e.button ?? KeyCode.mouseLeft);
+          if (!downHandled) this.fallthrough?.touchDown(e.x, e.y, e.pointer, e.button ?? KeyCode.mouseLeft);
           break;
-        case Ev.TouchUp:
+        }
+        case Ev.TouchUp: {
           if (e.button != null && e.pointer === 0) {
             this.pressed.delete(e.button);
             this.justReleased.add(e.button);
           }
-          p?.touchUp(e.x, e.y, e.pointer, e.button ?? KeyCode.mouseLeft);
+          let upHandled = false;
+          if (p != null) upHandled = !!p.touchUp(e.x, e.y, e.pointer, e.button ?? KeyCode.mouseLeft);
+          if (!upHandled) this.fallthrough?.touchUp(e.x, e.y, e.pointer, e.button ?? KeyCode.mouseLeft);
           break;
-        case Ev.TouchDragged:
-          p?.touchDragged(e.x, e.y, e.pointer);
+        }
+        case Ev.TouchDragged: {
+          let dragHandled = false;
+          if (p != null) dragHandled = !!p.touchDragged(e.x, e.y, e.pointer);
+          if (!dragHandled) this.fallthrough?.touchDragged(e.x, e.y, e.pointer);
           break;
+        }
         case Ev.MouseMoved:
           p?.mouseMoved(e.x, e.y);
           break;
         case Ev.Scrolled:
+          // W23-DR — arc KeyboardDevice.scrolled (KeyboardDevice.java L64-67):
+          // axes.put(KeyCode.scroll.ordinal(), -amountY). This frame-scoped
+          // accumulator is the input.axis(Binding.chatScroll) stand-in (the
+          // Scene still receives the same event below, exactly like Java's
+          // multiplexer).
+          this.frameScrollAxis -= e.amountY ?? 0;
           p?.scrolled(e.amountX, e.amountY);
           break;
       }
@@ -785,8 +847,17 @@ export class WebInput implements InputApi {
     }
     let idx = this.pointerIds.get(pointerId);
     if (idx === undefined) {
-      idx = Math.max(this.pointerIndex, 1); // touch pointers start at 1 (0 = mouse)
-      this.pointerIndex = idx + 1;
+      // W19-B3 R10 (W18-B2 F1): touch fingers take the LOWEST FREE index ≥ 1
+      // (SDL touch semantics — freed indices are reused), instead of a
+      // monotonically growing counter. The growing counter made every
+      // consecutive tap a NEW pointer index, so GestureDetector-style
+      // tap-count logic (lastTapPointer !== pointer → reset) could never
+      // accumulate — and it wedged scene.pointerTouched[20] growth. Indices
+      // stay unique among currently-held pointers, which is all any consumer
+      // (scene touchFocus, isTouched) keys on.
+      const used = new Set(this.pointerIds.values());
+      idx = 1;
+      while (used.has(idx)) idx++;
       this.pointerIds.set(pointerId, idx);
     }
     return idx;

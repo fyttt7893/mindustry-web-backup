@@ -9,7 +9,7 @@
  * from the Scene style registry ("label", "button", "textButton", ...) and
  * fall back to built-ins so widgets work before UI.load().
  */
-import { Element, Group, Align, InputListener, ClickListener, ChangeEvent, ChangeListener, FocusEvent, FocusListener, isDisabledElem } from './element';
+import { Element, Group, Align, InputListener, ClickListener, ChangeEvent, ChangeListener, FocusEvent, FocusListener, isDisabledElem, isMobileApp } from './element';
 import type { InputEvent, EventListener, SceneEvent, Touchable } from './element';
 import { Table, Cell, widgetRegistry } from './table';
 import type { Drawable } from './drawable';
@@ -18,10 +18,11 @@ import { Color } from '../graphics/color';
 import { TextureRegion } from '../graphics/region';
 import { Draw, ScissorStack } from '../graphics/batch';
 import type { SpriteBatch } from '../graphics/batch';
-import type { Font } from '../graphics/font';
+import type { Font, Glyph } from '../graphics/font';
 import { Core } from '../../core';
 import { Mathf, Vec2, Rect } from '../util/math';
 import { KeyCode } from '../input/input';
+import { SystemCursor, cursor as setCursor, restoreCursor } from '../graphics/cursor';
 
 const tmpColor = new Color();
 
@@ -43,24 +44,42 @@ export class Style { }
 // text helpers
 // ---------------------------------------------------------------------------
 
-/** Wraps text into lines at wrapWidth using the font's measure. */
+/**
+ * Wraps text into lines at wrapWidth via the GlyphLayout port (arc
+ * FontData.getWrapIndex Font.java L907-917 + GlyphLayout.java wrap loop —
+ * see Font.layoutInto). Vanilla behavior: breaks at whitespace; a run that
+ * starts its line breaks BETWEEN ANY TWO GLYPHS (run.x==0 && wrapIndex==0 →
+ * i-1 fallback) — vanilla CJK/mid-word breaking, replicated 1:1.
+ *
+ * Each returned line RE-EMITS markup color tags ([#rrggbbaa] via
+ * Color.toString, '[]' pops, literal '[' re-escaped to '[[') so colors
+ * survive across wrapped lines — labels re-parse and draw per line
+ * (Label.draw), and a color opened on a previous line would otherwise be
+ * lost (W14-R1 C1 markup desync).
+ */
 export function wrapText(font: Font, text: string, wrapWidth: number): string[] {
+  if (text.length === 0) return [''];
+  if (wrapWidth <= 0) return text.split('\n');
+  const layout = font.getLayout(text, wrapWidth);
   const lines: string[] = [];
-  for (const paragraph of text.split('\n')) {
-    if (wrapWidth <= 0) { lines.push(paragraph); continue; }
-    const words = paragraph.split(/(\s+)/).filter((w) => w.length > 0);
-    let current = '';
-    for (const word of words) {
-      const candidate = current + word;
-      if (current.length > 0 && font.getWidth(candidate.replace(/\s+$/, '')) > wrapWidth) {
-        lines.push(current.replace(/\s+$/, ''));
-        current = word.replace(/^\s+/, '');
-      } else {
-        current = candidate;
-      }
+  let lineIndex = -1;
+  let active: string | null = null; // '#rrggbbaa' of the open markup color; null = base
+  for (const run of layout.runs) {
+    if (run.lineIndex !== lineIndex) {
+      while (lines.length < run.lineIndex) lines.push(''); // blank lines carry no runs
+      lines.push('');
+      lineIndex = run.lineIndex;
+      active = null; // tags do not carry across lines — re-emit per line
     }
-    lines.push(current.replace(/\s+$/, ''));
+    const want = run.markup ? run.color.toString() : null;
+    if (want !== active) {
+      lines[lines.length - 1] += want == null ? '[]' : '[' + want + ']';
+      active = want;
+    }
+    // run.text is glyph text ('[' escapes already collapsed) — re-escape.
+    lines[lines.length - 1] += run.text.replace(/\[/g, '[[');
   }
+  while (lines.length < layout.lines.length) lines.push('');
   return lines;
 }
 
@@ -336,7 +355,12 @@ export class Label extends Element {
   getMinWidth(): number { return this.wrap ? 0 : super.getMinWidth(); }
 
   getPrefWidth(): number {
-    if (this.style == null || (this.wrap && this.wrapFit)) return 0;
+    // Java: arc Label.java L231-233 — `if(style == null) return 0; if(wrap) return 0;`
+    // Arc has NO wrapFit: a wrap label's pref width is always 0; the cell/parent
+    // supplies the width (via minWidth/growX/width). This keeps PlacementFragment
+    // requirement amounts single-line: width 0 → font.ts GlyphLayout.java L80-81
+    // wrap guard fires (wrap disabled when targetWidth <= spaceXadvance*3).
+    if (this.style == null || this.wrap) return 0;
     if (this.prefSizeInvalid) this.computePrefSize();
     let width = this.prefW;
     if (this.style.background != null) width += this.style.background.getLeftWidth() + this.style.background.getRightWidth();
@@ -537,6 +561,16 @@ export class ButtonStyle extends Style {
   }
 }
 
+/**
+ * Java arc.scene.event.HandCursorListener.isDisabled
+ * (HandCursorListener.java L41-43): the element — or any ancestor — is
+ * disabled or invisible, in which case the hand cursor is suppressed
+ * (HandCursorListener.java L25, checkEnabled).
+ */
+function handCursorDisabled(el: Element | null): boolean {
+  return el !== null && ((!el.visible || isDisabledElem(el)) || handCursorDisabled(el.parent));
+}
+
 export class Button extends Table {
   /** press sound hook — the UI wave wires Sounds.click here */
   static clickSound: (() => void) | null = null;
@@ -558,12 +592,18 @@ export class Button extends Table {
       : (style instanceof ButtonStyle ? style : new ButtonStyle(style));
     this.clickListener = new ClickListener();
     this.addListener(this.clickListener);
+    // Java arc Button constructor (arc/scene/ui/Button.java L95):
+    // addListener(new HandCursorListener()) — enter sets SystemCursor.hand,
+    // exit restores (arc/scene/event/HandCursorListener.java L22-39), unless
+    // the target/from element (or an ancestor) is disabled or invisible
+    // (HandCursorListener.java L25 + L41-43 isDisabled).
     this.addListener(new class extends InputListener {
-      enter(_e: InputEvent, _x: number, _y: number, pointer: number, _from: Element | null): void {
-        if (pointer === -1) Core.graphics?.requestCursor('pointer');
+      enter(e: InputEvent, _x: number, _y: number, pointer: number, from: Element | null): void {
+        if (pointer !== -1 || handCursorDisabled(e.targetActor) || handCursorDisabled(from)) return;
+        setCursor(SystemCursor.hand);
       }
       exit(_e: InputEvent, _x: number, _y: number, pointer: number, _to: Element | null): void {
-        if (pointer === -1) Core.graphics?.requestCursor('default');
+        if (pointer === -1) restoreCursor();
       }
     }());
     // internal toggle on click
@@ -1247,11 +1287,14 @@ export class Slider extends ProgressBar {
     super(min, max, stepSize, vertical,
       (style ?? sceneStyle<SliderStyle>('slider') ?? new SliderStyle()) as ProgressBarStyle);
     this.addListener(new class extends InputListener {
-      enter(_e: InputEvent, _x: number, _y: number, pointer: number, _from: Element | null): void {
-        if (pointer === -1) Core.graphics?.requestCursor('pointer');
+      // Java arc Slider constructor (arc/scene/ui/Slider.java L54):
+      // addListener(new HandCursorListener()) — see Button.
+      enter(e: InputEvent, _x: number, _y: number, pointer: number, from: Element | null): void {
+        if (pointer !== -1 || handCursorDisabled(e.targetActor) || handCursorDisabled(from)) return;
+        setCursor(SystemCursor.hand);
       }
       exit(_e: InputEvent, _x: number, _y: number, pointer: number, _to: Element | null): void {
-        if (pointer === -1) Core.graphics?.requestCursor('default');
+        if (pointer === -1) restoreCursor();
       }
     }());
     // eslint-disable-next-line @typescript-eslint/no-this-alias
@@ -1385,6 +1428,46 @@ export const TextFieldFilter = {
 
 let hiddenInput: HTMLInputElement | null = null;
 let hiddenInputOwner: TextField | null = null;
+/** W19-A8 (#19): IME composition state of the shared hidden input. */
+let hiddenComposing = false;
+/** W19-A8 (#19): composition/select handlers attached once per hidden input. */
+let hiddenSelectSyncInstalled = false;
+
+// W17-A9 R9-20 -----------------------------------------------------------------
+// Soft-keyboard/user-activation hook. The scene processes touch events from a
+// queue drained in the app loop (rAF), so TextFieldClickListener.touchDown
+// (and therefore focusHiddenInput via the keyboard-focus FocusListener) runs
+// OUTSIDE the browser's transient user-activation window — focusing the
+// hidden DOM input there never opens a mobile soft keyboard. This hook runs
+// in the DOM pointerdown capture phase (a real user gesture) and focuses the
+// hidden input for the TextField the tap is about to hit, using the exact
+// same hit path as Scene.touchDown (scene.hit(x, y, true), deepest touchable
+// element). The queued touchDown that follows then only re-syncs the caret.
+let textFieldGestureHookInstalled = false;
+
+function installTextFieldGestureFocusHook(): void {
+  if (textFieldGestureHookInstalled || typeof window === 'undefined') return;
+  textFieldGestureHookInstalled = true;
+  window.addEventListener('pointerdown', (e: PointerEvent) => {
+    // only taps on the game canvas (the hidden input itself must not re-trigger)
+    if (!(e.target instanceof HTMLCanvasElement)) return;
+    const scene = Core.scene;
+    if (scene == null) return;
+    const rect = e.target.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    let el: Element | null = scene.hit(x, y, true);
+    while (el != null && !(el instanceof TextField)) el = el.parent;
+    if (!(el instanceof TextField) || el.isDisabled()) return;
+    // W19-A8 (#20): mobile fields open the OS text-input bar (Java
+    // TextField.addInputDialog, TextField.java L172-198 — mobile NEVER types
+    // into the canvas TextField); desktop fields focus the hidden input.
+    // gestureFocusHiddenInput() routes to the right surface.
+    (el as unknown as { gestureFocusHiddenInput(): void }).gestureFocusHiddenInput();
+  }, true);
+}
+// ^ W17-A9 R9-20
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging -- moveCursor is installed on the prototype below (arc package-private)
 export class TextField extends Element {
@@ -1420,6 +1503,8 @@ export class TextField extends Element {
   protected glyphPositions: number[] = [0];
   protected usingHiddenInput = false;
   protected lastChangeTime = 0;
+  protected hasInputDialog = false;
+  protected inputDialogListener: InputListener | null = null;
 
   constructor(text = '', style?: TextFieldStyle) {
     super();
@@ -1436,15 +1521,22 @@ export class TextField extends Element {
   }
 
   protected initialize(): void {
+    installTextFieldGestureFocusHook(); // W17-A9 R9-20: canvas-gesture hidden-input focus
     this.addListener(this.createInputListener());
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const self = this;
     this.addListener(new class extends InputListener {
-      enter(_e: InputEvent, _x: number, _y: number, pointer: number, _from: Element | null): void {
-        if (pointer === -1) Core.graphics?.requestCursor('text');
+      // Java arc TextField (arc/scene/ui/TextField.java L105):
+      // addListener(new IbeamCursorListener()) — enter sets
+      // SystemCursor.ibeam when the target is visible, exit restores
+      // (arc/scene/event/IbeamCursorListener.java L9-22).
+      enter(e: InputEvent, _x: number, _y: number, pointer: number, _from: Element | null): void {
+        if (pointer === -1 && e.targetActor !== null && e.targetActor.visible) {
+          setCursor(SystemCursor.ibeam);
+        }
       }
       exit(_e: InputEvent, _x: number, _y: number, pointer: number, _to: Element | null): void {
-        if (pointer === -1) Core.graphics?.requestCursor('default');
+        if (pointer === -1) restoreCursor();
       }
     }());
     this.addListener(new class extends FocusListener {
@@ -1453,6 +1545,9 @@ export class TextField extends Element {
         else self.removeHiddenInput();
       }
     }());
+    // Java: TextField.java L104-106 — initialize() ends with addInputDialog()
+    // (mobile-only OS dialog; no-op on desktop).
+    this.addInputDialog();
   }
 
   protected createInputListener(): InputListener {
@@ -1479,8 +1574,114 @@ export class TextField extends Element {
 
   // -- hidden DOM input for IME / native text editing ----------------------
 
+  /**
+   * Java arc TextField.removeInputDialog (TextField.java L165-170).
+   */
+  removeInputDialog(): void {
+    if (this.hasInputDialog && this.inputDialogListener != null) {
+      this.removeListener(this.inputDialogListener);
+      this.hasInputDialog = false;
+    }
+  }
+
+  /**
+   * Java arc TextField.addInputDialog (TextField.java L172-198): on mobile,
+   * tapping the field opens the OS text-input dialog instead of typing into
+   * the canvas TextField (`//mobile only` L173). accepted → clearText +
+   * appendText + change (L191-194); canceled → release keyboard focus
+   * (L195-199). Web equivalent of Core.input.getTextInput is the DOM OS
+   * keyboard bar (openOsTextInput below — a REAL <input> the soft keyboard
+   * can attach to).
+   *
+   * Port note on `useKeyboard` (Java L179 `if(input.useKeyboard()) return;`):
+   * the port bakes the mobile 'keyboard' pref into Vars.mobile at boot
+   * (mindustry/core/vars.ts — a keyboard-pref device boots desktop mode),
+   * and addInputDialog only installs when the app is mobile, so the check
+   * is subsumed by the isMobileApp() gate.
+   */
+  addInputDialog(): void {
+    // mobile only (Java L173)
+    if (!isMobileApp() || this.hasInputDialog) return;
+    this.hasInputDialog = true;
+    this.inputDialogListener = this.tapped(() => {
+      this.openOsInputDialog();
+    });
+  }
+
+  /**
+   * The OS text-input dialog body (Java TextField.addInputDialog L180-198).
+   * openOsTextInput dedups by owner, so the DOM-gesture open (user-activation
+   * window) and this queued scene tapped call cannot open two bars.
+   */
+  protected openOsInputDialog(): void {
+    openOsTextInput({
+      owner: this,
+      text: this.getText(),
+      maxLength: this.maxLength > 0 ? this.maxLength : undefined,
+      accepted: (text: string) => {
+        // Java L191-194: clearText(); appendText(text); change();
+        // (setOnscreenKeyboardVisible(false) — the bar's removal blurs its
+        // field, the web equivalent.)
+        this.clearText();
+        this.appendText(text);
+        this.change();
+      },
+      canceled: () => {
+        // Java L195-199: `if(hasKeyboard()) scene.setKeyboardFocus(null);`
+        const scene = this.getScene();
+        if (scene != null && scene.getKeyboardFocus() === this) scene.setKeyboardFocus(null);
+      },
+    });
+  }
+
   protected focusHiddenInput(): void {
-    if (typeof document === 'undefined' || this.usingHiddenInput) return;
+    if (typeof document === 'undefined') return;
+    // Java TextFieldClickListener.touchDown L921-922: `if(!hasInputDialog){
+    // input.setOnscreenKeyboardVisible(true); }` — on mobile the OS input
+    // bar (addInputDialog) is the keyboard surface; focusing the hidden
+    // input here would steal focus from the bar's field mid-typing.
+    if (this.hasInputDialog) return;
+    // W17-A9 R9-20: owner-aware re-entry. Re-acquire when ownership was taken
+    // by another field (the old `usingHiddenInput` guard stranded a field
+    // whose hidden input was stolen); skip the value clobber on re-entry so an
+    // in-flight IME composition is not destroyed.
+    const reentry = this.usingHiddenInput && hiddenInputOwner === this;
+    if (!reentry) this.acquireHiddenInput();
+    const input = hiddenInput;
+    if (input == null) return;
+    // W17-A9 R9-20: focus SYNCHRONOUSLY, no setTimeout deferral. Java
+    // TextField.java L921-922 calls input.setOnscreenKeyboardVisible(true)
+    // directly inside TextFieldClickListener.touchDown — a deferral here
+    // dropped the call outside the user-activation window, so mobile soft
+    // keyboards never opened (R9-20).
+    if (document.activeElement !== input) {
+      input.focus({ preventScroll: true });
+    }
+    // W19-A8 (#19): DOM setSelectionRange(start, end) COLLAPSES the selection
+    // to a caret when start > end (verified live: setSelectionRange(21,0) →
+    // 0-0) — always push the ordered (min, max) extent, mirroring the arc
+    // selection (cursor is one endpoint, selectionStart the other).
+    const selMin = this.hasSelection ? Math.min(this.cursor, this.selectionStart) : this.cursor;
+    const selMax = this.hasSelection ? Math.max(this.cursor, this.selectionStart) : this.cursor;
+    input.setSelectionRange(selMin, selMax);
+  }
+
+  /** W17-A9 R9-20 / W19-A8 #20: DOM-gesture entry (installTextFieldGestureFocusHook).
+   * Runs inside the pointerdown user-activation window — the only moment a
+   * programmatic focus() summons the mobile software keyboard. Desktop
+   * fields focus the hidden input; mobile fields (hasInputDialog) open the
+   * OS text-input bar whose REAL <input> gets focused while the activation
+   * is still live (Java mobile equivalent: the OS dialog, addInputDialog). */
+  protected gestureFocusHiddenInput(): void {
+    if (this.hasInputDialog) {
+      this.openOsInputDialog();
+      return;
+    }
+    this.focusHiddenInput();
+  }
+
+  /** Creates/adopts the shared hidden input and binds this field's handlers. */
+  protected acquireHiddenInput(): void {
     this.usingHiddenInput = true;
     // eslint-disable-next-line @typescript-eslint/no-this-alias -- module-scoped owner tracking
     hiddenInputOwner = this;
@@ -1490,6 +1691,7 @@ export class TextField extends Element {
       hiddenInput = document.createElement('input');
       hiddenInput.type = 'text';
       hiddenInput.autocomplete = 'off';
+      hiddenInput.autocapitalize = 'off';
       hiddenInput.spellcheck = false;
       hiddenInput.tabIndex = -1;
       Object.assign(hiddenInput.style, {
@@ -1501,21 +1703,49 @@ export class TextField extends Element {
     const input = hiddenInput;
     input.value = self.textStr;
     input.maxLength = self.maxLength > 0 ? self.maxLength : 524288;
+    // W18-A1 (round-11 item 20): inputmode mirrors the field's filter so a
+    // mobile soft keyboard shows the matching key layout (digitsOnly →
+    // numeric pad, floatsOnly → decimal). Java arc v159.7 always opens the
+    // DEFAULT OS keyboard (TextField.java L922 setOnscreenKeyboardVisible(
+    // true) — no keyboard-type field), so 'text' is the 1:1 default and the
+    // numeric mapping only applies where the port's own TextFieldFilter
+    // already restricts input to digits.
+    input.setAttribute('inputmode',
+      self.filter === TextFieldFilter.digitsOnly ? 'numeric'
+        : self.filter === TextFieldFilter.floatsOnly ? 'decimal'
+          : 'text');
     input.oninput = () => { self.syncFromHiddenInput(); };
     input.onkeydown = (ev) => { self.hiddenKeyDown(ev); };
+    // W19-A8 (#19): the input element's `select` event fires on every NATIVE
+    // caret/selection change (Chrome fires it even for caret-only moves) —
+    // shift+arrows, shift+home/end, native select-all, drag-select inside
+    // the hidden input. Without this listener those keyboard selections
+    // never reached the arc field, so the selection highlight never showed
+    // (round-11 #19). Programmatic setSelectionRange does NOT fire `select`,
+    // so there is no feedback loop with syncHiddenInput(). Skipped during
+    // IME composition (the composition range is not a user selection — Java
+    // guards the same state via `imeData != null`, TextField.java L916/926).
+    // Owner-aware module handlers (attached once, below next to the module
+    // state) delegate to whichever field currently owns the hidden input.
+    if (!hiddenSelectSyncInstalled) {
+      hiddenSelectSyncInstalled = true;
+      hiddenInput!.addEventListener('compositionstart', () => { hiddenComposing = true; });
+      hiddenInput!.addEventListener('compositionend', () => {
+        hiddenComposing = false;
+        (hiddenInputOwner as unknown as { syncFromHiddenInput(): void } | null)?.syncFromHiddenInput();
+      });
+      hiddenInput!.addEventListener('select', () => {
+        if (!hiddenComposing) {
+          (hiddenInputOwner as unknown as { syncFromHiddenInput(): void } | null)?.syncFromHiddenInput();
+        }
+      });
+    }
     input.onblur = () => {
       if (hiddenInputOwner === self) {
         const scene = self.getScene();
         if (scene && scene.getKeyboardFocus() === self) scene.setKeyboardFocus(null);
       }
     };
-    // focus async so the current click event finishes
-    setTimeout(() => {
-      if (hiddenInputOwner === self) {
-        input.focus({ preventScroll: true });
-        input.setSelectionRange(self.cursor, self.hasSelection ? self.selectionStart : self.cursor);
-      }
-    }, 0);
   }
 
   protected removeHiddenInput(): void {
@@ -1536,13 +1766,26 @@ export class TextField extends Element {
     const input = hiddenInput;
     if (!input || hiddenInputOwner !== this) return;
     const value = input.value;
-    this.cursor = input.selectionStart ?? value.length;
-    const selEnd = input.selectionEnd ?? this.cursor;
-    if (selEnd !== this.cursor) {
-      this.selectionStart = selEnd;
-      this.hasSelection = true;
-    } else {
-      this.hasSelection = false;
+    const domStart = input.selectionStart ?? value.length;
+    const domEnd = input.selectionEnd ?? domStart;
+    // W19-A8 (#19): Chrome can fire the `select` event (asynchronously) for
+    // our own programmatic setSelectionRange pushes — an echo. If the DOM
+    // extent already matches the arc selection, skip the cursor/selection
+    // adoption so the echo cannot flip the caret to the other endpoint (or
+    // worse, corrupt a fresh selectAll). Genuine user selections that happen
+    // to cover the same extent are visually identical, so skipping is safe.
+    const sameExtent = this.hasSelection
+      ? Math.min(domStart, domEnd) === Math.min(this.cursor, this.selectionStart)
+        && Math.max(domStart, domEnd) === Math.max(this.cursor, this.selectionStart)
+      : domStart === domEnd && domStart === this.cursor;
+    if (!sameExtent) {
+      this.cursor = domStart;
+      if (domEnd !== domStart) {
+        this.selectionStart = domEnd;
+        this.hasSelection = true;
+      } else {
+        this.hasSelection = false;
+      }
     }
     if (value !== this.textStr) {
       this.changeText(this.textStr, value);
@@ -1566,6 +1809,33 @@ export class TextField extends Element {
           this.getScene()?.setKeyboardFocus(null);
         }
         break;
+      case 'a': case 'A': {
+        // W19-A8 (#19): Java TextFieldClickListener.keyDown L987-989 —
+        // `if(keycode == KeyCode.a){ selectAll(); return true; }`. The hidden
+        // input would otherwise perform a NATIVE select-all (no input event,
+        // no caret move) that the arc field never heard about — the selection
+        // highlight never rendered (round-11 #19).
+        if (ev.ctrlKey || ev.metaKey) {
+          this.selectAll();
+        } else {
+          handled = false;
+        }
+        break;
+      }
+      case 'Tab':
+        // W24-4: arc TextField NEVER traverses focus on Tab — SceneStage has
+        // no Tab traversal, and the GLFW char callback does not fire for
+        // control keys, so Java's keyTyped('\t') branch never receives a
+        // Tab. In the browser the un-prevented default action (focus
+        // traversal) blurs the hidden input: input.onblur →
+        // scene.setKeyboardFocus(null) (the arc field loses focus mid-chat)
+        // AND window blur → WebInput.onBlur → resetState() wipes the pending
+        // KeyDown — so keyTap(tab) never fired (chat chatMode cycle dead on
+        // the first press, and DesktopInput's player-list Tab gate saw a null
+        // focus). preventDefault here keeps DOM focus in the hidden input
+        // while the game still receives the keydown via the window listener.
+        handled = true;
+        break;
       case 'ArrowLeft': case 'ArrowRight': case 'Home': case 'End':
         handled = false; // native caret movement, then re-sync
         setTimeout(() => this.syncFromHiddenInput(), 0);
@@ -1583,21 +1853,79 @@ export class TextField extends Element {
     if (!font) {
       this.displayText = this.textStr;
       this.glyphPositions = [0];
+      this.fontOffset = 0;
+      if (this.selectionStart > this.textStr.length) this.selectionStart = this.textStr.length;
       return;
     }
     let text = this.textStr;
     if (this.passwordMode) text = '\u2022'.repeat(text.length);
     this.displayText = text;
 
-    this.glyphPositions = [0];
-    let x = 0;
-    for (let i = 0; i < text.length; i++) {
-      this.glyphPositions.push(x);
-      x += font.getWidth(text[i]);
+    // Java: TextField.java L435 — layout.setText(font, displayText with
+    // every \n/\r replaced by ' '); the field's GlyphLayout ignores markup
+    // (constructed `new GlyphLayout(true)`), so the whole string is ONE run.
+    // L436-449 then reads that run's xAdvances — the EXACT pen advances
+    // Font.draw uses when drawing the text (FontData.getGlyphs, Font.java
+    // L866-901, with GlyphLayout.adjustLastGlyph L419-425 applied to the
+    // final run):
+    //   xAdvances[0] = -g0.xoffset * scaleX (fixedWidth → 0)   → fontOffset
+    //   xAdvances[k] = g_{k-1}.xadvance * scaleX
+    //   xAdvances[n] = (g_{n-1}.width + g_{n-1}.xoffset) * scaleX (tight ink
+    //                  bound; xadvance*scaleX when fixedWidth)
+    // glyphPositions[i] = pen x of glyph i (i = glyph index), and the last
+    // entry = the text end — so the caret at end-of-text sits exactly at the
+    // rendered ink end of the last glyph (R9-19: the old per-char
+    // font.getWidth() loop measured INK widths, not advances, and pushed one
+    // extra leading 0, shifting every caret position by a glyph).
+    const data = font.data;
+    const sx = data.scaleX;
+    const flat = text.replace(/\n/g, ' ').replace(/\r/g, ' ');
+    // Font.layoutInto L1089 rasterizes unknown codepoints before measuring;
+    // the caret must see the same glyphs the draw will use.
+    font.ensureGlyphs(flat);
+
+    const xAdvances: number[] = [];
+    let prev: Glyph | null = null;
+    for (const ch of flat) {
+      const g = data.getGlyph(ch.codePointAt(0)!);
+      if (g == null) continue; // missingGlyph == null → no advance (layoutInto)
+      if (prev == null) {
+        // First glyph on the line: adjust so it isn't drawn left of 0
+        // (Font.java L885-887; - padLeft, which is 0 for FreeType fonts).
+        xAdvances.push(g.fixedWidth ? 0 : -g.xoffset * sx);
+      } else {
+        xAdvances.push(prev.xadvance * sx); // + kerning (none in port)
+      }
+      prev = g;
     }
-    this.glyphPositions.push(x);
-    this.fontOffset = 0;
-    if (this.selectionStart > text.length) this.selectionStart = text.length;
+
+    if (prev != null) {
+      // GlyphLayout.adjustLastGlyph (GlyphLayout.java L419-425, applied to the
+      // last run because runEnd == end): the final xAdvance becomes the last
+      // glyph's tight bounds instead of its advance.
+      xAdvances.push(prev.fixedWidth ? prev.xadvance * sx : (prev.width + prev.xoffset) * sx);
+
+      // Java: TextField.java L441-449 — fontOffset = first xAdvance;
+      // glyphPositions = accumulated pen positions (add(x) BEFORE advancing).
+      this.fontOffset = xAdvances[0];
+      const positions: number[] = [];
+      let x = 0;
+      for (let i = 1, n = xAdvances.length; i < n; i++) {
+        positions.push(x);
+        x += xAdvances[i];
+      }
+      positions.push(x);
+      this.glyphPositions = positions;
+    } else {
+      // Java L446-448: no runs → fontOffset = 0, single end position.
+      this.fontOffset = 0;
+      this.glyphPositions = [0];
+    }
+
+    // Java: TextField.java L451-452.
+    this.visibleTextStart = Math.min(this.visibleTextStart, this.glyphPositions.length);
+    this.visibleTextEnd = Mathf.clamp(this.visibleTextEnd, this.visibleTextStart, this.glyphPositions.length);
+    if (this.selectionStart > text.length) this.selectionStart = this.textStr.length;
   }
 
   protected calculateOffsets(): void {
@@ -1656,7 +1984,8 @@ export class TextField extends Element {
       const minX = Math.max(glyphPositions[minIndex] - glyphPositions[this.visibleTextStart], -this.textOffset);
       const maxX = Math.min(glyphPositions[maxIndex] - glyphPositions[this.visibleTextStart], visibleWidth - this.textOffset);
       this.selectionX = minX;
-      this.selectionWidth = maxX - minX;
+      // Java: TextField.java L297 — selectionWidth = maxX - minX - cursorX.
+      this.selectionWidth = maxX - minX - (this.style.font?.data.cursorX ?? 0);
     }
   }
 
@@ -1686,9 +2015,11 @@ export class TextField extends Element {
     Draw.color(this.color.r, this.color.g, this.color.b, this.color.a * this.parentAlpha);
 
     let bgLeftWidth = 0;
+    let bgRightWidth = 0; // Java TextField.java L333
     if (background != null) {
       background.draw(batch, this.x, this.y, this.getWidth(), this.getHeight());
       bgLeftWidth = background.getLeftWidth();
+      bgRightWidth = background.getRightWidth();
     }
 
     if (!font) {
@@ -1696,7 +2027,17 @@ export class TextField extends Element {
       return;
     }
 
-    const textTop = this.getTextTop();
+    let textTop = this.getTextTop();
+    // Java TextField.java L388: if(font.usesIntegerPositions()) textY = (int)textY.
+    // textY is the y-up cap-line offset from the widget BOTTOM; this port's
+    // cap-line offset from the TOP is textTop + descent = height - textY, so
+    // the int cast maps to height - trunc(height - capline). The snapped
+    // position must feed text, selection AND cursor (one textY in Java).
+    if (font.usesIntegerPositions()) {
+      const h = this.getHeight();
+      const capline = h - Math.trunc(h - (textTop + font.data.descent));
+      textTop = capline - font.data.descent;
+    }
     this.calculateOffsets();
 
     if (focused && this.hasSelection && selection != null) {
@@ -1706,21 +2047,62 @@ export class TextField extends Element {
 
     if (this.displayText.length === 0) {
       if (!focused && this.messageText != null) {
-        const messageColor = this.style.messageFontColor ?? Color.gray;
-        // font.draw y = cap-line (arc: y + textY where textY is the cap-line)
-        font.draw(this.messageText, this.x + bgLeftWidth + this.textOffset,
-          textTop + font.data.descent, messageColor);
+        // Java TextField.java L346: message uses the style's messageFont when set.
+        const mfont = this.style.messageFont ?? font;
+        // Java L349-353: with a style color the rgb is used as-is and the
+        // alpha is multiplied by color.a*parentAlpha; the fallback is 0.7
+        // gray (NOT arc Color.gray 0.5) with the same alpha math.
+        if (this.style.messageFontColor != null) {
+          const mc = this.style.messageFontColor;
+          tmpColor.set(mc.r, mc.g, mc.b, mc.a * this.color.a * this.parentAlpha);
+        } else {
+          tmpColor.set(0.7, 0.7, 0.7, this.color.a * this.parentAlpha);
+        }
+        // Java L356-360: markup is disabled around the message draw — and the
+        // port's applyEllipsis measures via layoutInto (markup-aware), so the
+        // disable must wrap the truncation too (Java truncates inside the
+        // markup-off draw, measuring literal characters).
+        const hadMarkup = mfont.data.markupEnabled;
+        mfont.data.markupEnabled = false;
+        // Java L358-359: drawn at x+bgLeftWidth (no textOffset) with
+        // halign=textHAlign inside targetWidth = width-bgLeft-bgRight and
+        // truncated with "..." (arc Font.draw's truncate parameter — the
+        // port pre-truncates via applyEllipsis, Label's ellipsis pattern).
+        const targetWidth = this.getWidth() - bgLeftWidth - bgRightWidth;
+        const message = applyEllipsis(mfont, this.messageText, targetWidth, '...');
+        // Cap-line y uses the STYLE font's descent (Java L336 computes textY
+        // from the style font even when messageFont differs) and includes
+        // this.y — the element's own y offset MUST be present (Label.draw
+        // L331 does `this.y + y`; missing this.y made the placeholder render
+        // at absolute screen top — the round-7 "搜索 drifts up" bug).
+        mfont.draw(message, this.x + bgLeftWidth, this.y + textTop + font.data.descent,
+          tmpColor, this.textHAlign, targetWidth);
+        mfont.data.markupEnabled = hadMarkup;
       }
     } else {
-      font.draw(this.displayText, this.x + bgLeftWidth + this.textOffset,
-        textTop + font.data.descent, fontColor ?? Color.white);
+      // Java L364: fontColor with alpha *= color.a*parentAlpha (rgb as-is).
+      tmpColor.setc(fontColor ?? Color.white);
+      tmpColor.a *= this.color.a * this.parentAlpha;
+      // Java L397-401 drawText: markup disabled and only the visible
+      // substring [visibleTextStart, visibleTextEnd) is drawn at
+      // x+textOffset with Align.left (same absolute-coordinate convention
+      // as the selection/cursor draws above).
+      const hadMarkup = font.data.markupEnabled;
+      font.data.markupEnabled = false;
+      font.draw(this.displayText.substring(this.visibleTextStart, this.visibleTextEnd),
+        this.x + bgLeftWidth + this.textOffset, this.y + textTop + font.data.descent,
+        tmpColor, Align.left);
+      font.data.markupEnabled = hadMarkup;
     }
 
     if (focused && !this.disabledFlag) {
       this.blink();
       if (this.cursorOn && cursorPatch != null) {
+        // Java: TextField.java L404-408 drawCursor — x + textOffset +
+        // glyphPositions[cursor] - glyphPositions[visibleTextStart] +
+        // fontOffset + font.getData().cursorX.
         cursorPatch.draw(batch,
-          this.x + bgLeftWidth + this.textOffset + this.glyphPositions[this.cursor] - this.glyphPositions[this.visibleTextStart] + this.fontOffset,
+          this.x + bgLeftWidth + this.textOffset + this.glyphPositions[this.cursor] - this.glyphPositions[this.visibleTextStart] + this.fontOffset + font.data.cursorX,
           this.y + textTop, cursorPatch.getMinWidth(), this.textHeight);
       }
     }
@@ -1862,7 +2244,14 @@ export class TextField extends Element {
   protected syncHiddenInput(): void {
     if (hiddenInput && hiddenInputOwner === this) {
       if (hiddenInput.value !== this.textStr) hiddenInput.value = this.textStr;
-      hiddenInput.setSelectionRange(this.cursor, this.cursor);
+      // W19-A8 (#19): mirror the arc selection (not just the caret), always
+      // ORDERED — DOM setSelectionRange collapses start>end to a caret
+      // (verified live). Previously this pushed (cursor, cursor) only, so
+      // selectAll() left the two states diverged and the next native
+      // shift+arrow moved relative to the wrong anchor.
+      const selMin = this.hasSelection ? Math.min(this.cursor, this.selectionStart) : this.cursor;
+      const selMax = this.hasSelection ? Math.max(this.cursor, this.selectionStart) : this.cursor;
+      hiddenInput.setSelectionRange(selMin, selMax);
     }
   }
 
@@ -1977,12 +2366,32 @@ export class TextFieldClickListener extends ClickListener {
     if (count === 3) field.selectAll();
   }
 
+  /**
+   * Java arc TextFieldClickListener.setCursorPosition(x, y) — TextField.java
+   * L940-944. Moves the cursor WITHOUT clearing the selection and un-hides
+   * the caret. W17-A9 R9-19: the old code called the PUBLIC
+   * TextField.setCursorPosition(int) here, which clearSelection()s on every
+   * call — each touchDragged move wiped hasSelection, so the selection
+   * highlight (drawSelection, L1822) never had a chance to render.
+   */
+  protected setCursorPosition(x: number, _y: number): void {
+    const f = this.field as unknown as {
+      lastBlink: number; cursorOn: boolean; cursor: number; syncHiddenInput(): void;
+    };
+    f.lastBlink = 0;
+    f.cursorOn = false;
+    f.cursor = letterUnderCursor(this.field, x);
+    // port-only: keep the hidden DOM input's caret at the same index so text
+    // typed after a drag inserts at the caret (Java has no hidden input).
+    f.syncHiddenInput();
+  }
+
   touchDown(event: InputEvent, x: number, y: number, pointer: number, button: KeyCode | null): boolean {
     if (!super.touchDown(event, x, y, pointer, button)) return false;
     const field = this.field;
     if (pointer === 0 && button !== KeyCode.mouseLeft) return false;
     if (field.isDisabled()) return true;
-    field.setCursorPosition(letterUnderCursor(field, x));
+    this.setCursorPosition(x, y);
     (field as unknown as { selectionStart: number }).selectionStart =
       (field as unknown as { cursor: number }).cursor;
     const stage = field.getScene();
@@ -1993,7 +2402,7 @@ export class TextFieldClickListener extends ClickListener {
 
   touchDragged(event: InputEvent, x: number, y: number, pointer: number): void {
     super.touchDragged(event, x, y, pointer);
-    this.field.setCursorPosition(letterUnderCursor(this.field, x));
+    this.setCursorPosition(x, y);
   }
 
   touchUp(event: InputEvent, x: number, y: number, pointer: number, button: KeyCode | null): void {
@@ -2007,11 +2416,16 @@ export class TextFieldClickListener extends ClickListener {
     const field = this.field;
     const f = field as unknown as {
       cursor: number; selectionStart: number; hasSelection: boolean; usingHiddenInput: boolean;
+      lastBlink: number; cursorOn: boolean;
       passwordMode: boolean; moveCursor(forward: boolean, jump: boolean): void;
     };
     if (field.isDisabled()) return false;
     if (f.usingHiddenInput) return true; // the hidden DOM input handles keys
-    field.setCursorPosition(f.cursor);
+    // Java L959-960: un-hide the caret on any key press. (No
+    // setCursorPosition call in Java — the public one clearSelection()s and
+    // broke repeated shift+arrow anchor extension; W17-A9 R9-19.)
+    f.lastBlink = 0;
+    f.cursorOn = false;
 
     const stage = field.getScene();
     if (stage == null || stage.getKeyboardFocus() !== field) return false;
@@ -2130,9 +2544,11 @@ export class TextFieldClickListener extends ClickListener {
 function letterUnderCursor(field: TextField, x: number): number {
   const f = field as unknown as {
     textOffset: number; fontOffset: number; glyphPositions: number[]; visibleTextStart: number;
-    getBackgroundDrawable(): Drawable | null;
+    getBackgroundDrawable(): Drawable | null; getStyle(): TextFieldStyle;
   };
-  let px = x - f.textOffset - f.fontOffset + f.glyphPositions[f.visibleTextStart];
+  // Java: TextField.java L113-115 — x -= textOffset + fontOffset -
+  // style.font.getData().cursorX - glyphPositions.get(visibleTextStart).
+  let px = x - f.textOffset - f.fontOffset + (f.getStyle().font?.data.cursorX ?? 0) + f.glyphPositions[f.visibleTextStart];
   const background = f.getBackgroundDrawable();
   if (background != null) px -= background.getLeftWidth();
   const positions = f.glyphPositions;
@@ -2965,6 +3381,162 @@ export class ButtonGroup<T extends Button = Button> {
   }
 
   setUncheckLast(uncheckLast: boolean): void { this.uncheckLastFlag = uncheckLast; }
+}
+
+// ---------------------------------------------------------------------------
+// OS text input bridge (mobile) — arc Core.input.getTextInput(TextInput)
+// ---------------------------------------------------------------------------
+// Java mobile never types into the canvas TextField: focused fields open the
+// OS input dialog instead (arc TextField.addInputDialog, TextField.java
+// L172-198 → Core.input.getTextInput, Input.java L33-45 — TextInput carries
+// text/maxLength/multiline + accepted/canceled callbacks). Browsers have no
+// modal OS input, so the web equivalent is a DOM bottom bar with a REAL
+// <input>/<textarea>: focusing a genuine DOM element from within the tap's
+// transient-activation window is the only way to summon the software
+// keyboard. Same platform-dialog spirit as the DOM <input type=file>
+// chooser (mindustry/core/vars.ts showFileChooser).
+
+export interface OsTextInput {
+  /** arc TextInput.title (unused by the dark bar — the OS dialog shows it). */
+  title?: string;
+  /** arc TextInput.text — initial contents. */
+  text?: string;
+  /** arc TextInput.maxLength (0 = unlimited). */
+  maxLength?: number;
+  /** arc TextInput.multiline — textarea + newlines instead of a single line. */
+  multiline?: boolean;
+  /**
+   * W19-A8 (#20): dedup key — the TextField whose OS dialog this bar is.
+   * While a bar for the same owner is open, a second openOsTextInput call
+   * just re-focuses the existing field (the DOM-gesture open inside the
+   * pointerdown activation window and the queued scene tapped listener
+   * both fire for one tap — Java opens its OS dialog once).
+   */
+  owner?: unknown;
+  /** arc TextInput.accepted — fires once with the final text (OK / Enter). */
+  accepted: (text: string) => void;
+  /** arc TextInput.canceled — dismiss without applying. */
+  canceled?: () => void;
+}
+
+/**
+ * Opens the mobile OS-keyboard input bar (arc Core.input.getTextInput).
+ * Returns true when the bar was opened (DOM available), false otherwise —
+ * callers fall back to the desktop branch in that case.
+ *
+ * Java's OS input dialog is MODAL — no game input reaches MobileInput while
+ * it is open. The DOM bar only covers the bottom strip, so the canvas below
+ * would keep receiving gestures; osInputOpen() lets the input layer drop
+ * them (gesturedetector onPointerDown — W15-P2, W15-R3b MED #5).
+ */
+let osInputOpenCount = 0;
+
+/** True while at least one OS text-input bar is open (modal in Java). */
+export function osInputOpen(): boolean {
+  return osInputOpenCount > 0;
+}
+
+/** W19-A8 (#20): live bars keyed by their owner (see OsTextInput.owner). */
+const osInputBars = new Map<unknown, { field: HTMLInputElement | HTMLTextAreaElement; close(): void }>();
+
+export function openOsTextInput(opts: OsTextInput): boolean {
+  if (typeof document === 'undefined' || document.body == null) return false;
+
+  // W19-A8 (#20): owner dedup — a bar for this owner is already open: just
+  // re-focus its field (idempotent; keeps the keyboard attached) and return.
+  if (opts.owner != null && osInputBars.has(opts.owner)) {
+    const existing = osInputBars.get(opts.owner)!;
+    if (existing.field.isConnected) {
+      existing.field.focus({ preventScroll: true });
+      return true;
+    }
+    osInputBars.delete(opts.owner);
+  }
+  // Modal semantics (Java's OS dialog blocks the game): opening a bar for a
+  // NEW owner dismisses the previous owner's bar — one field dialog at a
+  // time. Ownerless bars (chat / promptText) manage their own lifecycle.
+  for (const entry of osInputBars.values()) entry.close();
+
+  const bar = document.createElement('div');
+  Object.assign(bar.style, {
+    position: 'fixed', left: '0', right: '0', bottom: '0', zIndex: '2147483647',
+    background: '#000000d9', padding: '8px', boxSizing: 'border-box',
+    display: 'flex', gap: '8px', alignItems: 'flex-end',
+    fontFamily: 'sans-serif', direction: 'ltr',
+  } satisfies Partial<CSSStyleDeclaration>);
+
+  const field = opts.multiline === true
+    ? document.createElement('textarea')
+    : document.createElement('input');
+  field.value = opts.text ?? '';
+  if (opts.maxLength != null && opts.maxLength > 0) field.maxLength = opts.maxLength;
+  Object.assign(field.style, {
+    flex: '1', background: '#1b1b1b', color: '#ffffff',
+    border: '1px solid #5a5a5a', borderRadius: '4px',
+    font: '16px sans-serif', padding: '8px', outline: 'none',
+    boxSizing: 'border-box', minWidth: '0',
+  } satisfies Partial<CSSStyleDeclaration>);
+  if (opts.multiline === true) {
+    (field as HTMLTextAreaElement).rows = 4;
+    (field as HTMLTextAreaElement).style.resize = 'none';
+  }
+  bar.appendChild(field);
+
+  let closed = false;
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    osInputOpenCount = Math.max(0, osInputOpenCount - 1);
+    if (opts.owner != null) osInputBars.delete(opts.owner);
+    bar.remove();
+  };
+  // W19-A8 (#20): register the closer BEFORE the field focus below so the
+  // modal-dismiss loop above (new owner closes old bars) can use it.
+  if (opts.owner != null) osInputBars.set(opts.owner, { field, close });
+  const accept = (): void => {
+    if (closed) return;
+    const text = field.value;
+    close();
+    opts.accepted(text);
+  };
+  const cancel = (): void => {
+    if (closed) return;
+    close();
+    opts.canceled?.();
+  };
+
+  const mkButton = (label: string, onClick: () => void): HTMLButtonElement => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.addEventListener('click', onClick);
+    Object.assign(b.style, {
+      background: '#3a3a3a', color: '#ffffff', border: '1px solid #666666',
+      borderRadius: '4px', font: '16px sans-serif', padding: '10px 16px',
+    } satisfies Partial<CSSStyleDeclaration>);
+    return b;
+  };
+  bar.appendChild(mkButton('OK', accept));
+  bar.appendChild(mkButton('✕', cancel));
+
+  // single-line Enter = accept (arc: the OS dialog's Done button); Escape =
+  // cancel. Multiline keeps Enter as a newline.
+  (field as HTMLElement).addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (opts.multiline !== true && ev.key === 'Enter') {
+      ev.preventDefault();
+      accept();
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      cancel();
+    }
+  });
+  // focus within the tap's user-activation window so the software keyboard opens
+  bar.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+
+  document.body.appendChild(bar);
+  osInputOpenCount++;
+  field.focus({ preventScroll: true });
+  field.setSelectionRange(field.value.length, field.value.length);
+  return true;
 }
 
 // ---------------------------------------------------------------------------

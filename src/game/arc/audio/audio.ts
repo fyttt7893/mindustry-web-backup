@@ -220,6 +220,23 @@ export class Sound {
     this.url = url;
   }
 
+  /**
+   * Mod-loader support (W23-G): a Sound created from in-memory bytes (a
+   * zip entry from a mod's sounds/ folder) instead of a fetched URL.
+   * Decoding starts immediately; failures mark the sound failed (never
+   * throw — same contract as load()). `label` is used for the failure log.
+   */
+  static fromBytes(bytes: ArrayBuffer, label: string): Sound {
+    const sound = new Sound(`(bytes) ${label}`);
+    sound.loadPromise = decodeAudio(bytes)
+      .then((buffer) => { sound.buffer = buffer; })
+      .catch((err: unknown) => {
+        sound.failed = true;
+        Log.err('Audio', `Failed to decode mod sound '${label}': ${err instanceof Error ? err.message : String(err)}`);
+      });
+    return sound;
+  }
+
   /** Lazy fetch + decodeAudioData. Never rejects: failures are logged once and the sound is marked failed. */
   load(): Promise<void> {
     if (this.buffer !== null || this.failed) return Promise.resolve();
