@@ -1,0 +1,875 @@
+     1→     1→/**
+     2→     2→ * unitfactory.ts — port of MindustryX UnitFactoryDialog (单位工厂 — the
+     3→     3→ * cheat/unit-spawner dialog) + its ContentSelectDialog helper.
+     4→     4→ *
+     5→     5→ * Java sources: TinyLake/MindustryX
+     6→     6→ *  - `src/mindustryX/features/ui/UnitFactoryDialog.java` (whole file):
+     7→     7→ *    - L53-60 ctor: BaseDialog("单位工厂") with a LAZY build on shown()
+     8→     8→ *      (setup() L62-113: scrollable cont; the left unit-selection table;
+     9→     9→ *      the right info/pos/count/items/properties/team/effects(+payload)
+    10→    10→ *      tables; the 重置/生成！ buttons; the lookingLocation draw hook
+    11→    11→ *      L91-112: the spawn marker circle + rotating icon + the dash-rect
+    12→    12→ *      + tile-coordinate label at the cursor).
+    13→    13→ *    - L115-125 spawn(): `unitCount` clones of the configured unit at a
+    14→    14→ *      random offset within `unitRandDst` tiles, added to the world.
+    15→    15→ *    - L136-176 rebuild(): portrait-aware two-column layout (selection |
+    16→    16→ *      right pane) + rebuildUnitSelection L200-234 (the UnitStack rows —
+    17→    17→ *      vanilla + per-mod; the port has no mods so one stack) and
+    18→    18→ *      rebuildSelectTable L236-251 (the 64px unit-type icon grid, checked
+    19→    19→ *      per the current type).
+    20→    20→ *    - L253-302 setupPosTable: the tile-position label + pick (采集坐标 —
+    21→    21→ *      the full-screen click-catcher), eye (camera to the spot, click to
+    22→    22→ *      return) and gamma (player position) buttons.
+    23→    23→ *    - L304-312 setupCountTable: count field + MAX + slider 1..50.
+    24→    24→ *    - L314-347 rebuildInfoTable: 112px icon + localized(name)[id] label +
+    25→    25→ *      copy + content-info buttons.
+    26→    26→ *    - L349-375 rebuildPropertiesTable: 飞行模式 check + 血量/护盾/朝向
+    27→    27→ *      fields.
+    28→    28→ *    - L377-398 rebuildItemTable: carried item picker (ContentSelectDialog)
+    29→    29→ *      + amount field/MAX/clear + slider to itemCapacity.
+    30→    30→ *    - L400-424 rebuildTeamTable: colored team label + the 6 base-team
+    31→    31→ *      swatch buttons + the 队伍ID field.
+    32→    32→ *    - L426-536 rebuildEffectsTable: the status-effect palette (every
+    33→    33→ *      StatusEffect button, dynamic ones disabled while present) + the
+    34→    34→ *      multiplier summary panel (伤害/血量/移速/攻速/建速/阻力/装甲,
+    35→    35→ *      L433-483) + rebuildEffectSettingTable L538-632 (per-entry icon +
+    36→    36→ *      name + 永久/瞬间 labels or the seconds field + ∞ + copy/remove;
+    37→    37→ *      dynamic entries get the Card of multiplier fields L590-628).
+    38→    38→ *    - L770-799 cloneUnit/resetUnit; L801-815 cloneStatus.
+    39→    39→ *    - L829-876 UnitStack (vanilla + mod stacks; port: vanilla only).
+    40→    40→ *  - `src/mindustryX/features/ui/ContentSelectDialog.java` (whole file):
+    41→    41→ *    the searchable "@contentSelector" picker used for the carried item
+    42→    42→ *    (query row + GridTable of icon+localized+name rows, visible by match).
+    43→    43→ *
+    44→    44→ * Deviations (documented):
+    45→    45→ *  - The payload table (L634-729) and the Payloadc branch of
+    46→    46→ *    cloneUnit/resetUnit are not ported: the port's Unit has no payload
+    47→    47→ *    list (Payloadc is unported; teams.ts notes "units cannot carry
+    48→    48→ *    payloads yet"). The ported 单位工厂 configures team/health/shield/
+    49→    49→ *    rotation/flying/items/statuses only.
+    50→    50→ *  - The port's StatusEntry has NO damageMultiplier field (see
+    51→    51→ *    entities/unit.ts writeStatusEntry) — the dynamic-status damage field
+    52→    52→ *    of the upstream Card (L594) is skipped; the summary panel's 伤害
+    53→    53→ *    row uses the status EFFECT's damageMultiplier only.
+    54→    54→ *  - UIExt.hitter → a scene-root fill-parent dark Element that consumes
+    55→    55→ *    ONE click and reads the click's WORLD position via the shared
+    56→    56→ *    mouseWorld() (identical to Core.camera.unproject(clickX, clickY) for
+    57→    57→ *    mouse clicks on desktop).
+    58→    58→ *  - `Core.graphics.isPortrait()` → scene height > width.
+    59→    59→ *  - `ui.content.show(type)` → dialogs-info showContentInfo(type).
+    60→    60→ *  - TextField.valid(...) numeric guards are done inside the changed
+    61→    61→ *    callbacks (parseFloat guards); `runSafely` keeps the upstream
+    62→    62→ *    try/catch + error-log semantics.
+    63→    63→ *  - The mod stack row is a single "原版" stack (no mods in the port).
+    64→    64→ *  - The status palette's 4-column wrap is GridTable's auto-wrap.
+    65→    65→ */
+    66→    66→import { Table } from '@/game/arc/scene/table';
+    67→    67→import { BaseDialog } from '@/game/arc/scene/dialog';
+    68→    68→import { Scaling } from '@/game/arc/scene/widgets';
+    69→    69→import { TextureRegionDrawable } from '@/game/arc/scene/drawable';
+    70→    70→import { Element, Align, ClickListener, InputEvent } from '@/game/arc/scene/element';
+    71→    71→import { Color } from '@/game/arc/graphics/color';
+    72→    72→import { Draw, Lines, Fill } from '@/game/arc/graphics/batch';
+    73→    73→import { Time } from '@/game/arc/util/time';
+    74→    74→import { Log } from '@/game/arc/util/struct';
+    75→    75→import { Core } from '@/game/core';
+    76→    76→import { Team, colorHex } from '@/game/mindustry/core/teams';
+    77→    77→import { content, ContentType } from '@/game/mindustry/core/content';
+    78→    78→import { state } from '@/game/mindustry/core/state';
+    79→    79→import { Vars } from '@/game/mindustry/core/vars';
+    80→    80→import { world } from '@/game/mindustry/world/world';
+    81→    81→import { renderer } from '@/game/mindustry/graphics/renderer';
+    82→    82→import { contentUiIconRegion } from '@/game/mindustry/ui/hud';
+    83→    83→import { Icon } from '@/game/mindustry/ui/icons';
+    84→    84→import { Styles, Pal } from '@/game/mindustry/ui/styles';
+    85→    85→import { UI } from '@/game/mindustry/ui/ui';
+    86→    86→import { showContentInfo } from '@/game/mindustry/ui/dialogs-info';
+    87→    87→import { StatusEntry, Unit } from '@/game/mindustry/entities/unit';
+    88→    88→import type { StatusEffect } from '@/game/mindustry/type/types';
+    89→    89→import type { Item } from '@/game/mindustry/type/types';
+    90→    90→import type { UnitType } from '@/game/mindustry/content/units';
+    91→    91→import { mouseWorld } from './mouseinfo';
+    92→    92→import { drawWorldText, overlayZ } from './drawtext';
+    93→    93→import { mdt } from './mdtx-bundle';
+    94→    94→import { GridTable } from './overlayui';
+    95→    95→import type { Drawable } from '@/game/arc/scene/drawable';
+    96→    96→import type { TextureRegion } from '@/game/arc/graphics/region';
+    97→    97→
+    98→    98→/** UnitFactoryDialog.java L39 maxCount. */
+    99→    99→const MAX_COUNT = 50;
+   100→   100→
+   101→   101→/** Vars.java L139 (Scl.scl() is 1 on web). */
+   102→   102→const iconMed = 8 * 4;
+   103→   103→const iconSmall = 8 * 3;
+   104→   104→
+   105→   105→// ---------------------------------------------------------------------------
+   106→   106→// ContentSelectDialog — ContentSelectDialog.java L21-97
+   107→   107→// ---------------------------------------------------------------------------
+   108→   108→
+   109→   109→/** ContentSelectDialog.java L22 — the query + the content GridTable. */
+   110→   110→function contentSelectOnce<T extends { name: string; localizedName: string }>(
+   111→   111→  contents: T[], current: T | null, consumer: (item: T) => void,
+   112→   112→): void {
+   113→   113→  const dialog = new BaseDialog(mdt('mdtx.contentSelect'));
+   114→   114→  let query = '';
+   115→   115→
+   116→   116→  const contentTable = new GridTable();
+   117→   117→  contentTable.defaults().width(300);
+   118→   118→  contentTable.top();
+   119→   119→
+   120→   120→  const rebuildRows = (): void => {
+   121→   121→    contentTable.clearChildren();
+   122→   122→    for (const c of contents) {
+   123→   123→      const visible = (): boolean => {
+   124→   124→        if (query.length === 0) return true;
+   125→   125→        const q = query.toLowerCase();
+   126→   126→        return c.name.toLowerCase().includes(q) || c.localizedName.toLowerCase().includes(q);
+   127→   127→      };
+   128→   128→      const region = contentUiIconRegion(contentTypePrefix(c), c.name);
+   129→   129→      const btn = contentTable.button((table) => {
+   130→   130→        table.image(region).scaling(Scaling.fit).size(48).pad(8).expandX().left();
+   131→   131→        table.table((info) => {
+   132→   132→          info.add(c.localizedName).ellipsis(true).labelAlign(Align.right);
+   133→   133→          info.row();
+   134→   134→          info.add(c.name).ellipsis(true).labelAlign(Align.right).color(Pal.lightishGray);
+   135→   135→        }).fillX();
+   136→   136→      }, () => {
+   137→   137→        consumer(c);
+   138→   138→        dialog.hide();
+   139→   139→      }).pad(8).width(300).get();
+   140→   140→      btn.setVisible(visible);
+   141→   141→    }
+   142→   142→  };
+   143→   143→  rebuildRows();
+   144→   144→
+   145→   145→  dialog.cont.table((queryTable) => {
+   146→   146→    queryTable.image(Icon.zoom).size(iconMed * 2);
+   147→   147→    const field = queryTable.field(query, (text) => {
+   148→   148→      query = text;
+   149→   149→      rebuildRows();
+   150→   150→    }).pad(8).growX().get();
+   151→   151→    queryTable.button(Icon.cancel, Styles.clearNonei, iconMed * 2, () => {
+   152→   152→      query = '';
+   153→   153→      field.setText(query);
+   154→   154→      rebuildRows();
+   155→   155→    }).size(iconMed * 2);
+   156→   156→  }).growX().row();
+   157→   157→  dialog.cont.pane(contentTable).grow();
+   158→   158→  dialog.addCloseButton();
+   159→   159→  dialog.show();
+   160→   160→}
+   161→   161→
+   162→   162→/** ContentType prefix for a content object's icon region. */
+   163→   163→function contentTypePrefix(c: { constructor?: unknown }): string {
+   164→   164→  const name = (c as unknown as { type?: { name?: string } }).type?.name;
+   165→   165→  if (typeof name === 'string') {
+   166→   166→    const idx = ['item', 'liquid', 'status', 'unit', 'block'].indexOf(name);
+   167→   167→    if (idx >= 0) return name;
+   168→   168→  }
+   169→   169→  return 'item';
+   170→   170→}
+   171→   171→
+   172→   172→// ---------------------------------------------------------------------------
+   173→   173→// UIExt.hitter — UIExt.java L97-129 (one-shot full-screen click-catcher)
+   174→   174→// ---------------------------------------------------------------------------
+   175→   175→
+   176→   176→/** UIExt.hitter: dark full-screen catcher; clickWorld receives the cursor. */
+   177→   177→function hitter(onClick: () => void): void {
+   178→   178→  const scene = Core.scene;
+   179→   179→  if (scene == null) return;
+   180→   180→  const el = new (class extends Element {
+   181→   181→    draw(): void {
+   182→   182→      Draw.color(Color.black, 0.25);
+   183→   183→      Fill.rect(this.x + this.width / 2, this.y + this.height / 2, this.width, this.height);
+   184→   184→      Draw.reset();
+   185→   185→    }
+   186→   186→  })();
+   187→   187→  el.setFillParent(true);
+   188→   188→  el.touchable = 'enabled';
+   189→   189→  el.update(() => { el.toFront(); });
+   190→   190→  el.addListener(new (class extends ClickListener {
+   191→   191→    clicked(_event: InputEvent, _x: number, _y: number): void {
+   192→   192→      el.remove();
+   193→   193→      onClick();
+   194→   194→    }
+   195→   195→  })());
+   196→   196→  scene.add(el);
+   197→   197→}
+   198→   198→
+   199→   199→// ---------------------------------------------------------------------------
+   200→   200→// UnitFactoryDialog state
+   201→   201→// ---------------------------------------------------------------------------
+   202→   202→
+   203→   203→/** The dialog singleton (lazy-built on first show, upstream ctor L53-60). */
+   204→   204→let dialog: BaseDialog | null = null;
+   205→   205→
+   206→   206→/** L43-48 — the unit under construction (payloads dropped, see header). */
+   207→   207→let spawnUnit: Unit | null = null;
+   208→   208→let unitCount = 1;
+   209→   209→let unitRandDst = 4;
+   210→   210→let lookingLocation = false;
+   211→   211→
+   212→   212→let selection = new Table();
+   213→   213→let infoTable = new Table();
+   214→   214→let posTable = new Table();
+   215→   215→let countTable = new Table();
+   216→   216→let itemTable = new Table();
+   217→   217→let propertiesTable = new Table();
+   218→   218→let teamTable = new Table();
+   219→   219→let effectTable = new Table();
+   220→   220→
+   221→   221→/** The vanilla UnitStack (L829-876; no mods in the port). */
+   222→   222→function vanillaUnits(): UnitType[] {
+   223→   223→  return (content.byType(ContentType.unit) as UnitType[]).filter((u) => !u.internal);
+   224→   224→}
+   225→   225→
+   226→   226→/** Wrap a content icon region as a button Drawable. */
+   227→   227→function drawableIcon(type: 'block' | 'unit' | 'item' | 'status', name: string): Drawable {
+   228→   228→  const region = contentUiIconRegion(type, name) as TextureRegion | null;
+   229→   229→  return region != null ? new TextureRegionDrawable(region) : Icon.none;
+   230→   230→}
+   231→   231→
+   232→   232→/** L187-198 setSpawnUnitType — recreate the unit for the type. */
+   233→   233→function setSpawnUnitType(unitType: UnitType): void {
+   234→   234→  if (spawnUnit == null) return;
+   235→   235→  spawnUnit.setType(unitType);
+   236→   236→  spawnUnit.health = unitType.health;
+   237→   237→  spawnUnit.elevation = unitType.flying ? 1 : 0;
+   238→   238→  rebuildTables();
+   239→   239→}
+   240→   240→
+   241→   241→/** L115-125 spawn(). */
+   242→   242→function spawn(): void {
+   243→   243→  if (spawnUnit == null) return;
+   244→   244→  const tilesize = Vars.tilesize;
+   245→   245→  for (let n = 0; n < unitCount; n++) {
+   246→   246→    const unit = cloneUnit(spawnUnit);
+   247→   247→    const angle = Math.random() * Math.PI * 2;
+   248→   248→    const dist = Math.random() * unitRandDst * tilesize;
+   249→   249→    unit.set(unit.x + Math.cos(angle) * dist, unit.y + Math.sin(angle) * dist);
+   250→   250→    unit.add();
+   251→   251→  }
+   252→   252→}
+   253→   253→
+   254→   254→/** L127-134 runSafely. */
+   255→   255→function runSafely(runnable: () => void): void {
+   256→   256→  try {
+   257→   257→    runnable();
+   258→   258→  } catch (e) {
+   259→   259→    Log.err(e instanceof Error ? e.message : String(e));
+   260→   260→    UI.showInfoFade(String(e instanceof Error ? e.message : e));
+   261→   261→  }
+   262→   262→}
+   263→   263→
+   264→   264→/** L136-176 rebuild — the two-column layout. */
+   265→   265→function rebuild(): void {
+   266→   266→  if (dialog == null || spawnUnit == null) return;
+   267→   267→  const scene = Core.scene;
+   268→   268→  const portrait = scene != null && scene.getHeight() > scene.getWidth();
+   269→   269→
+   270→   270→  const rightTable = new Table();
+   271→   271→  rightTable.top();
+   272→   272→  rightTable.defaults().growX();
+   273→   273→
+   274→   274→  rightTable.add(infoTable).row();
+   275→   275→  rightTable.add().height(8).row();
+   276→   276→  rightTable.table(Styles.pane, (settings) => {
+   277→   277→    settings.left();
+   278→   278→    settings.defaults().fillX().padTop(8);
+   279→   279→    settings.add(posTable).padTop(0).row();
+   280→   280→    settings.add(countTable).row();
+   281→   281→    settings.table((randDstTable) => {
+   282→   282→      randDstTable.left();
+   283→   283→      randDstTable.add(mdt('mdtx.factory.randDst'));
+   284→   284→      randDstTable.field(autoFixed(unitRandDst, 3), (text) => {
+   285→   285→        const v = parseFloat(text);
+   286→   286→        if (Number.isFinite(v) && v > 0) unitRandDst = v;
+   287→   287→      }).padLeft(4).maxTextLength(6).width(70);
+   288→   288→      randDstTable.add(mdt('mdtx.factory.tiles'));
+   289→   289→    }).row();
+   290→   290→    settings.add(itemTable).row();
+   291→   291→    settings.add(propertiesTable).row();
+   292→   292→    settings.add(teamTable).row();
+   293→   293→  }).row();
+   294→   294→  rightTable.add().height(8).row();
+   295→   295→  rightTable.add(effectTable).row();
+   296→   296→
+   297→   297→  const cont = new Table();
+   298→   298→  cont.top();
+   299→   299→  if (portrait) {
+   300→   300→    cont.add(selection).growX().row();
+   301→   301→    cont.add(rightTable).padTop(8).growX().row();
+   302→   302→  } else {
+   303→   303→    cont.add(selection).width(420).growY();
+   304→   304→    cont.add(rightTable).padLeft(8).growY().row();
+   305→   305→  }
+   306→   306→  dialog.cont.clearChildren();
+   307→   307→  dialog.cont.add(cont).grow();
+   308→   308→}
+   309→   309→
+   310→   310→/** L178-185 rebuildTables. */
+   311→   311→function rebuildTables(): void {
+   312→   312→  if (spawnUnit == null) return;
+   313→   313→  rebuildInfoTable(spawnUnit, infoTable);
+   314→   314→  rebuildPropertiesTable(spawnUnit, propertiesTable);
+   315→   315→  rebuildItemTable(spawnUnit, itemTable);
+   316→   316→  rebuildTeamTable(spawnUnit, teamTable);
+   317→   317→  rebuildEffectsTable(spawnUnit, effectTable);
+   318→   318→}
+   319→   319→
+   320→   320→/** L200-234 rebuildUnitSelection + L236-251 rebuildSelectTable. */
+   321→   321→function rebuildUnitSelection(): void {
+   322→   322→  selection.top();
+   323→   323→  selection.clearChildren();
+   324→   324→
+   325→   325→  // the single stack row (原版) — L207-230 subset
+   326→   326→  selection.table((stackTable) => {
+   327→   327→    stackTable.left();
+   328→   328→    const btn = stackTable.button((b) => {
+   329→   329→      b.image(contentUiIconRegion('block', 'duo')).scaling(Scaling.fit).size(48).pad(8);
+   330→   330→      b.add(mdt('mdtx.factory.vanilla')).width(128);
+   331→   331→    }, Styles.clearTogglei, () => { /* the one stack is always selected */ })
+   332→   332→      .height(64).pad(8).get();
+   333→   333→    btn.setChecked(true);
+   334→   334→  }).fillX().row();
+   335→   335→
+   336→   336→  // the unit-type grid — L236-251
+   337→   337→  const unitSelect = new Table();
+   338→   338→  let i = 0;
+   339→   339→  const rows = 6;
+   340→   340→  for (const unit of vanillaUnits()) {
+   341→   341→    const region = contentUiIconRegion('unit', unit.name);
+   342→   342→    unitSelect.button(region, Styles.clearTogglei, 32, () => runSafely(() => setSpawnUnitType(unit)))
+   343→   343→      .margin(3).size(64).pad(4).tooltip(unit.localizedName)
+   344→   344→      .checked(() => spawnUnit?.type === unit);
+   345→   345→    if (++i % rows === 0) unitSelect.row();
+   346→   346→  }
+   347→   347→  selection.add(unitSelect).padLeft(8).padRight(8).grow().row();
+   348→   348→}
+   349→   349→
+   350→   350→/** L253-302 setupPosTable. */
+   351→   351→function setupPosTable(): void {
+   352→   352→  posTable.add(mdt('mdtx.factory.pos'));
+   353→   353→  posTable.label(() => {
+   354→   354→    if (spawnUnit == null) return '0,0';
+   355→   355→    const tileX = Math.trunc(spawnUnit.x / Vars.tilesize);
+   356→   356→    const tileY = Math.trunc(spawnUnit.y / Vars.tilesize);
+   357→   357→    return `${tileX},${tileY}`;
+   358→   358→  }).left().expandX().padLeft(4);
+   359→   359→
+   360→   360→  posTable.defaults().size(48);
+   361→   361→  // pick (采集坐标)
+   362→   362→  posTable.button(Icon.pickSmall, Styles.clearNonei, () => {
+   363→   363→    if (dialog == null) return;
+   364→   364→    lookingLocation = true;
+   365→   365→    dialog.hide();
+   366→   366→    hitter(() => {
+   367→   367→      const pos = mouseWorld();
+   368→   368→      spawnUnit?.set(pos.x, pos.y);
+   369→   369→      Time.run(30, () => { // 0.5s reaction time (L272-275)
+   370→   370→        dialog?.show();
+   371→   371→        lookingLocation = false;
+   372→   372→      });
+   373→   373→    });
+   374→   374→    UI.announce(mdt('mdtx.factory.pickCoord'), 2);
+   375→   375→  });
+   376→   376→
+   377→   377→  // eye — camera to the spot, click to return
+   378→   378→  posTable.button(Icon.eyeSmall, Styles.clearNonei, () => {
+   379→   379→    if (dialog == null || spawnUnit == null) return;
+   380→   380→    lookingLocation = true;
+   381→   381→    dialog.hide();
+   382→   382→    renderer.camera.position.set(spawnUnit.x, spawnUnit.y);
+   383→   383→    (renderer.camera as unknown as { panning?: boolean }).panning = true;
+   384→   384→    hitter(() => {
+   385→   385→      dialog?.show();
+   386→   386→      lookingLocation = false;
+   387→   387→    });
+   388→   388→    UI.announce(mdt('mdtx.factory.backClick'), 2);
+   389→   389→  }).padLeft(4);
+   390→   390→
+   391→   391→  // gamma — the player's position
+   392→   392→  posTable.button(contentUiIconRegion('unit', 'gamma'), Styles.clearNonei, 24, () => {
+   393→   393→    const unit = Vars.player.unit as Unit | null;
+   394→   394→    if (unit != null) spawnUnit?.set(unit.x, unit.y);
+   395→   395→  }).padLeft(4);
+   396→   396→}
+   397→   397→
+   398→   398→/** L304-312 setupCountTable. */
+   399→   399→function setupCountTable(): void {
+   400→   400→  countTable.add(mdt('mdtx.factory.count'));
+   401→   401→  const fieldCell = countTable.field(String(unitCount), (text) => {
+   402→   402→    const v = parseInt(text, 10);
+   403→   403→    if (Number.isFinite(v)) unitCount = Math.min(MAX_COUNT, v);
+   404→   404→  });
+   405→   405→  fieldCell.get().setMaxLength(4);
+   406→   406→  fieldCell.left().expandX().width(80);
+   407→   407→  countTable.button((b) => b.add('MAX'), Styles.clearNonei, () => { unitCount = MAX_COUNT; })
+   408→   408→    .size(48).padLeft(4);
+   409→   409→  countTable.slider(1, MAX_COUNT, 1, unitCount, (n) => { unitCount = Math.trunc(n); })
+   410→   410→    .width(128).padLeft(4);
+   411→   411→}
+   412→   412→
+   413→   413→/** L314-347 rebuildInfoTable. */
+   414→   414→function rebuildInfoTable(unit: Unit, table: Table): void {
+   415→   415→  table.clearChildren();
+   416→   416→  const type = unit.type;
+   417→   417→
+   418→   418→  table.table(Styles.pane, (imageTable) => {
+   419→   419→    imageTable.image(contentUiIconRegion('unit', type.name)).size(112).scaling(Scaling.fit);
+   420→   420→  }).top();
+   421→   421→
+   422→   422→  table.table(null, (rightTable) => {
+   423→   423→    rightTable.table(Styles.pane, (labelTable) => {
+   424→   424→      const name = type.name;
+   425→   425→      const localizedName = type.localizedName;
+   426→   426→      const text = localizedName + (name !== localizedName ? `(${name})` : '') + `[${type.id}]`;
+   427→   427→      const label = labelTable.add(text).labelAlign(Align.left).left().expandX().get();
+   428→   428→
+   429→   429→      labelTable.table(null, (buttons) => {
+   430→   430→        buttons.button(Icon.copySmall, Styles.clearNonei, 16, () => {
+   431→   431→          void navigator.clipboard?.writeText(label.getText());
+   432→   432→          UI.showInfoFade(mdt('mdtx.factory.copied'));
+   433→   433→        }).size(28);
+   434→   434→        buttons.button('i', () => showContentInfo(type)).size(28).padLeft(4);
+   435→   435→      }).right();
+   436→   436→    }).growX().row();
+   437→   437→
+   438→   438→    rightTable.table(null, (describeTable) => {
+   439→   439→      describeTable.background(Styles.pane);
+   440→   440→      describeTable.label(() => type.description ?? '').labelAlign(Align.left).grow().wrap();
+   441→   441→    }).grow().maxHeight(80).padTop(4);
+   442→   442→  }).grow().padLeft(4);
+   443→   443→}
+   444→   444→
+   445→   445→/** L349-375 rebuildPropertiesTable. */
+   446→   446→function rebuildPropertiesTable(unit: Unit, table: Table): void {
+   447→   447→  table.clearChildren();
+   448→   448→  table.defaults().expandX().left();
+   449→   449→
+   450→   450→  table.table((t) => {
+   451→   451→    const box = t.check(mdt('mdtx.factory.flying'), unit.elevation > 0, (a) => {
+   452→   452→      unit.elevation = a ? 1 : 0;
+   453→   453→    }).padBottom(5).padRight(10).get();
+   454→   454→    box.tooltip(mdt('mdtx.factory.flyingTip'));
+   455→   455→    box.setChecked(unit.elevation > 0);
+   456→   456→  });
+   457→   457→
+   458→   458→  table.row();
+   459→   459→
+   460→   460→  table.table((healthTable) => {
+   461→   461→    healthTable.add(mdt('mdtx.factory.health'));
+   462→   462→    healthTable.field(autoFixed(unit.health, 1), (text) => {
+   463→   463→      const v = parseFloat(text);
+   464→   464→      if (Number.isFinite(v) && v > 0) unit.health = v;
+   465→   465→    }).padLeft(4).width(90);
+   466→   466→  });
+   467→   467→
+   468→   468→  table.table((shieldTable) => {
+   469→   469→    shieldTable.add(mdt('mdtx.factory.shield'));
+   470→   470→    shieldTable.field(autoFixed(unit.shield, 1), (text) => {
+   471→   471→      const v = parseFloat(text);
+   472→   472→      if (Number.isFinite(v) && v >= 0) unit.shield = v;
+   473→   473→    }).padLeft(4).width(90);
+   474→   474→  });
+   475→   475→
+   476→   476→  table.row();
+   477→   477→
+   478→   478→  table.table((rotTable) => {
+   479→   479→    rotTable.add(mdt('mdtx.factory.rotation'));
+   480→   480→    rotTable.field(autoFixed(unit.rotation, 1), (text) => {
+   481→   481→      const v = parseFloat(text);
+   482→   482→      if (Number.isFinite(v)) unit.rotation = v;
+   483→   483→    }).padLeft(4).width(90);
+   484→   484→    rotTable.add('°');
+   485→   485→  });
+   486→   486→}
+   487→   487→
+   488→   488→/** L377-398 rebuildItemTable. */
+   489→   489→function rebuildItemTable(unit: Unit, table: Table): void {
+   490→   490→  table.clearChildren();
+   491→   491→  const itemCapacity = unit.type.itemCapacity;
+   492→   492→  if (itemCapacity === 0) return;
+   493→   493→
+   494→   494→  table.add(mdt('mdtx.factory.items'));
+   495→   495→  table.button((b) => {
+   496→   496→    b.image(() => (unit.item() != null ? contentUiIconRegion('item', unit.item()!.name) : null))
+   497→   497→      .size(48).scaling(Scaling.fit).padLeft(8);
+   498→   498→  }, Styles.clearNonei, () => {
+   499→   499→    const items = content.byType(ContentType.item) as Item[];
+   500→   500→    contentSelectOnce(items, unit.item(), (item) => {
+   501→   501→      unit.stack.item = item;
+   502→   502→      if (unit.stack.amount === 0) unit.stack.amount = 1;
+   503→   503→    });
+   504→   504→  }).size(48).padLeft(8);
+   505→   505→
+   506→   506→  const fieldCell = table.field(String(unit.stack.amount), (text) => {
+   507→   507→    const v = parseInt(text, 10);
+   508→   508→    if (Number.isFinite(v)) unit.stack.amount = Mathf.clamp(v, 0, itemCapacity);
+   509→   509→  });
+   510→   510→  fieldCell.padLeft(8).expandX().left().width(80);
+   511→   511→  table.button((b) => b.add('MAX'), Styles.clearNonei, () => {
+   512→   512→    unit.stack.amount = itemCapacity;
+   513→   513→  }).size(48).padLeft(4);
+   514→   514→  table.button(Icon.none, Styles.clearNonei, () => unit.clearItem()).size(48).padLeft(4);
+   515→   515→
+   516→   516→  table.slider(0, itemCapacity, 1, unit.stack.amount, (n) => {
+   517→   517→    unit.stack.amount = Math.trunc(n);
+   518→   518→  }).width(128).padLeft(4);
+   519→   519→}
+   520→   520→
+   521→   521→/** L400-424 rebuildTeamTable. */
+   522→   522→function rebuildTeamTable(unit: Unit, table: Table): void {
+   523→   523→  table.clearChildren();
+   524→   524→  table.add(mdt('mdtx.factory.team'));
+   525→   525→  table.label(() => `[#${unit.team.color.toString()}]${unit.team.localized()}`)
+   526→   526→    .minWidth(88).padLeft(8);
+   527→   527→
+   528→   528→  const image = table.image().color(unit.team.color).size(48).left().expandX().get();
+   529→   529→  const changeTeam = (team: Team): void => {
+   530→   530→    unit.team = team;
+   531→   531→    image.setColor(team.color);
+   532→   532→  };
+   533→   533→
+   534→   534→  for (const team of Team.baseTeams) {
+   535→   535→    if (team == null) continue;
+   536→   536→    table.button((b) => {
+   537→   537→      b.image().grow().color(team.color);
+   538→   538→    }, Styles.clearNonei, () => changeTeam(team)).size(36).pad(8);
+   539→   539→  }
+   540→   540→
+   541→   541→  table.add(mdt('mdtx.factory.teamId')).padLeft(4);
+   542→   542→  const idCell = table.field(String(unit.team.id), (text) => {
+   543→   543→    const id = parseInt(text, 10);
+   544→   544→    if (!Number.isFinite(id)) return;
+   545→   545→    const team = Team.all[Mathf.clamp(id, 0, Team.all.length - 1)];
+   546→   546→    if (team != null) changeTeam(team);
+   547→   547→  });
+   548→   548→  idCell.width(72);
+   549→   549→}
+   550→   550→
+   551→   551→/** L426-536 rebuildEffectsTable (payload table dropped, see header). */
+   552→   552→function rebuildEffectsTable(unit: Unit, table: Table): void {
+   553→   553→  table.clearChildren();
+   554→   554→  const unitStatus = unit.statuses;
+   555→   555→
+   556→   556→  const settingTable = new Table();
+   557→   557→  settingTable.background(Styles.pane);
+   558→   558→  const effectInfo = new Table();
+   559→   559→
+   560→   560→  const rebuildInfo = (): void => {
+   561→   561→    const status = [1, 1, 1, 1, 1, 1, -1];
+   562→   562→    for (const entry of unitStatus) {
+   563→   563→      const effect = entry.effect!;
+   564→   564→      if (effect.dynamic) {
+   565→   565→        status[1] *= entry.healthMultiplier;
+   566→   566→        status[2] *= entry.speedMultiplier;
+   567→   567→        status[3] *= entry.reloadMultiplier;
+   568→   568→        status[4] *= entry.buildSpeedMultiplier;
+   569→   569→        status[5] *= entry.dragMultiplier;
+   570→   570→        status[6] = entry.armorOverride;
+   571→   571→      } else {
+   572→   572→        status[1] *= effect.healthMultiplier;
+   573→   573→        status[2] *= effect.speedMultiplier;
+   574→   574→        status[3] *= effect.reloadMultiplier;
+   575→   575→        status[4] *= effect.buildSpeedMultiplier;
+   576→   576→        status[5] *= effect.dragMultiplier;
+   577→   577→      }
+   578→   578→    }
+   579→   579→
+   580→   580→    effectInfo.clearChildren();
+   581→   581→    effectInfo.defaults().pad(4);
+   582→   582→    effectInfo.add(mdt('mdtx.factory.stat.health')).color(Color.red).expandX().left();
+   583→   583→    effectInfo.add(fmtStat(status[1])).expandX().right();
+   584→   584→    effectInfo.row();
+   585→   585→    effectInfo.add(mdt('mdtx.factory.stat.hp')).padLeft(12).color(Pal.heal).expandX();
+   586→   586→    effectInfo.add(fmtStat(status[1])).expandX().right();
+   587→   587→    effectInfo.row();
+   588→   588→    // 伤害 row: the effect's damageMultiplier only (header deviation)
+   589→   589→    let damage = 1;
+   590→   590→    for (const entry of unitStatus) damage *= entry.effect!.damageMultiplier;
+   591→   591→    effectInfo.add(mdt('mdtx.factory.stat.damage')).color(Color.red).expandX().left();
+   592→   592→    effectInfo.add(fmtStat(damage)).expandX().right();
+   593→   593→    effectInfo.row();
+   594→   594→    effectInfo.add(mdt('mdtx.factory.stat.speed')).color(Color.cyan).expandX().left();
+   595→   595→    effectInfo.add(fmtStat(status[2])).expandX().right();
+   596→   596→    effectInfo.row();
+   597→   597→    if (status[6] >= 0) {
+   598→   598→      effectInfo.add(mdt('mdtx.factory.stat.armor')).color(Color.teal).expandX().left();
+   599→   599→      effectInfo.add(fmtStat(status[6])).expandX().right();
+   600→   600→      effectInfo.row();
+   601→   601→    }
+   602→   602→  };
+   603→   603→
+   604→   604→  // the palette (L485-530)
+   605→   605→  table.table(Styles.pane, (leftTable) => {
+   606→   606→    leftTable.top();
+   607→   607→    leftTable.defaults().fillY();
+   608→   608→    leftTable.table((topTable) => {
+   609→   609→      topTable.top();
+   610→   610→      topTable.table((statusTable) => {
+   611→   611→        statusTable.image(contentUiIconRegion('status', 'burning')).size(iconMed * 2)
+   612→   612→          .scaling(Scaling.fit).expandX().left();
+   613→   613→        statusTable.button(Icon.refresh, Styles.cleari, 48, () => {
+   614→   614→          unitStatus.length = 0;
+   615→   615→          rebuildInfo();
+   616→   616→          rebuildEffectSettingTable(unitStatus, settingTable, rebuildInfo);
+   617→   617→        }).size(64).pad(8);
+   618→   618→      }).growX();
+   619→   619→      topTable.row();
+   620→   620→      topTable.add(effectInfo).fill().pad(8);
+   621→   621→    });
+   622→   622→    leftTable.row();
+   623→   623→    leftTable.table((palette) => {
+   624→   624→      for (const effect of content.byType(ContentType.status) as StatusEffect[]) {
+   625→   625→        const cell = palette.button(contentUiIconRegion('status', effect.name), Styles.cleari, 32, () => {
+   626→   626→          const time = unitStatus.length === 0 ? 600 * 60 : unitStatus[unitStatus.length - 1]!.time;
+   627→   627→          unitStatus.push(new StatusEntry().set(effect, time));
+   628→   628→          rebuildInfo();
+   629→   629→          rebuildEffectSettingTable(unitStatus, settingTable, rebuildInfo);
+   630→   630→        }).size(48).pad(4).tooltip(effect.localizedName);
+   631→   631→        if (effect.dynamic) {
+   632→   632→          cell.disabled(() => unitStatus.some((e) => e.effect === effect));
+   633→   633→        }
+   634→   634→      }
+   635→   635→    }).pad(8).fill().right();
+   636→   636→  }).growY();
+   637→   637→
+   638→   638→  table.add(settingTable).grow();
+   639→   639→  rebuildInfo();
+   640→   640→  rebuildEffectSettingTable(unitStatus, settingTable, rebuildInfo);
+   641→   641→}
+   642→   642→
+   643→   643→/** L538-632 rebuildEffectSettingTable — the per-status rows. */
+   644→   644→function rebuildEffectSettingTable(unitStatus: StatusEntry[], table: Table, onChanged: () => void): void {
+   645→   645→  table.clearChildren();
+   646→   646→  table.top();
+   647→   647→  table.defaults().growX();
+   648→   648→
+   649→   649→  for (const entry of unitStatus) {
+   650→   650→    const effect = entry.effect!;
+   651→   651→
+   652→   652→    table.table(Styles.pane, (t) => {
+   653→   653→      t.image(contentUiIconRegion('status', effect.name)).pad(4).size(40).scaling(Scaling.fit);
+   654→   654→      t.add(effect.localizedName).ellipsis(true).width(64).padLeft(6);
+   655→   655→
+   656→   656→      if (effect.permanent) {
+   657→   657→        t.add(mdt('mdtx.factory.statusPermanent')).expandX();
+   658→   658→      } else if (effect.reactive) {
+   659→   659→        t.add(mdt('mdtx.factory.statusReactive')).expandX();
+   660→   660→      } else {
+   661→   661→        t.table((bottom) => {
+   662→   662→          bottom.field(Number.isFinite(entry.time) ? String(entry.time / 60) : '∞', (text) => {
+   663→   663→            const v = parseFloat(text.replace('∞', 'Infinity'));
+   664→   664→            if (Number.isFinite(v) && v >= 0) entry.time = v * 60;
+   665→   665→          }).width(100);
+   666→   666→          bottom.add(mdt('mdtx.factory.seconds'));
+   667→   667→          bottom.button((b) => b.add('∞'), Styles.clearNonei, () => {
+   668→   668→            entry.time = Number.POSITIVE_INFINITY;
+   669→   669→          }).size(32).padLeft(8).expandX().right();
+   670→   670→        }).padTop(8).expandX().left();
+   671→   671→      }
+   672→   672→
+   673→   673→      t.button(Icon.copySmall, Styles.clearNonei, 32, () => {
+   674→   674→        unitStatus.push(cloneStatus(entry));
+   675→   675→        onChanged();
+   676→   676→        rebuildEffectSettingTable(unitStatus, table, onChanged);
+   677→   677→      }).size(32).disabled(() => effect.dynamic);
+   678→   678→
+   679→   679→      t.button(Icon.cancelSmall, Styles.clearNonei, 32, () => {
+   680→   680→        const idx = unitStatus.indexOf(entry);
+   681→   681→        if (idx !== -1) unitStatus.splice(idx, 1);
+   682→   682→        onChanged();
+   683→   683→        rebuildEffectSettingTable(unitStatus, table, onChanged);
+   684→   684→      }).size(32);
+   685→   685→    }).padLeft(8).padRight(8).padTop(12);
+   686→   686→
+   687→   687→    table.row();
+   688→   688→
+   689→   689→    // the dynamic-status multiplier Card (L590-628; damageMultiplier field
+   690→   690→    // is missing on the port's StatusEntry — see header)
+   691→   691→    if (effect.dynamic) {
+   692→   692→      table.table(Styles.grayPanel, (t) => {
+   693→   693→        t.defaults().pad(4).padLeft(8).left();
+   694→   694→        t.add(mdt('mdtx.factory.stat.hp')).style(Styles.outlineLabel as LabelStyle);
+   695→   695→        t.field(String(entry.healthMultiplier), (text) => {
+   696→   696→          const v = parseFloat(text);
+   697→   697→          if (Number.isFinite(v) && v > 0) entry.healthMultiplier = v;
+   698→   698→        }).width(88);
+   699→   699→        t.add(mdt('mdtx.factory.stat.speed')).style(Styles.outlineLabel as LabelStyle);
+   700→   700→        t.field(String(entry.speedMultiplier), (text) => {
+   701→   701→          const v = parseFloat(text);
+   702→   702→          if (Number.isFinite(v) && v > 0) entry.speedMultiplier = v;
+   703→   703→        }).width(88);
+   704→   704→        t.row();
+   705→   705→        t.add(mdt('mdtx.factory.stat.reload')).style(Styles.outlineLabel as LabelStyle);
+   706→   706→        t.field(String(entry.reloadMultiplier), (text) => {
+   707→   707→          const v = parseFloat(text);
+   708→   708→          if (Number.isFinite(v) && v > 0) entry.reloadMultiplier = v;
+   709→   709→        }).width(88);
+   710→   710→        t.add(mdt('mdtx.factory.stat.build')).style(Styles.outlineLabel as LabelStyle);
+   711→   711→        t.field(String(entry.buildSpeedMultiplier), (text) => {
+   712→   712→          const v = parseFloat(text);
+   713→   713→          if (Number.isFinite(v) && v > 0) entry.buildSpeedMultiplier = v;
+   714→   714→        }).width(88);
+   715→   715→        t.row();
+   716→   716→        t.add(mdt('mdtx.factory.stat.drag')).style(Styles.outlineLabel as LabelStyle);
+   717→   717→        t.field(String(entry.dragMultiplier), (text) => {
+   718→   718→          const v = parseFloat(text);
+   719→   719→          if (Number.isFinite(v) && v > 0) entry.dragMultiplier = v;
+   720→   720→        }).width(88);
+   721→   721→        t.add(mdt('mdtx.factory.stat.armor')).style(Styles.outlineLabel as LabelStyle);
+   722→   722→        t.field(String(entry.armorOverride), (text) => {
+   723→   723→          const v = parseFloat(text);
+   724→   724→          if (Number.isFinite(v)) entry.armorOverride = v;
+   725→   725→        }).width(88);
+   726→   726→      }).padLeft(8).padRight(8).fillX();
+   727→   727→      table.row();
+   728→   728→    }
+   729→   729→  }
+   730→   730→}
+   731→   731→
+   732→   732→/** L770-790 cloneUnit. */
+   733→   733→function cloneUnit(unit: Unit): Unit {
+   734→   734→  const cloned = unit.type.create(unit.team);
+   735→   735→  cloned.health = unit.health;
+   736→   736→  cloned.shield = unit.shield;
+   737→   737→  cloned.stack.item = unit.stack.item;
+   738→   738→  cloned.stack.amount = unit.stack.amount;
+   739→   739→  cloned.elevation = unit.elevation;
+   740→   740→  cloned.rotation = unit.rotation;
+   741→   741→  cloned.set(unit.x, unit.y);
+   742→   742→
+   743→   743→  // statuses deep copy (L786-788)
+   744→   744→  cloned.statuses.length = 0;
+   745→   745→  for (const entry of unit.statuses) {
+   746→   746→    cloned.statuses.push(cloneStatus(entry));
+   747→   747→  }
+   748→   748→  return cloned;
+   749→   749→}
+   750→   750→
+   751→   751→/** L792-799 resetUnit. */
+   752→   752→function resetUnit(unit: Unit): void {
+   753→   753→  unit.setType(unit.type);
+   754→   754→  unit.elevation = Mathf.num(unit.type.flying);
+   755→   755→  unit.statuses.length = 0;
+   756→   756→}
+   757→   757→
+   758→   758→/** L801-815 cloneStatus (damageMultiplier field absent — header). */
+   759→   759→function cloneStatus(entry: StatusEntry): StatusEntry {
+   760→   760→  const cloned = new StatusEntry().set(entry.effect!, entry.time);
+   761→   761→  if (entry.effect != null && entry.effect.dynamic) {
+   762→   762→    cloned.healthMultiplier = entry.healthMultiplier;
+   763→   763→    cloned.speedMultiplier = entry.speedMultiplier;
+   764→   764→    cloned.reloadMultiplier = entry.reloadMultiplier;
+   765→   765→    cloned.buildSpeedMultiplier = entry.buildSpeedMultiplier;
+   766→   766→    cloned.dragMultiplier = entry.dragMultiplier;
+   767→   767→    cloned.armorOverride = entry.armorOverride;
+   768→   768→  }
+   769→   769→  return cloned;
+   770→   770→}
+   771→   771→
+   772→   772→/** Strings.autoFixed. */
+   773→   773→function autoFixed(v: number, maxDecimals: number): string {
+   774→   774→  const s = v.toFixed(maxDecimals);
+   775→   775→  return s.includes('.') ? s.replace(/0+$/, '').replace(/\.$/, '') : s;
+   776→   776→}
+   777→   777→
+   778→   778→/** FormatDefault.format — autoFixed(1). */
+   779→   779→function fmtStat(v: number): string { return autoFixed(v, 1); }
+   780→   780→
+   781→   781→// ---------------------------------------------------------------------------
+   782→   782→// the lookingLocation draw hook — setup() L91-112
+   783→   783→// ---------------------------------------------------------------------------
+   784→   784→
+   785→   785→/** The spawn-marker + cursor-tile drawing while picking a position. */
+   786→   786→function drawLookingLocation(): void {
+   787→   787→  if (!lookingLocation || spawnUnit == null || !state.isGame) return;
+   788→   788→  Draw.z(overlayZ);
+   789→   789→  Draw.color(spawnUnit.team.color);
+   790→   790→  Lines.circle(spawnUnit.x, spawnUnit.y, 10);
+   791→   791→  const region = contentUiIconRegion('unit', spawnUnit.type.name);
+   792→   792→  if (region != null) {
+   793→   793→    Draw.rect(region, spawnUnit.x, spawnUnit.y, 10, 10, Time.time % 360);
+   794→   794→  }
+   795→   795→  Draw.reset();
+   796→   796→
+   797→   797→  const mouse = mouseWorld();
+   798→   798→  const tile = world.tileAt(Math.trunc(mouse.x / Vars.tilesize), Math.trunc(mouse.y / Vars.tilesize));
+   799→   799→  if (tile != null) {
+   800→   800→    // Drawf.dashRect(Pal.accent, tile box)
+   801→   801→    Draw.z(overlayZ);
+   802→   802→    Draw.color(Pal.accent);
+   803→   803→    Lines.stroke(1);
+   804→   804→    Lines.rect(tile.x * Vars.tilesize, tile.y * Vars.tilesize, Vars.tilesize, Vars.tilesize);
+   805→   805→    Draw.reset();
+   806→   806→    drawWorldText(`${tile.x},${tile.y}`, tile.x * Vars.tilesize, tile.y * Vars.tilesize - 4, 0.5, Pal.accent);
+   807→   807→  }
+   808→   808→}
+   809→   809→
+   810→   810→// ---------------------------------------------------------------------------
+   811→   811→// dialog wiring — AdvanceToolTable.kt L72 (Icon.waves → factoryDialog.show())
+   812→   812→// ---------------------------------------------------------------------------
+   813→   813→
+   814→   814→/** The one-time setup (lazy on first show — ctor L53-60). */
+   815→   815→function setup(): void {
+   816→   816→  if (dialog == null) return;
+   817→   817→  dialog.addCloseButton();
+   818→   818→  dialog.buttons.button(mdt('mdtx.factory.reset'), Icon.refresh, () => runSafely(() => {
+   819→   819→    if (spawnUnit != null) resetUnit(spawnUnit);
+   820→   820→    rebuildTables();
+   821→   821→  }));
+   822→   822→  dialog.buttons.button(mdt('mdtx.factory.spawn'), Icon.modeAttack, () => runSafely(spawn));
+   823→   823→
+   824→   824→  dialog.cont.top();
+   825→   825→
+   826→   826→  selection = new Table();
+   827→   827→  infoTable = new Table();
+   828→   828→  posTable = new Table();
+   829→   829→  countTable = new Table();
+   830→   830→  itemTable = new Table();
+   831→   831→  propertiesTable = new Table();
+   832→   832→  teamTable = new Table();
+   833→   833→  effectTable = new Table();
+   834→   834→
+   835→   835→  setupPosTable();
+   836→   836→  setupCountTable();
+   837→   837→  rebuildTables();
+   838→   838→  rebuild();
+   839→   839→  rebuildUnitSelection();
+   840→   840→}
+   841→   841→
+   842→   842→/**
+   843→   843→ * Opens the 单位工厂 (AdvanceToolTable.kt L72's Icon.waves button). The
+   844→   844→ * dialog is built lazily on the first show (upstream ctor L56-59).
+   845→   845→ */
+   846→   846→export function showUnitFactoryDialog(): void {
+   847→   847→  if (dialog == null) {
+   848→   848→    dialog = new BaseDialog(mdt('mdtx.factory.title'));
+   849→   849→    dialog.isModal = false;
+   850→   850→    const emanate = content.getByName<UnitType>(ContentType.unit, 'emanate')
+   851→   851→      ?? (content.byType(ContentType.unit) as UnitType[])[0]!;
+   852→   852→    spawnUnit = emanate.create(Team.sharded);
+   853→   853→    const d = dialog;
+   854→   854→    d.shown(() => {
+   855→   855→      if (d.cont.children.length > 0) return;
+   856→   856→      setup();
+   857→   857→    });
+   858→   858→  }
+   859→   859→  dialog.show();
+   860→   860→}
+   861→   861→
+   862→   862→// the Trigger.draw world pass (setup() L91-112) — ported as a
+   863→   863→// renderer.drawOverlays callback like every other mdtx world drawing
+   864→   864→let drawHookInstalled = false;
+   865→   865→
+   866→   866→/** UnitFactoryDialog setup-time wiring (called from index.ts activate()). */
+   867→   867→export function initUnitFactory(): void {
+   868→   868→  if (drawHookInstalled) return;
+   869→   869→  drawHookInstalled = true;
+   870→   870→  renderer.drawOverlays.push(drawLookingLocation);
+   871→   871→}
+   872→   872→
+   873→   873→// keep unused imports referenced for API parity documentation
+   874→   874→void Image; void Label; void TextField; void CheckBox; void Button; void content;
+   875→   875→
