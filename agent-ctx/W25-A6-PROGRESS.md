@@ -5,8 +5,9 @@
 
 ## 心跳
 - [x] T0 创建 /tmp/w25/a6/ 与本心跳文件；确认 src/game 目录结构（mods/mdtx/ 共 20 文件含 settings.ts；arc/settings.ts 存在；boot/launcher.ts 存在）
-- [ ] 盘点 ?mdtx 加载链
-- [ ] 精读 mods/mdtx/settings.ts
-- [ ] 各模块设置键联动盘点
-- [ ] W23-F 矩阵核对
-- [ ] 产出 W25-A6-JS-INVENTORY.md
+- [x] T1 加载链已确认：page.tsx L102→动态 import boot/launcher→bootGame；vars.ts L274-287 readMdtxEnabled（?mdtx=true/1/yes，模块加载时读一次）；launcher.ts L617-621 mdtxEnabled→动态 import('../mods/mdtx')→activate()（app.start 之后）；launcher.ts L484 Core.settings=共享 settings（localStorage 'arc-settings'）
+- [x] T2 settings.ts 精读完成：CheckPref/IntPref + 19 个 pref（另 overlayui.ts L434 overlayButtonPref、auxiliary.ts L118-121 4 个 autoFill pref）；UI=tooltable.ts showMindustryXSettings（SettingsV2 dialog，搜索/onlyModified/分类/滑条/重置）
+- [x] T3 各模块设置键联动：damagepopup(damagePopup/showHeal)、renderext(8 个)、mouseinfo、spawnshow、radar、minimapext、coreitems(4 个 show* + 'coreitems')、auxiliary(4 个 autoFill + vanilla forceBoost/autotarget/detach-camera)、tooltable(effects/darkness)、overlayui(overlayButton + mdtx.overlayUI.<name>)
+- [x] T4 W23-F-COVERAGE.md 已读：Settings.java→settings.ts 标 ✅ 完整；W23-F 新增 4 模块（auxiliary/controlgroups/teamsstats/unitfactory）均存在但 **index.ts activate() 未导入 → 未接线（孤儿模块）**
+- [x] T5 dialogs.ts L1339 settingsDialog（vanilla）确认：game/graphics/sound/dev 分类，**无 MindustryX 分类**（patch 0022 handover 未做）
+- [ ] 产出 W25-A6-JS-INVENTORY.md（撰写中）
