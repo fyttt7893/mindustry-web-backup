@@ -493,14 +493,15 @@ export class SettingsTable extends Table {
   }
 
   /** Java checkPref(name, def[, changed]) — the row is SettingsMenuDialog.java
-   * L838-848 (CheckSetting.add): the gray-panel checkbox row. `titleKey`
-   * (W25-B3, port addition — mirrors textPref's) overrides the row title for
-   * mod rows whose names are not vanilla setting.* keys. */
-  checkPref(name: string, def: boolean, changed?: (v: boolean) => void, titleKey?: string): void {
+   * L838-848 (CheckSetting.add): the gray-panel checkbox row. `title`
+   * (W25-B3, port addition) overrides the row title with a plain string —
+   * used by the mdtx ArcOld rows whose titles come from the mod bundle
+   * (mdt), not the vanilla setting.* keys. */
+  checkPref(name: string, def: boolean, changed?: (v: boolean) => void, title?: string): void {
     this.list.push({
       name,
       add: (table) => {
-        const title = settingTitle(name, titleKey);
+        const rowTitle = title ?? settingTitle(name);
         const description = settingDescription(name);
         const box = new Button(Styles.grayt);
         box.background(Styles.grayPanel);
@@ -514,7 +515,7 @@ export class SettingsTable extends Table {
           i.setDrawable(drawable ?? null);
         }).size(32).padRight(8).padLeft(-4);
 
-        box.add(title);
+        box.add(rowTitle);
 
         box.update(() => box.setChecked(appSettings().getBool(name, def)));
 

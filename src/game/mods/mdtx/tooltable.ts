@@ -498,14 +498,14 @@ export function buildArcOldSettingsTable(): Table {
   // ArcOld.java L100-103 — c.addCategory("arcCDisplayBlock") + blockBars(×2)
   arcDivider(root, 'mdtx.arc.category.arcCDisplayBlock');
   const displayBlock = new SettingsTable();
-  displayBlock.checkPref('mdtx.drawBars', false, undefined, 'mdtx.settings.blockBars');
-  displayBlock.checkPref('mdtx.drawBarsMend', false, undefined, 'mdtx.settings.blockBarsMend');
+  displayBlock.checkPref('mdtx.drawBars', false, undefined, mdt('mdtx.settings.blockBars'));
+  displayBlock.checkPref('mdtx.drawBarsMend', false, undefined, mdt('mdtx.settings.blockBarsMend'));
   root.add(displayBlock).growX().row();
 
   // ArcOld.java L117-119 — c.addCategory("arcAddUnitInfo") + unitHealthBar
   arcDivider(root, 'mdtx.arc.category.arcAddUnitInfo');
   const unitInfo = new SettingsTable();
-  unitInfo.checkPref('mdtx.unitHealthBar', false, undefined, 'mdtx.settings.unitHealthBar');
+  unitInfo.checkPref('mdtx.unitHealthBar', false, undefined, mdt('mdtx.settings.unitHealthBar'));
   root.add(unitInfo).growX().row();
 
   return root;
