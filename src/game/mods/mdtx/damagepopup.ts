@@ -30,15 +30,17 @@
  *     other agents). This port detects changes by polling Groups.unit
  *     health once per game update (afterGameUpdate) and diffing against the
  *     previous frame — exact amounts for ANY damage/heal source (bullets,
- *     lasers, splash, regeneration), equivalent to upstream running with
- *     playerOnly=false (attribution to the local player is not possible
- *     without the source-entity payload; upstream default playerOnly=true
- *     filters to player-caused damage only).
+ *     lasers, splash, regeneration).
+ *   - W25-B3 (Issue 3): the damagePopup.playerOnly (default true) and
+ *     damagePopup.minHealth (0..4000 step 50, default 600) sliders are now
+ *     wired: minHealth filters `maxHealth < minHealth` units exactly like
+ *     upstream handleEvent L58; playerOnly without the event SOURCE payload
+ *     approximates upstream inControl() (L72: `playerOnly &&
+ *     !inControl(getOwner(source))`) as "only the local player's unit OR a
+ *     unit the player has selected" — attribution of the damage dealer to
+ *     the player is not possible without the source-entity payload.
  *   - Splash popups (L125-131, blasted emoji) need the isSplash event flag
  *     — not ported.
- *   - minHealth slider (L45, default 600 HP) not ported: popups show for
- *     ALL units (the browser demo's wave enemies are mostly < 600 HP, the
- *     upstream default would suppress nearly everything).
  *   - Buildings are not polled (no global building list; upstream pops
  *     building damage too via the same event).
  */
@@ -54,7 +56,9 @@ import { renderer } from '@/game/mindustry/graphics/renderer';
 import { Pal } from '@/game/mindustry/entities/effects';
 import { Layer } from '@/game/mindustry/graphics/layer';
 import { drawWorldText } from './drawtext';
-import { damagePopupPref, healPopupPref } from './settings';
+import {
+  damagePopupPref, healPopupPref, damagePopupPlayerOnlyPref, damagePopupMinHealthPref,
+} from './settings';
 
 /** Structural view of a unit (unit.ts fields used here). */
 interface UnitLike {
@@ -65,6 +69,16 @@ interface UnitLike {
   maxHealth: number;
   hitSize: number;
   dead: boolean;
+  player: unknown | null;
+}
+
+/** DamagePopup.java L72-73 inControl(u): `u.isLocal() || control.input
+ * .selectedUnits.contains(u)` — the port approximation (header deviation):
+ * the local player's own unit, or a unit the player currently commands. */
+function inControl(u: UnitLike): boolean {
+  if (u.player === Vars.player) return true;
+  const selected = (control.input as { selectedUnits?: UnitLike[] } | null)?.selectedUnits;
+  return selected != null && selected.includes(u);
 }
 
 /** DamagePopup.java L38 `popupLifetime = 60f`. */
@@ -183,6 +197,11 @@ function pollHealth(): void {
     const prev = lastHealth.get(u.id);
     if (prev !== undefined && prev !== u.health) {
       const delta = u.health - prev;
+      // DamagePopup.java L58: `if(event.entity.maxHealth() < minHealth.get()) return;`
+      if (u.maxHealth < damagePopupMinHealthPref.get()) continue;
+      // L72 (inControl, see the header deviation): the local player's own unit
+      // or one the player controls (input selection) counts as "ours".
+      if (damagePopupPlayerOnlyPref.get() && !inControl(u)) continue;
       if (Math.abs(delta) > 0.01 && inView(u.x, u.y)) {
         handleDelta(u, delta);
       }
