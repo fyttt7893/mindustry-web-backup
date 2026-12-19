@@ -81,8 +81,7 @@ import type { ItemModule } from '@/game/mindustry/type/types';
 import {
   unitHidePref, noBulletShowPref, blockRenderLevelPref,
   damagePopupPref, healPopupPref, spawnerShowPref, mouseInfoPref,
-  unitHideExcludePlayersPref, drawBarsPref, drawBarsMendPref,
-  unitHealthBarPref, radarPref, unitHideMinHealthPref,
+  unitHideExcludePlayersPref, radarPref, unitHideMinHealthPref,
   healthBarMinHealthPref, type CheckPref, type IntPref,
 } from './settings';
 import {

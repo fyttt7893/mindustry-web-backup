@@ -296,6 +296,22 @@ export class BuildPlan {
     return world.tile(this.x, this.y);
   }
 
+  /** Java BuildPlan.set (BuildPlan.java L133-140): re-target this plan to a
+   *  new position/rotation/block (used by the logic `ubind`/BuildPlanStub
+   *  surface through BuildPlanLike; plan rotation normalizes via
+   *  block.planRotation, breaking resets to false). W25-B1: ported so the
+   *  class satisfies logic/logic.ts BuildPlanLike (the rebuildArea call site
+   *  previously failed typecheck — the method was never invoked at runtime,
+   *  so this is shape-completion only, no behavior change). */
+  set(x: number, y: number, rotation: number, block: Block): BuildPlan {
+    this.x = x;
+    this.y = y;
+    if (block != null) this.rotation = block.planRotation(rotation);
+    this.block = block;
+    this.breaking = false;
+    return this;
+  }
+
   /** Java BuildPlan.isRotation (BuildPlan.java L71-75): this plan only rotates
    *  an own-team block of the same type that is already placed (quickRotate
    *  resolves it in placeAt — it needs no resources and no site). */
